@@ -1,0 +1,216 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ControllerLayoutProfile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "layoutId",
+    "gameId",
+    "name",
+    "version",
+    "updatedAt",
+    "settings",
+    "controls"
+  ],
+  "properties": {
+    "layoutId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "gameId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "const": 1
+    },
+    "updatedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "globalOpacity",
+        "autoHideOnPhysicalGamepad",
+        "hapticFeedback",
+        "leftStickDeadzone",
+        "rightStickDeadzone",
+        "touchLookSensitivity"
+      ],
+      "properties": {
+        "globalOpacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "autoHideOnPhysicalGamepad": {
+          "type": "boolean"
+        },
+        "hapticFeedback": {
+          "type": "boolean"
+        },
+        "leftStickDeadzone": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "rightStickDeadzone": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "touchLookSensitivity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "controls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          },
+          "type": {
+            "enum": [
+              "JOYSTICK",
+              "DPAD",
+              "BUTTON",
+              "TOUCH_LOOK_PAD",
+              "MACRO_BUTTON"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 2,
+            "uniqueItems": true
+          },
+          "pressBinding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "radius": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "opacity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "floating": {
+            "type": "boolean"
+          },
+          "sensitivity": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "mode": {
+            "enum": [
+              "MOMENTARY",
+              "TOGGLE",
+              "TURBO"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "MACRO_BUTTON"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "bindings"
+              ]
+            },
+            "else": {
+              "required": [
+                "binding"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "TOUCH_LOOK_PAD"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "width",
+                "height"
+              ]
+            },
+            "else": {
+              "required": [
+                "radius"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    }
+  }
+}

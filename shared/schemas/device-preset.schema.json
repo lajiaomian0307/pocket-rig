@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DevicePreset",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "device",
+    "name",
+    "width",
+    "height",
+    "fps",
+    "bitrateMbps",
+    "codec",
+    "bitDepth",
+    "hdr",
+    "recommended"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "fps": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bitrateMbps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "codec": {
+      "enum": [
+        "HEVC",
+        "H264"
+      ]
+    },
+    "bitDepth": {
+      "enum": [
+        8,
+        10
+      ]
+    },
+    "hdr": {
+      "type": "boolean"
+    },
+    "recommended": {
+      "type": "boolean"
+    }
+  },
+  "examples": [
+    {
+      "id": "gt8_pro_competitive",
+      "device": "真我 GT8 Pro",
+      "name": "GT8 Pro 竞技",
+      "width": 2352,
+      "height": 1080,
+      "fps": 144,
+      "bitrateMbps": 55,
+      "codec": "HEVC",
+      "bitDepth": 10,
+      "hdr": false,
+      "recommended": true
+    },
+    {
+      "id": "gt8_pro_native",
+      "device": "真我 GT8 Pro",
+      "name": "GT8 Pro 2K 满血原画",
+      "width": 3136,
+      "height": 1440,
+      "fps": 120,
+      "bitrateMbps": 80,
+      "codec": "HEVC",
+      "bitDepth": 10,
+      "hdr": true,
+      "recommended": false
+    },
+    {
+      "id": "gt8_pro_eco",
+      "device": "真我 GT8 Pro",
+      "name": "GT8 Pro 稳帧省电",
+      "width": 1960,
+      "height": 900,
+      "fps": 60,
+      "bitrateMbps": 25,
+      "codec": "HEVC",
+      "bitDepth": 10,
+      "hdr": false,
+      "recommended": false
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PairQR",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "hostId",
+    "hostName",
+    "ips",
+    "companionPort",
+    "apolloHttpPort",
+    "pairToken",
+    "expiresAt"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "hostId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "hostName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ips": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "ipv4"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "companionPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "apolloHttpPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "pairToken": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

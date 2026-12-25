@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GameEntry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "sourceType",
+    "sourcePath",
+    "executable",
+    "args",
+    "workingDir",
+    "iconPath",
+    "apolloAppName",
+    "apolloManaged",
+    "useVirtualDisplay",
+    "launchMode",
+    "defaultLayoutId",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sourceType": {
+      "enum": [
+        "lnk",
+        "exe"
+      ]
+    },
+    "sourcePath": {
+      "type": "string",
+      "minLength": 1
+    },
+    "executable": {
+      "type": "string",
+      "minLength": 1
+    },
+    "args": {
+      "type": "string"
+    },
+    "workingDir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "iconPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "apolloAppName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "apolloManaged": {
+      "type": "boolean"
+    },
+    "useVirtualDisplay": {
+      "type": "boolean"
+    },
+    "launchMode": {
+      "enum": [
+        "detached",
+        "cmd"
+      ]
+    },
+    "defaultLayoutId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "createdAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "updatedAt": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
