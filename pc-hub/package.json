@@ -1,0 +1,19 @@
+{
+  "name": "game-connector-pc-hub",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "backend",
+    "frontend",
+    "desktop"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace backend",
+    "build": "npm run build --workspace backend",
+    "typecheck": "npm run typecheck --workspace backend",
+    "test": "npm run test --workspace backend",
+    "start": "npm run start --workspace backend"
+  }
+}

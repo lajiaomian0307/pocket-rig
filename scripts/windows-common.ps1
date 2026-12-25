@@ -30,3 +30,14 @@ function Read-GameShortcut {
         WorkingDirectory=$lnk.WorkingDirectory; IconLocation=$lnk.IconLocation
     }
 }
+
+function Save-ApolloCredential {
+    param([Parameter(Mandatory)][PSCredential]$Credential, [Parameter(Mandatory)][string]$File)
+    Add-Type -AssemblyName System.Security
+    $json = @{username=$Credential.UserName;password=$Credential.GetNetworkCredential().Password} | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    try {
+        $encrypted = [Security.Cryptography.ProtectedData]::Protect($bytes,$null,'CurrentUser')
+        [IO.File]::WriteAllBytes($File,$encrypted)
+    } finally { [Array]::Clear($bytes,0,$bytes.Length) }
+}

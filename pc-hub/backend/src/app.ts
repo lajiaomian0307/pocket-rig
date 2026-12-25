@@ -1,0 +1,141 @@
+import Fastify from 'fastify'
+import { apolloClient, type ApolloClient } from './apollo/client.js'
+import { config, type Config } from './config/index.js'
+import { ajv, ApiError } from './core.js'
+import { discovery, lanIPs } from './discovery/index.js'
+import { Doctor } from './doctor/index.js'
+import { Games, type Edit } from './games/index.js'
+import { devicePresets, Layouts } from './layouts/index.js'
+import { installAuth } from './middleware/auth.js'
+import { Pairing, type Claim } from './pairing/index.js'
+
+interface Dependencies {
+  cfg?: Config
+  now?: () => number
+  ips?: () => string[]
+  apollo?: ApolloClient
+  doctor?: Pick<Doctor, 'report' | 'fix'>
+  games?: Games
+}
+
+const text = { type: 'string', minLength: 1, maxLength: 256, pattern: '^[^\\u0000-\\u001f]+$' }
+const path = { ...text, maxLength: 32767 }
+const id = { ...text, pattern: '^[A-Za-z0-9_-]+$', maxLength: 100 }
+const bool = { type: 'boolean' }
+function object(properties: object, required = Object.keys(properties)) {
+  return { type: 'object', additionalProperties: false, required, properties }
+}
+const gameParams = object({ gameId: id })
+const isClaim = ajv.compile<Claim>(object({
+  pairToken: { type: 'string', maxLength: 128 }, deviceId: text, deviceName: text, model: text,
+}))
+const isPin = ajv.compile<{ pin: string; deviceName: string }>(object({
+  pin: { type: 'string', pattern: '^[0-9]{4}$' }, deviceName: text,
+}))
+const isImport = ajv.compile<{ path: string }>(object({ path }))
+const isEdit = ajv.compile<Edit>({
+  ...object({
+    name: text, apolloAppName: text, workingDir: path, args: { ...path, minLength: 0, pattern: '^[^\\u0000\\r\\n]*$' },
+    useVirtualDisplay: bool, apolloManaged: bool, defaultLayoutId: id, launchMode: { enum: ['detached', 'cmd'] },
+  }, []), minProperties: 1,
+})
+
+const local = { config: { access: 'local' } } as const
+const shared = { config: { access: 'shared' } } as const
+const open = { config: { access: 'public' } } as const
+const perGame = { ...shared, schema: { params: gameParams } }
+type GameRequest = { Params: { gameId: string } }
+
+export function buildApp(deps: Dependencies = {}) {
+  const cfg = deps.cfg ?? config()
+  const app = Fastify({
+    logger: false, trustProxy: false, bodyLimit: 256 * 1024, exposeHeadRoutes: false,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
+  })
+  const ips = deps.ips ?? lanIPs
+  const pairing = new Pairing(cfg, deps.now ?? Date.now, ips)
+  const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
+  const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
+  const layouts = new Layouts(cfg.dataDir, id => games.list().find(g => g.id === id)?.defaultLayoutId)
+  const doctor = deps.doctor ?? new Doctor(cfg)
+  const mdns = discovery(cfg, pairing.hostId, ips)
+  const publish = () => mdns.publish(pairing.list().length)
+  installAuth(app, pairing)
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.statusCode).send({ error: err.message })
+    const status = (err as { statusCode?: number }).statusCode ?? 500
+    if (status >= 400 && status < 500) return reply.code(status).send({ error: 'invalid_request' })
+    return reply.code(500).send({ error: 'internal_error' })
+  })
+  app.addHook('onListen', async () => {
+    publish()
+    void doctor.report().catch(() => undefined)
+  })
+  app.addHook('onClose', async () => mdns.close())
+
+  app.register(async api => {
+    api.get('/health', open, async () => ({
+      status: 'ok', hostId: pairing.hostId, hostName: cfg.hostName, version: '0.1.0',
+    }))
+    api.post('/pair/session', local, async () => pairing.create())
+    api.post('/pair/claim', open, async req => {
+      if (!isClaim(req.body)) throw new ApiError(400, 'invalid_claim')
+      const result = pairing.claim(req.body)
+      publish()
+      return result
+    })
+    api.post('/pair/apollo-pin', { config: { access: 'device' } }, async req => {
+      if (!isPin(req.body)) throw new ApiError(400, 'invalid_pin')
+      const { pin, deviceName } = req.body
+      try {
+        if (await apollo.pin(pin, deviceName)) return { apolloPaired: true }
+      } catch { /* do not propagate credentials, upstream response or request */ }
+      throw new ApiError(502, 'apollo_pairing_failed')
+    })
+    api.get('/devices', local, async () => pairing.list())
+    api.delete<{ Params: { deviceId: string } }>('/devices/:deviceId', local, async (req, reply) => {
+      pairing.revoke(req.params.deviceId)
+      publish()
+      return reply.code(204).send()
+    })
+
+    api.get('/doctor', shared, async () => doctor.report())
+    api.post<{ Params: { actionId: string } }>('/doctor/fix/:actionId', local, async req =>
+      doctor.fix(req.params.actionId))
+
+    api.get('/games', shared, async () => games.list().map(game => ({
+      ...game, iconUrl: game.iconPath ? '/api/v1/games/' + game.id + '/icon' : null,
+    })))
+    api.post('/games/import', local, async req => {
+      if (!isImport(req.body)) throw new ApiError(400, 'invalid_import')
+      return games.import(req.body.path)
+    })
+    api.patch<GameRequest>('/games/:gameId', { ...perGame, ...local }, async req => {
+      if (!isEdit(req.body)) throw new ApiError(400, 'invalid_patch')
+      return games.edit(req.params.gameId, req.body)
+    })
+    api.delete<GameRequest & { Querystring: { syncApollo?: string } }>('/games/:gameId', {
+      ...local, schema: { params: gameParams, querystring: object({ syncApollo: { enum: ['true','false'] } }, []) },
+    }, async (req, reply) => {
+      games.remove(req.params.gameId, req.query.syncApollo === 'true')
+      return reply.code(204).send()
+    })
+    api.post('/games/sync-apollo', local, async () => games.sync())
+    api.get<GameRequest>('/games/:gameId/icon', perGame, async (req, reply) =>
+      reply.type('image/png').send(games.getIcon(req.params.gameId)))
+
+    api.get('/presets/devices', shared, async () => devicePresets)
+    api.get('/layouts', shared, async () => layouts.list())
+    api.get<GameRequest>('/layouts/:gameId', perGame, async req => layouts.get(req.params.gameId))
+    api.put<GameRequest>('/layouts/:gameId', perGame, async req => layouts.put(req.params.gameId, req.body))
+    api.delete<GameRequest & { Querystring: { updatedAt?: string } }>('/layouts/:gameId', {
+      ...shared, schema: { params: gameParams, querystring: object({ updatedAt: { type: 'string', pattern: '^\\d+$' } }, []) },
+    }, async (req, reply) => {
+      const expected = req.query.updatedAt
+      layouts.remove(req.params.gameId, expected === undefined ? undefined : Number(expected))
+      return reply.code(204).send()
+    })
+  }, { prefix: '/api/v1' })
+  return app
+}

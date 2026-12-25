@@ -1,0 +1,75 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Config } from '../config/index.js'
+import { ajv, ApiError, atomicWrite, schema, Table } from '../core.js'
+
+export interface Claim { pairToken: string; deviceId: string; deviceName: string; model: string }
+interface Device extends Omit<Claim, 'pairToken'> { pairedAt: number; tokenHash: string }
+
+const digest = (token: string) => createHash('sha256').update(token).digest('hex')
+const token = () => randomBytes(32).toString('hex')
+const isQR = ajv.compile(schema('pair-qr'))
+const validHash = /^[a-f0-9]{64}$/
+
+export class Pairing {
+  readonly hostId: string
+  private readonly devices: Table<Device>
+  private session?: { hash: string; expiresAt: number; ips: string[] }
+
+  constructor(private cfg: Config, private now: () => number, private ips: () => string[]) {
+    const path = join(cfg.dataDir, 'host-id')
+    if (!existsSync(path)) atomicWrite(path, randomUUID())
+    this.hostId = readFileSync(path, 'utf8').trim()
+    this.devices = new Table<Device>(join(cfg.dataDir, 'devices.json'), d =>
+      !!d && typeof d.deviceId === 'string' && validHash.test(d.tokenHash) && Number.isInteger(d.pairedAt))
+  }
+
+  create() {
+    const qr = {
+      v: 1, hostId: this.hostId, hostName: this.cfg.hostName, ips: this.ips(),
+      companionPort: this.cfg.port, apolloHttpPort: 47989, pairToken: token(),
+      expiresAt: this.now() + 120_000,
+    }
+    if (!isQR(qr)) throw new Error('Invalid QR')
+    this.session = { hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips: qr.ips }
+    return { qr, uri: 'gc://pair?d=' + Buffer.from(JSON.stringify(qr)).toString('base64url') }
+  }
+
+  claim({ pairToken, deviceId, deviceName, model }: Claim) {
+    if (this.session && this.now() >= this.session.expiresAt) delete this.session
+    const current = this.session
+    if (!current || digest(pairToken) !== current.hash) {
+      throw new ApiError(401, 'invalid_pair_token')
+    }
+    delete this.session
+    const deviceToken = token()
+    const rows = this.devices.read().filter(d => d.deviceId !== deviceId)
+    rows.push({ deviceId, deviceName, model, pairedAt: this.now(), tokenHash: digest(deviceToken) })
+    this.devices.write(rows)
+    return {
+      deviceToken,
+      hostInfo: { hostId: this.hostId, hostName: this.cfg.hostName, ips: current.ips, companionPort: this.cfg.port },
+      apolloHost: { ips: current.ips, apolloHttpPort: 47989 },
+    }
+  }
+
+  list() {
+    return this.devices.read().map(({ deviceId, deviceName, model, pairedAt }) =>
+      ({ deviceId, deviceName, model, pairedAt }))
+  }
+
+  revoke(id: string) {
+    const rows = this.devices.read()
+    const next = rows.filter(d => d.deviceId !== id)
+    if (rows.length === next.length) throw new ApiError(404, 'unknown_device')
+    this.devices.write(next)
+  }
+
+  authorized(header?: string) {
+    const value = /^Bearer ([a-f0-9]{64})$/.exec(header ?? '')?.[1]
+    if (!value) return false
+    const hash = digest(value)
+    return this.devices.read().some(d => d.tokenHash === hash)
+  }
+}

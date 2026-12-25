@@ -82,7 +82,7 @@ if ($SaveCredential -and $PSCmdlet.ShouldProcess($DataDir,'保存当前 Windows 
     $credential=Get-Credential -Message 'Apollo administrator (Windows DPAPI)'
     if (!$credential) { throw 'Credential entry cancelled.' }
     $null=[IO.Directory]::CreateDirectory($DataDir)
-    $credential | Export-Clixml -LiteralPath (Join-Path $DataDir 'apollo.dpapi') -Force
+    Save-ApolloCredential $credential (Join-Path $DataDir 'apollo.dpapi')
 }
 if ($HighPerformanceExe -and $PSCmdlet.ShouldProcess($HighPerformanceExe,'仅为当前 Windows 用户设置高性能 GPU 首选项')) {
     $key='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
