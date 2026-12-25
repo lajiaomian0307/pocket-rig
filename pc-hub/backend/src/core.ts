@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { Ajv } from 'ajv'
 import formats from 'ajv-formats'
 
@@ -50,10 +49,16 @@ export class Table<T> {
 }
 
 // Pass external strings as environment data, never concatenate them into PowerShell source.
-export async function powershell(file: string, env: NodeJS.ProcessEnv = {}, args: string[] = []) {
+export async function powershell(file: string, env: NodeJS.ProcessEnv = {}, args: string[] = [],
+  stdin?: string, signal?: AbortSignal): Promise<string> {
   const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
-  const result = await promisify(execFile)(exe,
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(scripts, file), ...args],
-    { env: { ...process.env, ...env }, windowsHide: true, timeout: 90_000, maxBuffer: 4 * 1024 * 1024 })
-  return result.stdout.trim()
+  return new Promise((resolve, reject) => {
+    const child = execFile(exe,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(scripts, file), ...args],
+      { env: { ...process.env, ...env }, windowsHide: true, timeout: 90_000,
+        maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) },
+      (error, stdout) => error ? reject(new Error('PowerShell operation failed')) : resolve(stdout.trim()))
+    child.stdin?.on('error', () => reject(new Error('PowerShell input failed')))
+    child.stdin?.end(stdin)
+  })
 }

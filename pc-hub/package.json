@@ -11,9 +11,12 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace backend",
-    "build": "npm run build --workspace backend",
-    "typecheck": "npm run typecheck --workspace backend",
-    "test": "npm run test --workspace backend",
+    "dev:ui": "npm run dev --workspace frontend",
+    "desktop": "npm start --workspace desktop",
+    "smoke:desktop": "npm run smoke --workspace desktop",
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
     "start": "npm run start --workspace backend"
   }
 }

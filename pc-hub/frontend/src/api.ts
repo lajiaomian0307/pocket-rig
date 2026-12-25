@@ -1,0 +1,83 @@
+export interface Game {
+  id: string; name: string; sourcePath: string; iconUrl: string | null; executable: string
+  args: string; workingDir: string; launchMode: 'cmd' | 'detached'; apolloAppName: string
+  defaultLayoutId: string; useVirtualDisplay: boolean; apolloManaged: boolean
+}
+export interface Device { deviceName: string; deviceId: string; model: string; pairedAt: number }
+export interface Preset {
+  id: string; name: string; width: number; height: number; fps: number; bitrateMbps: number
+  codec: string; bitDepth: number; hdr: boolean; recommended: boolean
+}
+export interface Control {
+  id: string; type: string; binding?: string; label?: string; bindings?: string[]
+  x: number; y: number; width?: number; height?: number; radius?: number
+}
+export interface Layout {
+  layoutId: string; gameId: string; name: string; updatedAt: number; controls: Control[]
+  version: number; settings: Record<string, number | boolean>
+}
+export interface Session { qr: { expiresAt: number; ips: string[] }; uri: string }
+export type Status = 'ok' | 'warn' | 'error'
+export interface Check { id: string; title: string; status: Status; summary: string; fixActionId?: string }
+export interface Doctor { overall: Status; checkedAt: number; checks: Check[] }
+export interface Local { ips: string[]; host: string; port: number; dataDir: string; mdns: boolean; longshot: boolean }
+export interface Apollo { credentialsConfigured: boolean; configDir: string }
+export interface Health { version: string; hostName: string }
+export interface Hub {
+  health?: Health; local?: Local; apollo?: Apollo; doctor?: Doctor
+  games: Game[]; devices: Device[]; layouts: Layout[]; presets: Preset[]
+}
+export type Run = (operation: () => Promise<string | void>) => Promise<void>
+export interface Page {
+  hub: Hub
+  reload: () => Promise<void>
+  run: Run
+  busy: boolean
+  scan: () => Promise<void>
+  scanning: boolean
+}
+declare global {
+  interface Window {
+    gameConnector?: {
+      pickGameSource(kind: 'file' | 'folder'): Promise<string | null>
+      openExternal(url: string): Promise<void>
+    }
+  }
+}
+const errors: Record<string,string> = {
+  apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
+  invalid_apollo_apps: 'Apollo 应用列表格式异常，未覆盖原文件。',
+  apollo_apps_changed: 'Apollo 应用列表已变化，请重新同步。',
+  invalid_layout: '布局格式不符合要求，请检查控件和坐标。',
+  layout_conflict: '布局已由其他设备更新，请重新选择布局后再试。',
+  invalid_credentials: '请填写有效的账号和密码。',
+  missing_source: '找不到该路径，请确认文件或目录存在。',
+  unsupported_source: '请选择 .lnk、.exe 或游戏文件夹。',
+  unsupported_target: '快捷方式需要指向本地 .exe。',
+  no_launch_target: '该目录下没有 .lnk 或 .exe 文件。',
+  invalid_local_path: '请输入完整的本地 Windows 路径。',
+  missing_executable: '快捷方式指向的程序不存在。',
+  invalid_game_target: '无法启动，请检查程序和工作目录。',
+  launch_failed: 'Windows 未能启动游戏，请检查权限和路径。',
+  firewall_requires_admin: '防火墙设置需要管理员权限，请使用窗口中的 PowerShell 命令。',
+  check_apollo_install_and_permissions: '请确认已安装并初始化 Apollo，且当前用户可以写入配置目录。',
+  doctor_unavailable: '体检暂不可用，请检查 Windows PowerShell。',
+}
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch('/api/v1' + path, {
+    method, cache: 'no-store',
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  }).catch(() => { throw Error('无法连接本机 Companion 服务。') })
+  if (response.status === 204) return undefined as T
+  const data = await response.json()
+  if (!response.ok) throw Error(errors[data.error] ?? '操作失败，请检查输入或服务状态（' + response.status + '）。')
+  return data
+}
+
+export const timeText = (ms: number) => new Date(ms).toLocaleString('zh-CN', { hour12: false })
+export const longshot = 'D:\\Games\\Longshot'
+export const hasLongshot = (games: Game[]) => games.some(g =>
+  g.sourcePath.toLowerCase() === (longshot + '\\Longshot.lnk').toLowerCase()
+  || g.executable.toLowerCase() === (longshot + '\\LongshotLauncher.exe').toLowerCase())
+export const secondsLeft = (end: number, now: number) => Math.min(120, Math.max(0, Math.ceil((end - now) / 1000)))
+export const templateKey = (layout: Layout) => layout.updatedAt === 0 ? layout.layoutId : 'game:' + layout.gameId

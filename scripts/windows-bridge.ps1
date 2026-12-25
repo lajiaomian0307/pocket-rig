@@ -1,8 +1,20 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('shortcut','icon','credential')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('shortcut','icon','credential','save-credential')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 switch ($Operation) {
+    'save-credential' {
+        if (![Console]::IsInputRedirected) { throw 'Expected a private input pipe.' }
+        try {
+            [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
+            $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json
+            if (!$inputData.username -or !$inputData.password) { throw 'Invalid credential' }
+            $secret=ConvertTo-SecureString $inputData.password -AsPlainText -Force
+            $credential=[PSCredential]::new($inputData.username,$secret)
+            . "$PSScriptRoot\windows-common.ps1"
+            Save-ApolloCredential $credential $env:GC_INPUT_FILE
+        } catch { throw 'Credential storage failed.' }
+    }
     'shortcut' {
         . "$PSScriptRoot\windows-common.ps1"
         Read-GameShortcut $env:GC_INPUT_FILE | ConvertTo-Json -Compress

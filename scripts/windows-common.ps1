@@ -38,6 +38,15 @@ function Save-ApolloCredential {
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
     try {
         $encrypted = [Security.Cryptography.ProtectedData]::Protect($bytes,$null,'CurrentUser')
-        [IO.File]::WriteAllBytes($File,$encrypted)
+        $tmp="$File.$([guid]::NewGuid()).tmp"
+        try {
+            [IO.File]::WriteAllBytes($tmp,$encrypted)
+            if ([IO.File]::Exists($File)) {
+                [IO.File]::Replace($tmp,$File,"$tmp.previous")
+            } else { [IO.File]::Move($tmp,$File) }
+        } finally {
+            [IO.File]::Delete($tmp)
+            [IO.File]::Delete("$tmp.previous")
+        }
     } finally { [Array]::Clear($bytes,0,$bytes.Length) }
 }

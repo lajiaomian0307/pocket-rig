@@ -4,6 +4,7 @@ import { powershell } from '../core.js'
 
 export interface ApolloClient {
   pin(pin: string, deviceName: string): Promise<boolean>
+  verify?(credentials: { username: string; password: string }): Promise<boolean>
 }
 interface Result { status: boolean; cookie?: string; expired?: boolean }
 type Post = (path: '/api/login' | '/api/pin', data: object, cookie?: string) => Promise<Result>
@@ -46,6 +47,13 @@ export function apolloClient(dir: string, post = postLocal, load = async () => {
 }): ApolloClient {
   let session: string | undefined
   return {
+    async verify(credentials) {
+      session = undefined
+      const login = await post('/api/login', credentials)
+      if (!login.status || !login.cookie) return false
+      session = login.cookie
+      return true
+    },
     async pin(pin, deviceName) {
       const payload = { pin, name: deviceName }
       if (session) {

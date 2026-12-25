@@ -7,14 +7,17 @@ export class Doctor {
   private cached?: { time: number; report: unknown }
   private pending?: Promise<unknown>
   private fixing = false
+  private readonly controller = new AbortController()
+
+  stop() { this.controller.abort() }
 
   constructor(private cfg: Config, private run = powershell) {}
 
-  async report(): Promise<unknown> {
-    if (this.cached && Date.now() - this.cached.time < 30_000) return this.cached.report
+  async report(refresh = false): Promise<unknown> {
+    if (!refresh && this.cached && Date.now() - this.cached.time < 30_000) return this.cached.report
     if (!this.pending) {
       this.pending = this.run('doctor-windows.ps1', { GC_APOLLO_CONFIG_DIR: this.cfg.apolloDir },
-        ['-Json', '-Port', String(this.cfg.port)]).then(raw => {
+        ['-Json', '-Port', String(this.cfg.port)], undefined, this.controller.signal).then(raw => {
         const report: unknown = JSON.parse(raw)
         if (!validReport(report)) throw new Error('Invalid diagnostic report')
         if (!this.fixing) this.cached = { time: Date.now(), report }

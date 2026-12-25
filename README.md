@@ -4,7 +4,7 @@
 
 ## 运行 PC Hub
 
-Windows 11、Node.js 22.12+、npm 10。在仓库根目录运行以下命令。项目使用 npm workspaces，当前只实现 backend，frontend 和 desktop 预留给 Phase 2。
+Windows 11、Node.js 22.12+、npm 10。在仓库根目录运行以下命令。npm workspaces 中包含 Fastify 后端、React + Vite + Tailwind CSS 前端和 Electron 主进程。
 
 ~~~powershell
 Set-Location .\pc-hub
@@ -12,10 +12,14 @@ npm ci
 npm run typecheck
 npm test
 npm run build
-npm start
+npm run desktop
 ~~~
 
-开发热重载使用 npm run dev。默认监听 0.0.0.0:19527，发布 _gameconnector._tcp.local.，Ctrl+C 停止。首次体检会查询 Windows 设备和防火墙，后续 30 秒内复用结果。服务按协议使用 HTTP，扫码令牌和设备令牌在传输时可被网络观察者读取。仅在可信专用网络使用，禁止公网转发。单个数据目录只运行一个后端实例。
+桌面应用自带 Companion 子进程。重复启动会唤起已有窗口，关闭按钮隐藏窗口，右键托盘可打开、进入扫码配对或彻底退出。如果已有进程占用端口，桌面端会报告冲突。首次运行 Electron 需要下载其 Windows 二进制，校验值随锁定版本的 npm 包提供。构建后运行 npm run smoke:desktop 可在独立临时数据目录和空闲回环端口验证窗口、托盘、扫码页和子进程退出。
+
+也可只运行 npm start，在本机打开 http://127.0.0.1:19527/ 。开发时分别运行 npm run dev 和 npm run dev:ui，后者默认监听 127.0.0.1:19528，将 /api 代理到 127.0.0.1:19527。请勿将 Vite 代理开放到局域网。浏览器无法从本机拖入的 File 读取绝对路径，可在弹窗中粘贴完整路径，Electron 支持原生文件或目录选择和拖放。
+
+默认监听 0.0.0.0:19527，发布 _gameconnector._tcp.local.。独立服务通过 Ctrl+C 停止。首次体检会查询 Windows 设备和防火墙，后续 30 秒内复用结果。服务按协议使用 HTTP，扫码令牌和设备令牌在传输时可被网络观察者读取。仅在可信专用网络使用，禁止公网转发。单个数据目录只运行一个后端实例。
 
 | 进程环境变量 | 默认值与用途 |
 | --- | --- |
@@ -33,6 +37,9 @@ npm start
 
 | 操作 | 调用方式 |
 | --- | --- |
+| 桌面状态 | 本机 GET /local/status 查看监听地址、数据目录与 Longshot 检测结果。POST /doctor/refresh 重新体检 |
+| 凭据绑定 | 本机 GET /apollo/status 只返回 credentialsConfigured 和 configDir。POST /apollo/credentials 发送 {username, password}，通过私有输入管道交给当前用户 DPAPI 加密并原子保存。保存后尝试登录，Apollo 未运行时仍返回 saved=true、verified=false、reason=apollo_unreachable |
+| 本地试跑 | 本机 POST /games/:gameId/launch-test 无请求体和查询参数。直接使用已登记的 Windows 程序、工作目录和原始参数，无命令解释器。试跑会实际启动程序，请只导入可信游戏，启动前核对参数 |
 | 扫码 | POST /pair/session 返回 {qr, uri}，uri 是完整 gc://pair?d= 地址。刷新使上一会话失效。POST /pair/claim 返回 {deviceToken, hostInfo, apolloHost}，重新配对同一 deviceId 会替换旧令牌 |
 | 游戏库 | POST /games/import 接收 {path}，支持绝对本地目录、lnk、exe。GET /games 返回 GameEntry 数组，每项额外带 iconUrl，获取 PNG 时也需授权。PATCH 按需传入 name、args、workingDir、launchMode、useVirtualDisplay、defaultLayoutId、apolloManaged、apolloAppName |
 | 同步 | POST /games/sync-apollo 将当前启用托管的游戏写入 apps.json。仅替换 gc_id 以 gameconnector: 开头的条目。DELETE /games/:gameId 默认只更新库，追加 ?syncApollo=true 立即同步。下次全量同步也会清理不再托管的条目。写入后在空闲时重新加载 Apollo |

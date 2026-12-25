@@ -1,7 +1,11 @@
 import Fastify from 'fastify'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { apolloClient, type ApolloClient } from './apollo/client.js'
 import { config, type Config } from './config/index.js'
-import { ajv, ApiError } from './core.js'
+import { ajv, ApiError, powershell } from './core.js'
+import { installUI } from './ui.js'
+import { launchGame } from './games/launch.js'
 import { discovery, lanIPs } from './discovery/index.js'
 import { Doctor } from './doctor/index.js'
 import { Games, type Edit } from './games/index.js'
@@ -16,6 +20,8 @@ interface Dependencies {
   apollo?: ApolloClient
   doctor?: Pick<Doctor, 'report' | 'fix'>
   games?: Games
+  launch?: typeof launchGame
+  frontend?: string
 }
 
 const text = { type: 'string', minLength: 1, maxLength: 256, pattern: '^[^\\u0000-\\u001f]+$' }
@@ -33,6 +39,8 @@ const isPin = ajv.compile<{ pin: string; deviceName: string }>(object({
   pin: { type: 'string', pattern: '^[0-9]{4}$' }, deviceName: text,
 }))
 const isImport = ajv.compile<{ path: string }>(object({ path }))
+const isCredentials = ajv.compile<{ username: string; password: string }>(
+  object({ username: text, password: { type: 'string', minLength: 1, maxLength: 4096 } }))
 const isEdit = ajv.compile<Edit>({
   ...object({
     name: text, apolloAppName: text, workingDir: path, args: { ...path, minLength: 0, pattern: '^[^\\u0000\\r\\n]*$' },
@@ -61,6 +69,9 @@ export function buildApp(deps: Dependencies = {}) {
   const mdns = discovery(cfg, pairing.hostId, ips)
   const publish = () => mdns.publish(pairing.list().length)
   installAuth(app, pairing)
+  installUI(app, deps.frontend)
+  const credentialFile = join(cfg.dataDir, 'apollo.dpapi')
+  let saving = false
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ApiError) return reply.code(err.statusCode).send({ error: err.message })
@@ -72,6 +83,7 @@ export function buildApp(deps: Dependencies = {}) {
     publish()
     void doctor.report().catch(() => undefined)
   })
+  app.addHook('preClose', async () => { if (doctor instanceof Doctor) doctor.stop() })
   app.addHook('onClose', async () => mdns.close())
 
   app.register(async api => {
@@ -100,7 +112,30 @@ export function buildApp(deps: Dependencies = {}) {
       return reply.code(204).send()
     })
 
+    api.get('/local/status', local, async () => ({
+      ips: ips(), port: cfg.port, host: cfg.host, dataDir: cfg.dataDir, mdns: cfg.mdns,
+      longshot: existsSync('D:\\Games\\Longshot\\Longshot.lnk'),
+    }))
+    api.get('/apollo/status', local, async () => ({
+      credentialsConfigured: existsSync(credentialFile), configDir: cfg.apolloDir,
+    }))
+    api.post('/apollo/credentials', local, async req => {
+      if (!isCredentials(req.body) || !req.body.username.trim()) throw new ApiError(400, 'invalid_credentials')
+      if (saving) throw new ApiError(409, 'save_in_progress')
+      saving = true
+      try {
+        await powershell('windows-bridge.ps1', { GC_INPUT_FILE: credentialFile },
+          ['save-credential'], JSON.stringify(req.body))
+        try {
+          if (await apollo.verify?.(req.body)) return { saved: true, verified: true }
+          return { saved: true, verified: false, reason: apollo.verify ? 'login_failed' : 'apollo_unreachable' }
+        } catch {
+          return { saved: true, verified: false, reason: 'apollo_unreachable' }
+        }
+      } finally { saving = false }
+    })
     api.get('/doctor', shared, async () => doctor.report())
+    api.post('/doctor/refresh', local, async () => doctor.report(true))
     api.post<{ Params: { actionId: string } }>('/doctor/fix/:actionId', local, async req =>
       doctor.fix(req.params.actionId))
 
@@ -122,6 +157,13 @@ export function buildApp(deps: Dependencies = {}) {
       return reply.code(204).send()
     })
     api.post('/games/sync-apollo', local, async () => games.sync())
+    api.post<GameRequest>('/games/:gameId/launch-test', { ...perGame, ...local }, async req => {
+      if (req.body !== undefined || Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')
+      const game = games.list().find(entry => entry.id === req.params.gameId)
+      if (!game) throw new ApiError(404, 'unknown_game')
+      await (deps.launch ?? launchGame)(game)
+      return { launched: true }
+    })
     api.get<GameRequest>('/games/:gameId/icon', perGame, async (req, reply) =>
       reply.type('image/png').send(games.getIcon(req.params.gameId)))
 

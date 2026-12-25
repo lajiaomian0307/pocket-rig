@@ -1,0 +1,20 @@
+{
+  "name": "@game-connector/desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "commonjs",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "electron .",
+    "smoke": "node tests/smoke.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "~5.9.3",
+    "electron": "45.8.2",
+    "vitest": "^4.1.0"
+  }
+}
