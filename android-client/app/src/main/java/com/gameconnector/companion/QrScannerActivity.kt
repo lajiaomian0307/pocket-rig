@@ -16,8 +16,12 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.DecodeHintType
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import com.journeyapps.barcodescanner.Size
+import com.journeyapps.barcodescanner.camera.CameraSettings
+import kotlin.math.min
 
 class QrScannerActivity : AppCompatActivity() {
     private lateinit var camera: DecoratedBarcodeView
@@ -45,8 +49,22 @@ class QrScannerActivity : AppCompatActivity() {
         }
         root.addView(hint)
         camera = DecoratedBarcodeView(this)
-        camera.barcodeView.decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
-        camera.setStatusText("将电脑上的二维码放入取景框")
+        val dm = resources.displayMetrics
+        val box = (min(dm.widthPixels, dm.heightPixels) * 0.78f).toInt().coerceAtLeast(320)
+        camera.barcodeView.framingRectSize = Size(box, box)
+        camera.barcodeView.cameraSettings = CameraSettings().apply {
+            isAutoFocusEnabled = true
+            isContinuousFocusEnabled = true
+            isExposureEnabled = true
+            focusMode = CameraSettings.FocusMode.CONTINUOUS
+        }
+        camera.barcodeView.decoderFactory = DefaultDecoderFactory(
+            listOf(BarcodeFormat.QR_CODE),
+            mapOf(DecodeHintType.TRY_HARDER to true),
+            null,
+            2
+        )
+        camera.setStatusText("将电脑上的二维码放入取景框（略微拉远 20~35cm 更易对焦）")
         camera.decodeContinuous { result -> if (!editing && !done) accept(result.text) }
         root.addView(camera, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(MaterialButton(this).apply {

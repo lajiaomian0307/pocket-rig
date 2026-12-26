@@ -1,26 +1,31 @@
 import { useState, useEffect } from 'react'
-import { RefreshCw, Smartphone, Unlink2, Check, QrCode } from 'lucide-react'
+import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy } from 'lucide-react'
 import { api, secondsLeft, timeText, type Device, type Page, type Session } from './api'
 import { Heading, Modal } from './ui'
 
 export function Pair({ hub, reload, busy, run }: Page) {
-  const [current, setCurrent] = useState<{ image: string; end: number; ips: string[] }>()
+  const [current, setCurrent] = useState<{ image: string; uri: string; end: number; ips: string[] }>()
   const [tick, setTick] = useState(Date.now)
   const [generation, refresh] = useState(0)
+  const [copied, setCopied] = useState(false)
   const [remove, setRemove] = useState<Device>()
   const [error, setError] = useState(false)
   useEffect(() => {
     let active = true
-    setCurrent(undefined); setError(false)
+    setCurrent(undefined); setError(false); setCopied(false)
     void Promise.all([api<Session>('/pair/session', 'POST'), import('qrcode')]).then(async ([{ qr, uri }, { default: QRCode }]) => {
-      const image = await QRCode.toDataURL(uri, { width: 720, margin: 4, errorCorrectionLevel: 'M' })
-      if (active) { setTick(Date.now()); setCurrent({ image, end: qr.expiresAt, ips: qr.ips }) }
+      const image = await QRCode.toDataURL(uri, { width: 800, margin: 3, errorCorrectionLevel: 'L' })
+      if (active) { setTick(Date.now()); setCurrent({ image, uri, end: qr.expiresAt, ips: qr.ips }) }
     }).catch(() => { if (active) setError(true) })
     const timer = setInterval(() => setTick(Date.now()), 300)
     return () => { active = false; clearInterval(timer) }
   }, [generation])
   const remaining = current ? secondsLeft(current.end, tick) : 0
   const paired = current && hub.devices.some(d => d.pairedAt >= current.end - 120000)
+  const copyUri = async () => {
+    if (!current) return
+    try { await navigator.clipboard.writeText(current.uri); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* clipboard optional */ }
+  }
   return <>
     <Heading title="手机配对"/>
     <div className="split">
@@ -33,7 +38,10 @@ export function Pair({ hub, reload, busy, run }: Page) {
         </div>
         {current && !paired && !!remaining && <div className="countdown">剩余 <b>{remaining}</b> 秒</div>}
         {current && !current.ips.length && <p className="warn">未检测到局域网地址，联网后请刷新。</p>}
-        <button disabled={!current && !error} onClick={() => refresh(n => n + 1)}><RefreshCw/>刷新二维码</button>
+        <div className="flex flex-wrap justify-center gap-2">
+          <button disabled={!current && !error} onClick={() => refresh(n => n + 1)}><RefreshCw/>刷新二维码</button>
+          {current && !paired && !!remaining && <button onClick={() => void copyUri()}><Copy/>{copied ? '已复制链接' : '复制配对链接'}</button>}
+        </div>
       </section>
       <section className="panel presets">
         <h2>真我 GT8 Pro 专属推荐档位</h2>
