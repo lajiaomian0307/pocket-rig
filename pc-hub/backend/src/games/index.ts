@@ -92,9 +92,10 @@ export class Games {
     const rows = this.list()
     const next = rows.filter(g => g.id !== id)
     if (rows.length === next.length) throw new ApiError(404, 'unknown_game')
-    if (sync) syncApps(this.apolloDir, next)
+    const synced = sync ? syncApps(this.apolloDir, next) : undefined
     this.table.write(next)
     rmSync(this.iconFile(id), { force: true })
+    return synced
   }
 
   sync() { return syncApps(this.apolloDir, this.list()) }

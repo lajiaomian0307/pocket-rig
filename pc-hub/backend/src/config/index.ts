@@ -15,19 +15,20 @@ export interface Config {
 export function config(env = process.env): Config {
   const base = env.ProgramFiles || 'C:\\Program Files'
   // Never treat a standalone Sunshine installation as an Apollo write target.
-  const paths = [base, env['ProgramFiles(x86)'], env.LOCALAPPDATA, root]
+  const paths = [root, base, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
     .filter((path): path is string => !!path)
     .map(path => join(path, 'Apollo/config'))
   const auto = paths.find(p => existsSync(join(p, 'apps.json')) || existsSync(join(p, 'sunshine.conf')))
-    ?? paths.find(p => existsSync(p))
+    ?? paths.find(p => existsSync(p) || existsSync(join(p, '../sunshine.exe')))
   const port = Number(env.GC_PORT ?? 19527)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid GC_PORT')
+  const defaultApollo = join(base, 'Apollo/config')
   return {
     host: env.GC_HOST || '0.0.0.0',
     hostName: env.GC_HOST_NAME || hostname(),
     port,
     dataDir: resolve(env.GC_DATA_DIR || join(root, 'data/runtime')),
-    apolloDir: resolve(env.GC_APOLLO_CONFIG_DIR || auto || paths[0]!),
+    apolloDir: resolve(env.GC_APOLLO_CONFIG_DIR || auto || defaultApollo),
     mdns: env.GC_MDNS !== '0' && env.NODE_ENV !== 'test',
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, type DragEvent } from 'react'
 import { ArrowRight, File, Folder, FolderPlus, Gamepad2, Monitor, Pencil, Play, Plus, RefreshCw, ScanLine, Trash2 } from 'lucide-react'
-import { api, hasLongshot, longshot, type Game, type Page } from './api'
+import { api, hasLongshot, longshot, syncApolloMessage, type Game, type Page, type SyncApolloResponse } from './api'
 import { Heading, Modal } from './ui'
 
 export function Library({ hub, run, busy, reload }: Page) {
@@ -89,9 +89,9 @@ export function Library({ hub, run, busy, reload }: Page) {
           <a href="#layouts" className="badge"><Gamepad2/>{templates.find(t => t.layoutId === game.defaultLayoutId)?.name ?? game.defaultLayoutId}</a>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <button disabled={busy} title="将游戏库内所有托管游戏同步至 Apollo" onClick={() => run(async () => {
-            const result = await api<{ changed: boolean; managed: number }>('/games/sync-apollo', 'POST')
-            return result.changed ? '已同步 ' + result.managed + ' 款游戏，请在空闲时重新加载 Apollo。' : 'Apollo 已是最新配置。'
+          <button disabled={busy} title="将游戏库内所有托管游戏同步至串流引擎并自动重载" onClick={() => run(async () => {
+            const result = await api<SyncApolloResponse>('/games/sync-apollo', 'POST')
+            return syncApolloMessage(result)
           })}><RefreshCw/>同步到 Apollo</button>
           <button className="primary flex-1" onClick={() => setLaunch(game)}><Play/>本地试跑</button>
         </div>

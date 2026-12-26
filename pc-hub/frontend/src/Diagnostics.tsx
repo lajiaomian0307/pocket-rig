@@ -1,20 +1,23 @@
 import { useState, type FormEvent } from 'react'
-import { ExternalLink, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react'
-import { api, timeText, type Page } from './api'
+import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { api, timeText, type BootstrapResponse, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
 const release = 'https://github.com/ClassicOldSong/Apollo/releases/latest'
 const repairs: Record<string, { title: string; info: string; flag: string }> = {
-  install_apollo: { title: '安装 Apollo', info: '从 Apollo 官方发布页下载安装包，安装时勾选 SudoVDA。完成后在本机管理页初始化账号，再回来绑定。', flag: '-DownloadInstaller -LaunchInstaller' },
+  install_apollo: { title: '安装 Apollo', info: '从 Apollo 官方发布页下载安装包，安装时勾选 SudoVDA。安装完成后回到此处点击「一键自动初始化串流引擎」即可零网页托管。', flag: '-DownloadInstaller -LaunchInstaller' },
   allow_firewall: { title: '放行防火墙', info: '需要管理员权限。仅为专用网络、本地子网放行 Apollo、管理端口 47990、Companion 和 mDNS。请确认网络可信。', flag: '-AllowFirewall' },
-  pin_nvidia_apollo: { title: '配置 NVENC', info: '将备份 sunshine.conf，设置 RTX 3060 Laptop、NVENC、HEVC 与虚拟屏参数。请在空闲时重启 Apollo。', flag: '-ApplyConfig' },
+  pin_nvidia_apollo: { title: '配置 NVENC', info: '将备份 sunshine.conf，设置 RTX 3060 Laptop、NVENC、HEVC Main10 与动态虚拟屏参数。应用后可点击右侧「重载引擎」立即生效。', flag: '-ApplyConfig' },
 }
 const labels = { ok: '正常', warn: '提醒', error: '异常' }
 
 export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
   const [action, show] = useState('')
   const [result, setResult] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const repair = repairs[action]
+  const managed = Boolean(hub.apollo?.credentialsConfigured)
+
   function bind(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = e.currentTarget
@@ -24,11 +27,45 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
     void run(async () => {
       const res = await api<{ verified: boolean; reason?: string }>('/apollo/credentials', 'POST',
         { username: data.get('username'), password: data.get('password') })
-      setResult(res.verified ? '凭据已保存，登录验证成功。' : res.reason === 'apollo_unreachable'
-        ? '凭据已保存。Apollo 暂时不可达，未完成登录验证。' : '凭据已保存，但登录失败，请重新核对账号和密码。')
+      setResult(res.verified ? '凭据已加密保存，串流引擎托管连接验证成功。' : res.reason === 'apollo_unreachable'
+        ? '凭据已保存。串流引擎暂时不可达，启动服务后将自动接管。' : '凭据已保存，但登录验证未通过，请重新核对账号和密码。')
+      if (res.verified) setAdvancedOpen(false)
       await reload()
     })
   }
+
+  function bootstrap() {
+    setResult('')
+    void run(async () => {
+      const res = await api<BootstrapResponse>('/core/bootstrap', 'POST')
+      if (res.mode === 'external_auth_needed') {
+        setAdvancedOpen(true)
+        setResult('检测到本机引擎已设过管理员账号，为保护现有配置未自动覆盖。请在下方输入一次原账号密码完成托管绑定。')
+        await reload()
+        return
+      }
+      await reload()
+      await scan()
+      if (res.ready) {
+        return res.initialized
+          ? '已完成串流引擎零配置初始化并启用一体化托管！'
+          : '串流引擎已连通，处于一体化托管模式。'
+      }
+      setResult('托管凭据已就绪，但本地 Apollo 服务暂未响应，请确认服务正在运行。')
+    })
+  }
+
+  function reloadEngine() {
+    setResult('')
+    void run(async () => {
+      const res = await api<{ restarted: boolean }>('/apollo/restart', 'POST')
+      await reload()
+      return res.restarted
+        ? '串流引擎已完成热重载，最新配置立即生效。'
+        : '已发送重载请求，引擎正在后台恢复，请稍后刷新体检。'
+    })
+  }
+
   return <>
     <Heading title="环境体检" count={hub.doctor ? timeText(hub.doctor.checkedAt) : ''}>
       <button disabled={scanning || busy} onClick={() => run(async () => { await scan(); await reload(); return '体检完成。' })}>
@@ -47,16 +84,30 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
         </div>)}
       </section>
       <section className="panel bind">
-        <h2><KeyRound/>绑定 Apollo 管理员</h2>
-        <p>仅用于本机代理手机配对 PIN。账号与密码由当前 Windows 用户的 DPAPI 加密保存。</p>
-        <span className={'badge ' + (hub.apollo?.credentialsConfigured ? 'ok' : 'warn')}>
-          <ShieldCheck/>{hub.apollo?.credentialsConfigured ? '已保存凭据' : '尚未绑定'}</span>
-        <form onSubmit={bind} autoComplete="off">
-          <label>管理员账号<input autoComplete="off" name="username" required maxLength={256}/></label>
-          <label>密码<input autoComplete="new-password" type="password" name="password" required maxLength={4096}/></label>
-          <button disabled={busy} className="primary">保存并验证</button>
-        </form>
+        <h2><ShieldCheck className={managed ? 'accent' : ''}/>内置串流引擎状态</h2>
+        {managed ? <>
+          <span className="badge ok"><ShieldCheck/>✓ 串流引擎已一体化托管（自动配对 · 自动重载）</span>
+          <p>手机扫码后自动完成底层证书配对；导入或编辑游戏同步时自动热重载引擎，全程无需打开 47990 网页。</p>
+          <div className="bind-actions">
+            <button disabled={busy} onClick={reloadEngine}><RefreshCw/>重载引擎</button>
+          </div>
+        </> : <>
+          <span className="badge warn"><KeyRound/>{hub.apollo?.hasExistingState ? '检测到外部引擎凭据待绑定' : '尚未初始化托管'}</span>
+          <p>自动生成高强度内部托管凭据（Windows DPAPI 当前用户加密保存）并应用独显硬编配置，无需访问 47990 网页。</p>
+          <div className="bind-actions">
+            <button disabled={busy} className="primary" onClick={bootstrap}><Sparkles/>一键自动初始化串流引擎</button>
+          </div>
+        </>}
         {result && <p role="status">{result}</p>}
+        <details className="advanced-creds" open={advancedOpen || (!managed && Boolean(hub.apollo?.hasExistingState))}
+          onToggle={e => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary>高级：修改外部引擎凭据</summary>
+          <form onSubmit={bind} autoComplete="off">
+            <label>管理员账号<input autoComplete="off" name="username" required maxLength={256}/></label>
+            <label>密码<input autoComplete="new-password" type="password" name="password" required maxLength={4096}/></label>
+            <button disabled={busy} className={managed ? '' : 'primary'}>保存并验证</button>
+          </form>
+        </details>
       </section>
     </div>
     {repair && <Modal title={repair.title} close={() => show('')}>
@@ -64,7 +115,6 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       <p>也可在项目根目录的 PowerShell 中执行</p>
       <code>.\scripts\setup-apollo.ps1 {repair.flag}{action === 'allow_firewall' && ' -Port ' + hub.local?.port}</code>
       {action === 'install_apollo' ? <>
-        <p>本机管理页　https://127.0.0.1:47990</p>
         <a className="button primary" href={release} target="_blank" rel="noopener noreferrer"
           onClick={e => { if (window.gameConnector) { e.preventDefault(); void run(() => window.gameConnector!.openExternal(release)) } }}>
           <ExternalLink/>打开官方发布页</a>
@@ -76,7 +126,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
   </>
 }
 
-export function About({ hub }: Page) {
+export function About({ hub, run, busy }: Page) {
   const local = hub.local
   const rows = [
     ['本机名称', hub.health?.hostName],
@@ -86,13 +136,18 @@ export function About({ hub }: Page) {
     ['mDNS 发现', local && (local.mdns && local.ips.length && !['localhost','127.0.0.1','::1'].includes(local.host) ? '已启用 · _gameconnector._tcp.local.' : '未广播')],
     ['数据目录', local?.dataDir],
     ['Apollo 配置目录', hub.apollo?.configDir],
-    ['Apollo 凭据', hub.apollo?.credentialsConfigured ? '已加密保存' : '未绑定'],
+    ['串流引擎托管', hub.apollo?.credentialsConfigured ? '✓ 已一体化托管（DPAPI 加密）' : '未初始化'],
   ]
   return <>
-    <Heading title="设置与关于"/>
+    <Heading title="设置与关于">
+      <button className="primary" disabled={busy} onClick={() => run(async () => {
+        const res = await api<ShortcutResponse>('/desktop/shortcut', 'POST')
+        return '已在桌面生成快捷方式：' + res.shortcutPath
+      })}><Monitor/>生成桌面快捷方式</button>
+    </Heading>
     <section className="panel about">
       <h2>Game Connector <span className="badge">v{hub.health?.version}</span></h2>
-      <p>PC Hub 管理游戏、手机配对和手柄布局。音视频流与实时手柄输入通过 Apollo 传输。</p>
+      <p>PC Hub 一体化管理串流引擎、游戏库、手机扫码配对和虚拟手柄布局，桌面快捷方式支持无终端黑框直启。</p>
       <dl>{rows.map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '读取中'}</dd></div>)}</dl>
       <p>仅在可信专用网络启用局域网访问。Companion 控制面使用 HTTP，请勿向公网转发。</p>
     </section>

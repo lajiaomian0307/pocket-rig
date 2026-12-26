@@ -123,6 +123,12 @@ main { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #2a415d transpar
 .check p { margin-top: .45rem }
 .check button { margin-top: .75rem }
 .bind { position: sticky; top: 1rem }
+.bind-actions { display: flex; gap: .75rem; flex-wrap: wrap; width: 100% }
+.bind-actions>.primary { flex: 1 }
+.advanced-creds { width: 100%; border-top: 1px solid var(--border); padding-top: .95rem; margin-top: .3rem }
+.advanced-creds summary { cursor: pointer; color: var(--muted); font-size: .92rem; font-weight: 550; user-select: none; padding-block: .15rem }
+.advanced-creds summary:hover, .advanced-creds[open] summary { color: #e8f0fb }
+.advanced-creds[open] form { margin-top: .95rem }
 .layout-columns { grid-template-columns: minmax(12rem,26%) minmax(0,1fr); align-items: start }
 .options { padding: .85rem }
 .options button { width: 100%; background: transparent; border-color: transparent; align-items: flex-start; text-align: left; flex-direction: column; padding: .8rem }

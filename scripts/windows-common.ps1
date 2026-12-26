@@ -1,13 +1,14 @@
 ﻿# Dot-sourced by the setup and diagnostic scripts. Windows PowerShell 5.1.
 function Get-StreamingHost {
     param([string]$ConfigDir)
+    $repoApollo = Join-Path (Split-Path $PSScriptRoot) 'Apollo'
     $services = @(Get-CimInstance Win32_Service -Filter "Name LIKE '%sunshine%' OR Name LIKE '%apollo%' OR DisplayName LIKE '%sunshine%' OR DisplayName LIKE '%apollo%'" |
         Where-Object { $_.PathName -match '(?i)\\(apollo|sunshine)(\\|[a-z_-]*\.exe)' })
     $roots = @()
     foreach ($svc in $services) {
         if ($svc.PathName -match '(?i)^"?(.+?)\\(?:tools\\)?[^\\"]+\.exe') { $roots += $Matches[1] }
     }
-    $roots += @("$env:ProgramFiles\Apollo", "$env:ProgramFiles\Sunshine")
+    $roots += @($repoApollo, "$env:ProgramFiles\Apollo", "$env:LOCALAPPDATA\Apollo", "$env:ProgramFiles\Sunshine")
     $apps = @($roots | Select-Object -Unique | Where-Object {
         (Test-Path -LiteralPath "$_\sunshine.exe") -or (Test-Path -LiteralPath "$_\apollo.exe")
     })
@@ -49,4 +50,45 @@ function Save-ApolloCredential {
             [IO.File]::Delete("$tmp.previous")
         }
     } finally { [Array]::Clear($bytes,0,$bytes.Length) }
+}
+
+function Update-ApolloNvencConfig {
+    param(
+        [Parameter(Mandatory)][string]$ConfigDir,
+        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
+    )
+    if ($ConfigDir -notmatch '^[a-zA-Z]:\\') { throw 'ConfigDir must be an absolute local path.' }
+    if (!(Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw 'Apollo config directory does not exist.' }
+    $conf = Join-Path $ConfigDir 'sunshine.conf'
+    $patch = [ordered]@{
+        adapter_name=$AdapterName
+        encoder='nvenc'
+        hevc_mode='3'
+        av1_mode='1'
+        dd_configuration_option='ensure_primary'
+        dd_resolution_option='auto'
+        dd_refresh_rate_option='auto'
+        dd_config_revert_on_disconnect='enabled'
+    }
+    $lines = @($patch.Keys | ForEach-Object { "$_ = $($patch[$_])" })
+    $exists = Test-Path -LiteralPath $conf -PathType Leaf
+    $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
+    $keep = @($before -split '\r?\n' | Where-Object { !($_ -match '^\s*([\w-]+)\s*=' -and $patch.Contains($Matches[1])) })
+    $after = ((($keep -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine).TrimStart([char[]]"`r`n") + ($lines -join [Environment]::NewLine)) + [Environment]::NewLine
+    if ($before -ceq $after) { return [pscustomobject]@{ changed=$false; backup=$null } }
+    $temp = "$conf.$([guid]::NewGuid()).tmp"
+    $backup = $null
+    try {
+        [IO.File]::WriteAllText($temp,$after,(New-Object Text.UTF8Encoding($false)))
+        if ($exists) {
+            $backup = "$conf.$(Get-Date -Format yyyyMMdd-HHmmss-fffffff).bak"
+            if ([IO.File]::ReadAllText($conf) -cne $before) { throw 'Configuration changed during update.' }
+            [IO.File]::Replace($temp,$conf,$backup)
+        } else {
+            [IO.File]::Move($temp,$conf)
+        }
+        return [pscustomobject]@{ changed=$true; backup=$backup }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    }
 }

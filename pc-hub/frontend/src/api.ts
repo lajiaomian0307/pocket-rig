@@ -21,7 +21,29 @@ export type Status = 'ok' | 'warn' | 'error'
 export interface Check { id: string; title: string; status: Status; summary: string; fixActionId?: string }
 export interface Doctor { overall: Status; checkedAt: number; checks: Check[] }
 export interface Local { ips: string[]; host: string; port: number; dataDir: string; mdns: boolean; longshot: boolean }
-export interface Apollo { credentialsConfigured: boolean; configDir: string }
+export interface Apollo {
+  credentialsConfigured: boolean
+  configDir: string
+  managedReady?: boolean
+  hasExistingState?: boolean
+  binaryPath?: string | null
+}
+export interface BootstrapResponse {
+  mode: 'managed' | 'external_auth_needed'
+  ready: boolean
+  initialized?: boolean
+  reason?: string
+}
+export interface SyncApolloResponse {
+  changed: boolean
+  managed: number
+  backup?: string | null
+  reloaded: boolean
+}
+export interface ShortcutResponse {
+  shortcutPath: string
+  created: boolean
+}
 export interface Health { version: string; hostName: string }
 export interface Hub {
   health?: Health; local?: Local; apollo?: Apollo; doctor?: Doctor
@@ -46,6 +68,11 @@ declare global {
 }
 const errors: Record<string,string> = {
   apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
+  apollo_not_installed: '未检测到本地 Apollo 串流引擎，请先按体检指引安装 Apollo。',
+  apollo_unreachable: '本地串流引擎暂时不可达，请确认 Apollo 服务正在运行。',
+  bootstrap_failed: '自动初始化串流引擎失败，请检查安装目录与写入权限。',
+  save_in_progress: '正在保存或初始化引擎凭据，请稍候再试。',
+  shortcut_failed: '无法生成桌面快捷方式，请检查桌面目录权限与构建状态。',
   invalid_apollo_apps: 'Apollo 应用列表格式异常，未覆盖原文件。',
   apollo_apps_changed: 'Apollo 应用列表已变化，请重新同步。',
   invalid_layout: '布局格式不符合要求，请检查控件和坐标。',
@@ -72,6 +99,13 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   const data = await response.json()
   if (!response.ok) throw Error(errors[data.error] ?? '操作失败，请检查输入或服务状态（' + response.status + '）。')
   return data
+}
+
+export function syncApolloMessage(result: SyncApolloResponse): string {
+  if (!result.changed) return '串流引擎已是最新配置，手机端可直接游玩。'
+  return result.reloaded
+    ? '已同步 ' + result.managed + ' 款游戏并自动重载引擎，手机端立即可玩！'
+    : '已同步 ' + result.managed + ' 款游戏（引擎暂未在线重载，启动服务后自动生效）。'
 }
 
 export const timeText = (ms: number) => new Date(ms).toLocaleString('zh-CN', { hour12: false })

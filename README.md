@@ -37,12 +37,13 @@ npm run desktop
 
 | 操作 | 调用方式 |
 | --- | --- |
-| 桌面状态 | 本机 GET /local/status 查看监听地址、数据目录与 Longshot 检测结果。POST /doctor/refresh 重新体检 |
-| 凭据绑定 | 本机 GET /apollo/status 只返回 credentialsConfigured 和 configDir。POST /apollo/credentials 发送 {username, password}，通过私有输入管道交给当前用户 DPAPI 加密并原子保存。保存后尝试登录，Apollo 未运行时仍返回 saved=true、verified=false、reason=apollo_unreachable |
+| 桌面状态 | 本机 GET /local/status 查看监听地址、数据目录与 Longshot 检测结果。POST /doctor/refresh 重新体检。POST /desktop/shortcut 在当前用户桌面幂等生成无黑框 `Game Connector.lnk` |
+| 引擎托管 | 本机 POST /core/bootstrap 自动探测本地 Apollo 并零网页初始化高强度内部托管凭据（DPAPI 加密保存）、应用 NVIDIA NVENC 推荐配置并热重载；已有凭据时不覆盖原数据。本机 POST /apollo/restart 触发引擎热重载并轮询恢复。GET /apollo/status 返回 `{credentialsConfigured, configDir, managedReady, hasExistingState, binaryPath}`（绝不暴露凭据明文）。POST /apollo/credentials 支持手动绑定外部凭据 |
+| 串流控制 | 已配对手机 Bearer 或本机 POST /stream/stop 调用 Apollo 关闭当前串流游戏与虚拟屏。GET /games/:gameId/status 探测已登记游戏进程及 Win32 主画面窗口（可见、非最小化且 ≥ 640×360），返回 `{gameId, running, windowReady, stage, checkedAt}` |
 | 本地试跑 | 本机 POST /games/:gameId/launch-test 无请求体和查询参数。直接使用已登记的 Windows 程序、工作目录和原始参数，无命令解释器。试跑会实际启动程序，请只导入可信游戏，启动前核对参数 |
 | 扫码 | POST /pair/session 返回 {qr, uri}，uri 是完整 gc://pair?d= 地址。刷新使上一会话失效。POST /pair/claim 返回 {deviceToken, hostInfo, apolloHost}，重新配对同一 deviceId 会替换旧令牌 |
 | 游戏库 | POST /games/import 接收 {path}，支持绝对本地目录、lnk、exe。GET /games 返回 GameEntry 数组，每项额外带 iconUrl，获取 PNG 时也需授权。PATCH 按需传入 name、args、workingDir、launchMode、useVirtualDisplay、defaultLayoutId、apolloManaged、apolloAppName |
-| 同步 | POST /games/sync-apollo 将当前启用托管的游戏写入 apps.json。仅替换 gc_id 以 gameconnector: 开头的条目。DELETE /games/:gameId 默认只更新库，追加 ?syncApollo=true 立即同步。下次全量同步也会清理不再托管的条目。写入后在空闲时重新加载 Apollo |
+| 同步 | POST /games/sync-apollo 将当前启用托管的游戏写入 apps.json；有变更且已配置凭据时自动热重载 Apollo 并返回 `{changed, managed, backup, reloaded}`。DELETE /games/:gameId 追加 ?syncApollo=true 时同步更新并自动重载 |
 | 布局 | GET /layouts 返回模板及自定义布局数组。GET /layouts/:gameId 可直接导出，未保存时 updatedAt 为 0。PUT 同路径提交完整 JSON 和上次读取的 updatedAt。409 后先重新获取并合并。DELETE 同路径可附 ?updatedAt=毫秒时间戳 校验版本并恢复模板 |
 | 画质 | GET /presets/devices 返回三个 DevicePreset 的数组 |
 | 修复 | POST /doctor/fix/install_apollo 返回官方安装指引。pin_nvidia_apollo 与 allow_firewall 只调用固定脚本参数，不会自动提权。防火墙操作可在管理员 PowerShell 单独执行 |
@@ -55,6 +56,8 @@ Apollo 代理按照 [v0.4.6 的登录和 PIN 处理](https://github.com/ClassicO
 
 ~~~powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\doctor-windows.ps1 -Json
+.\scripts\init-pc-environment.ps1 -WhatIf
+.\scripts\create-desktop-shortcut.ps1 -WhatIf
 .\scripts\setup-apollo.ps1
 .\scripts\setup-android-toolchain.ps1 -WhatIf
 ~~~

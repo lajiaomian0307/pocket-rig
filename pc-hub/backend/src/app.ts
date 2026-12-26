@@ -1,14 +1,22 @@
 import Fastify from 'fastify'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  bootstrapCore,
+  findApolloBinary,
+  hasExistingApolloState,
+  type ApolloStatusInfo,
+  type BootstrapExec,
+} from './apollo/bootstrap.js'
 import { apolloClient, type ApolloClient } from './apollo/client.js'
 import { config, type Config } from './config/index.js'
 import { ajv, ApiError, powershell } from './core.js'
 import { installUI } from './ui.js'
 import { launchGame } from './games/launch.js'
+import { createGameStatusChecker, type GameStatus } from './games/status.js'
 import { discovery, lanIPs } from './discovery/index.js'
 import { Doctor } from './doctor/index.js'
-import { Games, type Edit } from './games/index.js'
+import { Games, type Edit, type GameEntry } from './games/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
 import { Pairing, type Claim } from './pairing/index.js'
@@ -18,6 +26,10 @@ interface Dependencies {
   now?: () => number
   ips?: () => string[]
   apollo?: ApolloClient
+  apolloRoots?: string[]
+  bootstrapExec?: BootstrapExec
+  gameStatus?: (game: GameEntry) => Promise<GameStatus>
+  createShortcut?: () => Promise<{ shortcutPath: string; created: boolean }>
   doctor?: Pick<Doctor, 'report' | 'fix'>
   games?: Games
   launch?: typeof launchGame
@@ -32,6 +44,7 @@ function object(properties: object, required = Object.keys(properties)) {
   return { type: 'object', additionalProperties: false, required, properties }
 }
 const gameParams = object({ gameId: id })
+const isEmptyBody = ajv.compile<Record<string, never>>(object({}))
 const isClaim = ajv.compile<Claim>(object({
   pairToken: { type: 'string', maxLength: 128 }, deviceId: text, deviceName: text, model: text,
 }))
@@ -54,16 +67,24 @@ const open = { config: { access: 'public' } } as const
 const perGame = { ...shared, schema: { params: gameParams } }
 type GameRequest = { Params: { gameId: string } }
 
+function assertNoParams(body: unknown, query: unknown) {
+  if ((body !== undefined && !isEmptyBody(body)) || Object.keys((query ?? {}) as object).length) {
+    throw new ApiError(400, 'unexpected_parameters')
+  }
+}
+
 export function buildApp(deps: Dependencies = {}) {
   const cfg = deps.cfg ?? config()
+  const now = deps.now ?? Date.now
   const app = Fastify({
     logger: false, trustProxy: false, bodyLimit: 256 * 1024, exposeHeadRoutes: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
   })
   const ips = deps.ips ?? lanIPs
-  const pairing = new Pairing(cfg, deps.now ?? Date.now, ips)
+  const pairing = new Pairing(cfg, now, ips)
   const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
   const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
+  const statusChecker = deps.gameStatus ?? createGameStatusChecker(now)
   const layouts = new Layouts(cfg.dataDir, id => games.list().find(g => g.id === id)?.defaultLayoutId)
   const doctor = deps.doctor ?? new Doctor(cfg)
   const mdns = discovery(cfg, pairing.hostId, ips)
@@ -72,6 +93,7 @@ export function buildApp(deps: Dependencies = {}) {
   installUI(app, deps.frontend)
   const credentialFile = join(cfg.dataDir, 'apollo.dpapi')
   let saving = false
+  let verifiedState: boolean | undefined
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ApiError) return reply.code(err.statusCode).send({ error: err.message })
@@ -116,9 +138,19 @@ export function buildApp(deps: Dependencies = {}) {
       ips: ips(), port: cfg.port, host: cfg.host, dataDir: cfg.dataDir, mdns: cfg.mdns,
       longshot: existsSync('D:\\Games\\Longshot\\Longshot.lnk'),
     }))
-    api.get('/apollo/status', local, async () => ({
-      credentialsConfigured: existsSync(credentialFile), configDir: cfg.apolloDir,
-    }))
+    api.get('/apollo/status', local, async (): Promise<ApolloStatusInfo> => {
+      const credentialsConfigured = existsSync(credentialFile)
+      const binaryPath = findApolloBinary(cfg.apolloDir, deps.apolloRoots)
+      const hasExistingState = hasExistingApolloState(cfg.apolloDir)
+      const managedReady = credentialsConfigured && (verifiedState ?? (binaryPath !== null || hasExistingState))
+      return {
+        credentialsConfigured,
+        configDir: cfg.apolloDir,
+        managedReady,
+        hasExistingState,
+        binaryPath,
+      }
+    })
     api.post('/apollo/credentials', local, async req => {
       if (!isCredentials(req.body) || !req.body.username.trim()) throw new ApiError(400, 'invalid_credentials')
       if (saving) throw new ApiError(409, 'save_in_progress')
@@ -127,13 +159,67 @@ export function buildApp(deps: Dependencies = {}) {
         await powershell('windows-bridge.ps1', { GC_INPUT_FILE: credentialFile },
           ['save-credential'], JSON.stringify(req.body))
         try {
-          if (await apollo.verify?.(req.body)) return { saved: true, verified: true }
+          if (await apollo.verify?.(req.body)) {
+            verifiedState = true
+            return { saved: true, verified: true }
+          }
+          verifiedState = false
           return { saved: true, verified: false, reason: apollo.verify ? 'login_failed' : 'apollo_unreachable' }
         } catch {
+          verifiedState = false
           return { saved: true, verified: false, reason: 'apollo_unreachable' }
         }
       } finally { saving = false }
     })
+    api.post('/core/bootstrap', local, async req => {
+      assertNoParams(req.body, req.query)
+      if (saving) throw new ApiError(409, 'save_in_progress')
+      saving = true
+      try {
+        const { result, verified } = await bootstrapCore({
+          apollo,
+          apolloDir: cfg.apolloDir,
+          credentialFile,
+          apolloRoots: deps.apolloRoots,
+          exec: deps.bootstrapExec,
+        })
+        if (verified !== undefined) verifiedState = verified
+        return result
+      } finally { saving = false }
+    })
+    api.post('/apollo/restart', local, async req => {
+      assertNoParams(req.body, req.query)
+      if (!apollo.restart) throw new ApiError(502, 'apollo_unreachable')
+      try {
+        return { restarted: await apollo.restart() }
+      } catch {
+        throw new ApiError(502, 'apollo_unreachable')
+      }
+    })
+    api.post('/stream/stop', shared, async req => {
+      assertNoParams(req.body, req.query)
+      if (!apollo.closeApp) throw new ApiError(502, 'apollo_unreachable')
+      try {
+        return { stopped: await apollo.closeApp() }
+      } catch {
+        throw new ApiError(502, 'apollo_unreachable')
+      }
+    })
+    api.post('/desktop/shortcut', local, async req => {
+      assertNoParams(req.body, req.query)
+      if (deps.createShortcut) return deps.createShortcut()
+      try {
+        const raw = await powershell('create-desktop-shortcut.ps1', {}, ['-Json'])
+        const parsed = JSON.parse(raw) as { shortcutPath?: unknown; created?: unknown }
+        if (typeof parsed.shortcutPath !== 'string' || !parsed.shortcutPath) {
+          throw new Error('Invalid shortcut output')
+        }
+        return { shortcutPath: parsed.shortcutPath, created: parsed.created !== false }
+      } catch {
+        throw new ApiError(500, 'shortcut_failed')
+      }
+    })
+
     api.get('/doctor', shared, async () => doctor.report())
     api.post('/doctor/refresh', local, async () => doctor.report(true))
     api.post<{ Params: { actionId: string } }>('/doctor/fix/:actionId', local, async req =>
@@ -153,10 +239,25 @@ export function buildApp(deps: Dependencies = {}) {
     api.delete<GameRequest & { Querystring: { syncApollo?: string } }>('/games/:gameId', {
       ...local, schema: { params: gameParams, querystring: object({ syncApollo: { enum: ['true','false'] } }, []) },
     }, async (req, reply) => {
-      games.remove(req.params.gameId, req.query.syncApollo === 'true')
+      const synced = games.remove(req.params.gameId, req.query.syncApollo === 'true')
+      if (synced?.changed && existsSync(credentialFile) && apollo.restart) {
+        await apollo.restart().catch(() => false)
+      }
       return reply.code(204).send()
     })
-    api.post('/games/sync-apollo', local, async () => games.sync())
+    api.post('/games/sync-apollo', local, async () => {
+      const syncResult = games.sync()
+      let reloaded = false
+      if (syncResult.changed && existsSync(credentialFile) && apollo.restart) {
+        reloaded = await apollo.restart().catch(() => false)
+      }
+      return { ...syncResult, reloaded }
+    })
+    api.get<GameRequest>('/games/:gameId/status', perGame, async req => {
+      const game = games.list().find(entry => entry.id === req.params.gameId)
+      if (!game) throw new ApiError(404, 'unknown_game')
+      return statusChecker(game)
+    })
     api.post<GameRequest>('/games/:gameId/launch-test', { ...perGame, ...local }, async req => {
       if (req.body !== undefined || Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')
       const game = games.list().find(entry => entry.id === req.params.gameId)

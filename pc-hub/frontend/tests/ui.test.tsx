@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
-import { hasLongshot, longshot, secondsLeft, templateKey, type Game, type Layout } from '../src/api'
+import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type Hub, type Layout, type Page } from '../src/api'
 
 it('bounds the QR timer on both sides of the two-minute interval', () => {
   expect([0,1000,1001,120999,121000,125000].map(t => secondsLeft(121000, t))).toEqual([120,120,120,1,0,0])
@@ -30,4 +31,31 @@ it('renders scaled sticks, DPAD, macros, touch area and buttons and separates cu
   }
   expect(templateKey(layout)).toBe('preset_action_standard')
   expect(templateKey({ ...layout, updatedAt: 1 })).toBe('game:g')
+})
+
+it('renders unified managed engine status, one-click bootstrap, desktop shortcut action and sync feedback', () => {
+  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '0.1.0', hostName: 'PC' } }
+  const makePage = (apollo: Hub['apollo']): Page => ({
+    hub: { ...baseHub, apollo },
+    reload: async () => {},
+    run: async () => {},
+    busy: false,
+    scan: async () => {},
+    scanning: false,
+  })
+
+  const unmanagedHtml = renderToStaticMarkup(<Diagnostics {...makePage({ credentialsConfigured: false, configDir: 'E:\\Apollo\\config' })}/>)
+  expect(unmanagedHtml).toContain('内置串流引擎状态')
+  expect(unmanagedHtml).toContain('一键自动初始化串流引擎')
+  expect(unmanagedHtml).toContain('高级：修改外部引擎凭据')
+
+  const managedHtml = renderToStaticMarkup(<Diagnostics {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
+  expect(managedHtml).toContain('✓ 串流引擎已一体化托管（自动配对 · 自动重载）')
+  expect(managedHtml).toContain('重载引擎')
+
+  const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
+  expect(aboutHtml).toContain('生成桌面快捷方式')
+
+  expect(syncApolloMessage({ changed: true, managed: 1, reloaded: true })).toContain('自动重载引擎，手机端立即可玩')
+  expect(syncApolloMessage({ changed: false, managed: 1, reloaded: false })).toContain('已是最新配置')
 })

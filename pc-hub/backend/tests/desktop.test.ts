@@ -22,8 +22,9 @@ it('serves only local build assets and SPA routes, never falls back for API or u
   const headers = await pair(app)
   for (const [method, url] of [
     ['GET','/'], ['GET','/app.js'], ['GET','/pair'], ['GET',base + '/apollo/status'],
-    ['POST',base + '/apollo/credentials'], ['POST',base + '/games/x/launch-test'],
-    ['GET',base + '/local/status'], ['POST',base + '/doctor/refresh'],
+    ['POST',base + '/apollo/credentials'], ['POST',base + '/core/bootstrap'],
+    ['POST',base + '/apollo/restart'], ['POST',base + '/desktop/shortcut'],
+    ['POST',base + '/games/x/launch-test'], ['GET',base + '/local/status'], ['POST',base + '/doctor/refresh'],
   ] as const) {
     expect((await app.inject({ method, url, headers, remoteAddress })).statusCode, url).toBe(403)
   }
@@ -35,7 +36,9 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
   const verify = vi.fn().mockRejectedValueOnce(new Error('不应泄露')).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
   const { app, cfg } = fixture({ apollo: { pin: async () => false, verify } })
   const status = base + '/apollo/status'
-  expect((await app.inject(status)).json()).toEqual({ credentialsConfigured: false, configDir: cfg.apolloDir })
+  expect((await app.inject(status)).json()).toEqual({
+    credentialsConfigured: false, configDir: cfg.apolloDir, managedReady: false, hasExistingState: false, binaryPath: null,
+  })
   const save = (payload: object) => app.inject({ method: 'POST', url: base + '/apollo/credentials', payload })
   expect((await save({ username: 'u', password: '' })).statusCode).toBe(400)
   const file = join(cfg.dataDir, 'apollo.dpapi')
@@ -43,7 +46,10 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
     const credentials = { username: '管理员 & %', password: '测试"引号 $secret ' + reason }
     const result = await save(credentials)
     expect(result.json()).toEqual(reason ? { saved: true, verified: false, reason } : { saved: true, verified: true })
-    expect((await app.inject(status)).json()).toEqual({ credentialsConfigured: true, configDir: cfg.apolloDir })
+    expect((await app.inject(status)).json()).toEqual({
+      credentialsConfigured: true, configDir: cfg.apolloDir, managedReady: reason === null,
+      hasExistingState: false, binaryPath: null,
+    })
     expect(readFileSync(file).includes(Buffer.from(credentials.username))).toBe(false)
     expect(readFileSync(file).includes(Buffer.from(credentials.password))).toBe(false)
     expect(JSON.parse(await powershell('windows-bridge.ps1', { GC_INPUT_FILE: file }, ['credential']))).toEqual(credentials)
