@@ -68,7 +68,6 @@ class StreamControlDrawerTest {
                 override fun onEditVirtualGamepad() = Unit
                 override fun onSwitchGamepadTemplate() = Unit
                 override fun onToggleSoftKeyboard() = Unit
-                override fun onSelectMouseMode() = Unit
                 override fun onDisconnectOnly() { disconnectedOnly = true }
                 override fun onQuitGameAndDisconnect() {
                     stopStreamResult = client.stopStream(session())

@@ -2,7 +2,6 @@ package com.gameconnector.display
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Rect
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
@@ -77,6 +76,7 @@ object SafeAreaInsetsHelper {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
+        if (Build.VERSION.SDK_INT >= 29) content.systemGestureExclusionRects = emptyList()
         val density = content.resources.displayMetrics.density
         fun refresh() {
             val insets = content.rootWindowInsets ?: return
@@ -91,14 +91,6 @@ object SafeAreaInsetsHelper {
                     radius(RoundedCorner.POSITION_BOTTOM_LEFT), radius(RoundedCorner.POSITION_BOTTOM_RIGHT), padding)
             } else calculate(unsafe, 0, 0, 0, 0, padding)
             update(safe)
-            if (Build.VERSION.SDK_INT >= 29 && content.width > 0 && content.height > 0) {
-                val width = minOf(content.width, (28 * density).toInt())
-                val bottom = (content.height - safe.bottom).coerceAtLeast(0)
-                val top = maxOf(safe.top, bottom - (200 * density).toInt())
-                if (bottom > top) content.systemGestureExclusionRects = listOf(
-                    Rect(0, top, width, bottom), Rect(content.width - width, top, content.width, bottom)
-                )
-            }
         }
         content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refresh() }
         content.setOnApplyWindowInsetsListener { view, insets ->

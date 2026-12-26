@@ -63,6 +63,38 @@ class StreamIsolationAndBackTest {
         assertEquals(listOf(true, false), modes)
     }
 
+    @Test fun sideSwipeEdgesStayAvailable() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val content = activity.findViewById<View>(android.R.id.content)
+        content.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, 28, 200))
+        com.gameconnector.display.SafeAreaInsetsHelper.attach(activity.window, content) {}
+        assertTrue(content.systemGestureExclusionRects.isEmpty())
+    }
+
+    @Test fun tapAndPullHandle() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var opened = 0
+        val handle = TopEdgeHandle(activity) { opened++ }
+        fun send(action: Int, y: Float) {
+            val e = MotionEvent.obtain(0, 1, action, 1f, y * activity.resources.displayMetrics.density, 0)
+            handle.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        handle.update(true, false)
+        send(MotionEvent.ACTION_DOWN, 0f)
+        send(MotionEvent.ACTION_UP, 1f)
+        assertEquals(1, opened)
+        send(MotionEvent.ACTION_DOWN, 0f)
+        send(MotionEvent.ACTION_MOVE, 18f)
+        assertEquals(2, opened)
+        send(MotionEvent.ACTION_UP, 18f)
+        assertEquals(2, opened)
+        handle.update(true, true)
+        assertEquals(View.GONE, handle.visibility)
+        handle.update(false, false)
+        assertEquals(View.GONE, handle.visibility)
+    }
+
     @Test fun backAndTouchStayLocal() {
         val host = Robolectric.buildActivity(Activity::class.java).setup()
         host.get().setTheme(com.limelight.R.style.ConnectorTheme)
@@ -77,11 +109,9 @@ class StreamIsolationAndBackTest {
             override fun onEditVirtualGamepad() {}
             override fun onSwitchGamepadTemplate() {}
             override fun onToggleSoftKeyboard() {}
-            override fun onSelectMouseMode() {}
             override fun onDisconnectOnly() {}
             override fun onQuitGameAndDisconnect() {}
-            override fun togglePadMouse() { mouse = !mouse }
-            override fun isPadMouse() = mouse
+            override fun selectMode(mode: com.gameconnector.gamepad.StreamInputMode) { mouse = mode == com.gameconnector.gamepad.StreamInputMode.GAMEPAD_MOUSE }
             override fun autoExit() = auto
             override fun toggleAutoExit() { auto = !auto }
         })
@@ -92,6 +122,24 @@ class StreamIsolationAndBackTest {
         }
         set("connectorStream", true)
         set("connectorDrawer", drawer)
+        for (key in listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB)) {
+            for (action in 0..1) assertTrue(game.dispatchKeyEvent(KeyEvent(0, 0, action, key, 0, KeyEvent.META_ALT_ON)))
+        }
+        Game::class.java.getDeclaredMethod("registerConnectorBack").apply {
+            isAccessible = true
+            invoke(game)
+        }
+        game.onBackPressedDispatcher.onBackPressed()
+        assertTrue(drawer.isOpen)
+        val predictive = Game::class.java.getDeclaredField("connectorBack").apply {
+            isAccessible = true
+        }.get(game) as android.window.OnBackInvokedCallback
+        predictive.onBackInvoked()
+        assertFalse(drawer.isOpen)
+        game.onBackPressed()
+        assertTrue(drawer.isOpen)
+        game.onBackPressed()
+        assertFalse(drawer.isOpen)
         val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
         val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)
         assertTrue(game.dispatchKeyEvent(down))
@@ -104,11 +152,11 @@ class StreamIsolationAndBackTest {
         assertTrue(drawer.isOpen)
         drawer.findLabel("游戏退出后自动返回首页")!!.performClick()
         assertFalse(auto)
-        drawer.findLabel("手柄鼠标模式")!!.performClick()
+        (drawer.findLabel("手柄鼠标") as ViewGroup).getChildAt(2).performClick()
         assertTrue(mouse)
         assertFalse(drawer.isOpen)
         up.source = InputDevice.SOURCE_MOUSE
-        assertFalse(Game.localBackKey(true, up))
+        assertTrue(Game.localBackKey(true, up))
         val touch = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
         touch.source = InputDevice.SOURCE_TOUCHSCREEN
         assertTrue(game.handleMotionEvent(null, touch))

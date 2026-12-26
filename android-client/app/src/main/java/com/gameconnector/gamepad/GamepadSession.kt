@@ -80,6 +80,7 @@ class GamepadSession(
     }
 
     private fun update() {
+        game.refreshConnectorHandle()
         val play = connected && resumed && !editing && !drawerOpen && !splashBlocking
         val active = play && focused
         output.enable(active)
