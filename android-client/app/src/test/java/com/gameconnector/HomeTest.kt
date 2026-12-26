@@ -78,6 +78,10 @@ class HomeTest {
         activity.setContentView(game)
         val hud = PerformanceHud(activity)
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
+        var opened = false
+        hud.bindEditor({}) { opened = true }
+        val edit = root.descendants().first { it.contentDescription == "手柄编辑" }
+        assertEquals(View.GONE, edit.visibility)
         val exact = View.MeasureSpec.EXACTLY
         root.measure(View.MeasureSpec.makeMeasureSpec(1800, exact), View.MeasureSpec.makeMeasureSpec(900, exact))
         root.layout(0, 0, 1800, 900)
@@ -86,6 +90,9 @@ class HomeTest {
         assertEquals("144 FPS", hud.text.toString())
         hud.performClick()
         assertTrue(hud.text.contains("2.00%") && hud.text.contains("53.5 Mbps"))
+        assertEquals(View.VISIBLE, edit.visibility)
+        edit.performClick()
+        assertTrue(opened)
         shadowOf(Looper.getMainLooper()).idle()
         val x = game.right - 5f
         val y = game.bottom - 5f
@@ -96,6 +103,7 @@ class HomeTest {
         assertTrue(touched)
         hud.performClick()
         assertEquals("144 FPS", hud.text.toString())
+        assertEquals(View.GONE, edit.visibility)
         controller.pause().stop().destroy()
     }
 }

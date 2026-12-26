@@ -21,7 +21,8 @@ class HostSession(val hostId: String, val name: String, val ip: String, val port
 }
 
 data class LibraryGame(val id: String, val name: String, val apolloAppName: String,
-                       val virtualDisplay: Boolean, val hasIcon: Boolean)
+                       val virtualDisplay: Boolean, val hasIcon: Boolean,
+                       val defaultLayoutId: String? = null)
 data class Check(val id: String, val status: String, val summary: String)
 class HubFailure(val code: Int, message: String) : IOException(message)
 
@@ -38,11 +39,11 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         .callTimeout(12, TimeUnit.SECONDS).build()
 
     private fun request(ip: String, port: Int, path: String, token: String? = null,
-                        payload: JsonObject? = null): ByteArray {
+                        payload: JsonObject? = null, method: String = if (payload == null) "GET" else "POST"): ByteArray {
         require(QrPairParser.lan(ip) && port in 1..65535)
         val builder = Request.Builder().url("http://$ip:$port/api/v1/$path")
         if (token != null) builder.header("Authorization", "Bearer $token")
-        if (payload != null) builder.post(payload.toString().toRequestBody("application/json".toMediaType()))
+        builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
         val client = if (path == "health") http.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build() else http
         return client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
@@ -54,6 +55,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
                     else -> "PC Hub 请求失败（$code）。"
                 })
             }
+            if (response.code == 204 && method == "DELETE") return@use ByteArray(0)
             val body = response.body ?: throw IOException()
             val limit = 4L * 1024 * 1024
             if (body.contentLength() > limit || body.source().request(limit + 1)) throw IOException()
@@ -109,10 +111,19 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
     fun games(s: HostSession) = get(s, "games").asJsonArray.map {
         val row = it.asJsonObject
         LibraryGame(id(row.string("id")), row.string("name"), row.string("apolloAppName"),
-            row.flag("useVirtualDisplay"), row.get("iconUrl")?.isJsonNull == false)
+            row.flag("useVirtualDisplay"), row.get("iconUrl")?.isJsonNull == false,
+            row.get("defaultLayoutId")?.takeIf { it.isJsonPrimitive }?.asString)
     }
     fun icon(s: HostSession, gameId: String) = request(s.ip, s.port, "games/${id(gameId)}/icon", s.deviceToken)
     fun layout(s: HostSession, gameId: String): JsonObject = get(s, "layouts/${id(gameId)}").asJsonObject
+    fun putLayout(s: HostSession, gameId: String, value: JsonObject): JsonObject {
+        val response = request(s.ip, s.port, "layouts/${id(gameId)}", s.deviceToken, value, "PUT")
+        return JsonParser.parseString(response.decodeToString()).asJsonObject
+    }
+    fun deleteLayout(s: HostSession, gameId: String, updatedAt: Long) {
+        require(updatedAt >= 0)
+        request(s.ip, s.port, "layouts/${id(gameId)}?updatedAt=$updatedAt", s.deviceToken, method = "DELETE")
+    }
     fun presets(s: HostSession) = QualityPreset.fromHub(get(s, "presets/devices").asJsonArray)
     fun doctor(s: HostSession) = get(s, "doctor").asJsonObject.getAsJsonArray("checks").map {
         with(it.asJsonObject) { Check(string("id"), string("status"), string("summary")) }

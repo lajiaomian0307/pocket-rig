@@ -50,6 +50,11 @@ public class NvConnection {
     private ConnectionContext context;
     private static Semaphore connectionAllowed = new Semaphore(1);
     private final boolean isMonkey;
+    private volatile com.gameconnector.gamepad.GamepadOutput connectorOutput;
+
+    public void setConnectorOutput(com.gameconnector.gamepad.GamepadOutput output) {
+        connectorOutput = output;
+    }
     private final Context appContext;
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
@@ -529,6 +534,12 @@ public class NvConnection {
             final short rightStickX, final short rightStickY)
     {
         if (!isMonkey) {
+            com.gameconnector.gamepad.GamepadOutput output = connectorOutput;
+            if (output != null && !output.passThrough(activeGamepadMask)) {
+                output.physical(controllerNumber, activeGamepadMask, buttonFlags,
+                        leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
+                return;
+            }
             MoonBridge.sendMultiControllerInput(controllerNumber, activeGamepadMask, buttonFlags,
                     leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
         }

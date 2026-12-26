@@ -31,6 +31,7 @@ import com.limelight.binding.video.PerfOverlayListener;
 import com.gameconnector.display.DisplayRefreshLocker;
 import com.gameconnector.display.StreamProfile;
 import com.gameconnector.hud.PerformanceHud;
+import com.gameconnector.gamepad.GamepadSession;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -235,6 +236,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean connectorStream;
+    private GamepadSession connectorPad;
     private boolean reportedCrash;
 
     private WifiManager.WifiLock highPerfWifiLock;
@@ -357,6 +359,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
         connectorStream = StreamProfile.apply(getIntent(), prefConfig);
+        if (connectorStream) prefConfig.onscreenController = false;
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
         if (prefConfig.fullScreen) {
@@ -746,7 +749,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             // of gamepads removed and replugged at runtime.
             gamepadMask = 1;
         }
-        if (prefConfig.onscreenController) {
+        if (connectorStream || prefConfig.onscreenController) {
             // If we're using OSC, always set at least gamepad 1.
             gamepadMask |= 1;
         }
@@ -755,7 +758,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         float displayRefreshRate = prepareDisplayForRendering(currentDisplay);
         if (connectorStream) {
             displayRefreshRate = DisplayRefreshLocker.request(getWindow(), currentDisplay, prefConfig.fps);
-            decoderRenderer.setPerformanceHud(new PerformanceHud(this));
+            PerformanceHud hud = new PerformanceHud(this);
+            decoderRenderer.setPerformanceHud(hud);
+            if (getIntent().hasExtra("gc.hostId") && getIntent().hasExtra("gc.gameId")) {
+                connectorPad = new GamepadSession(this, hud);
+            }
         }
         LimeLog.info("Display refresh rate: "+displayRefreshRate);
 
@@ -815,6 +822,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 new ComputerDetails.AddressTuple(host, port),
                 httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
+        if (connectorPad != null) conn.setConnectorOutput(connectorPad.getOutput());
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator(prefConfig);
 
@@ -842,7 +850,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             initMouseMode();
         }
 
-        if (prefConfig.onscreenController) {
+        if (!connectorStream && prefConfig.onscreenController) {
             // create virtual onscreen controller
             if (prefConfig.hideOSCWhenHasGamepad) {
                 if (!controllerHandler.hasController()) {
@@ -1142,6 +1150,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     //显示隐藏虚拟手柄控制器
     public void toggleVirtualController(){
+        if (connectorStream) {
+            if (connectorPad != null) connectorPad.openEditor();
+            return;
+        }
         if (virtualController==null) {
             initVirtualController();
             prefConfig.onscreenController=true;
@@ -1411,6 +1423,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (connectorPad != null) {
+            connectorPad.focus(hasFocus);
+            if (!hasFocus) clearConnectorButtons();
+        }
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1709,6 +1725,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (connectorPad != null) connectorPad.pause();
         if (decoderRenderer != null) decoderRenderer.setPerformanceHud(null);
         super.onDestroy();
 
@@ -1752,8 +1769,22 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         streamContainer.onDestroy();
     }
 
+    public void clearConnectorButtons() {
+        if (controllerHandler != null) controllerHandler.clearConnectorButtons();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (connectorPad != null) connectorPad.resume();
+    }
+
     @Override
     protected void onPause() {
+        if (connectorPad != null) {
+            connectorPad.pause();
+            clearConnectorButtons();
+        }
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -2053,6 +2084,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        if (connectorPad != null && connectorPad.getEditing()) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2144,6 +2176,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        if (connectorPad != null && connectorPad.getEditing()) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) connectorPad.back();
+            return true;
+        }
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2779,6 +2815,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
     public boolean handleMotionEvent(View view, MotionEvent event) {
+        if (connectorPad != null && connectorPad.getEditing()) return true;
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
             return false;
@@ -3462,6 +3499,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        if (connectorPad != null) connectorPad.connection(false);
         if (connecting || connected) {
             connecting = connected = false;
             updatePipAutoEnter();
@@ -3694,6 +3732,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 }
 
                 connected = true;
+                if (connectorPad != null) connectorPad.connection(true);
                 connecting = false;
                 updatePipAutoEnter();
 
@@ -4000,6 +4039,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void onBackPressed() {
+        if (connectorPad != null && connectorPad.getEditing()) {
+            connectorPad.back();
+            return;
+        }
         if(prefConfig.enableBackMenu){
             showGameMenu(null);
             return;

@@ -3028,6 +3028,20 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         usbDeviceContexts.put(controller.getControllerId(), context);
     }
 
+    // A release event can be delivered to the editor or another window. Never
+    // re-introduce its held bit when the next physical axis event arrives.
+    public void clearConnectorButtons() {
+        clearButtons(defaultContext);
+        for (int i = 0; i < inputDeviceContexts.size(); i++) clearButtons(inputDeviceContexts.valueAt(i));
+        for (int i = 0; i < usbDeviceContexts.size(); i++) clearButtons(usbDeviceContexts.valueAt(i));
+    }
+
+    private void clearButtons(GenericControllerContext c) {
+        c.inputMap = c.mouseEmulationLastInputMap = 0;
+        c.leftTrigger = c.rightTrigger = 0;
+        c.leftStickX = c.leftStickY = c.rightStickX = c.rightStickY = 0;
+    }
+
     class GenericControllerContext implements GameInputDevice{
         public int id;
         public boolean external;

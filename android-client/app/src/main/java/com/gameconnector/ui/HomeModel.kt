@@ -10,6 +10,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gameconnector.companion.*
 import com.gameconnector.display.QualityPreset
+import com.gameconnector.gamepad.LayoutRepository
+import com.gameconnector.gamepad.LayoutTemplates
+import com.gameconnector.gamepad.SyncStatus
 import com.limelight.computers.IdentityManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +46,8 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     val ui = state.asStateFlow()
     private val launches = Channel<Intent>(Channel.BUFFERED)
     val intents = launches.receiveAsFlow()
+    private val conflicts = Channel<LayoutRepository>(Channel.BUFFERED)
+    val layoutConflicts = conflicts.receiveAsFlow()
     private var operation: Job? = null
 
     init { refresh() }
@@ -121,6 +126,24 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     fun select(preset: QualityPreset) {
         prefs.edit().putString("preset", preset.id).apply()
         state.update { it.copy(selected = preset.id) }
+    }
+
+    suspend fun templates() = withContext(Dispatchers.IO) { LayoutTemplates.read(app).all }
+
+    fun chooseLayout(game: LibraryGame, layoutId: String) = runJob("正在切换手柄布局…") {
+        val host = requireNotNull(state.value.host)
+        val repo = LayoutRepository.create(app, host.hostId, game.id, game.defaultLayoutId, host, api)
+        val current = repo.load()
+        val result = repo.save(repo.templates.forGame(game.id, layoutId, current.layout.updatedAt))
+        state.update { it.copy(notice = game.name + " · " + result.layout.name + " · " + result.status.message) }
+        if (result.status == SyncStatus.CONFLICT) conflicts.send(repo)
+    }
+
+    fun resolveLayout(repo: LayoutRepository, overwrite: Boolean) = runJob("正在同步手柄布局…") {
+        if (state.value.host == null) return@runJob
+        val result = if (overwrite) repo.overwrite() else repo.pull()
+        state.update { it.copy(notice = result.layout.name + " · " + result.status.message) }
+        if (result.status == SyncStatus.CONFLICT) conflicts.send(repo)
     }
 
     fun play(game: LibraryGame) = runJob("正在启动 ${game.name}…") {

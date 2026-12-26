@@ -17,6 +17,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.gameconnector.companion.*
+import com.gameconnector.gamepad.conflictDialog
+import com.gameconnector.gamepad.dialog
 import com.google.android.material.button.MaterialButton
 import com.limelight.preferences.StreamSettings
 import kotlinx.coroutines.Job
@@ -74,6 +76,11 @@ class HomeActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.ui.collect { render(it) } }
                 launch { model.intents.collect { startActivity(it) } }
+                launch {
+                    model.layoutConflicts.collect { repo ->
+                        conflictDialog { overwrite -> model.resolveLayout(repo, overwrite) }
+                    }
+                }
             }
         }
     }
@@ -180,6 +187,18 @@ class HomeActivity : AppCompatActivity() {
                         val screen = if (game.virtualDisplay) "虚拟屏" else "主屏"
                         val action = if (session.apolloId == null) "绑定" else "串流"
                         addView(label("$screen    /    ▶ $action", 13, mint, true), spaced(5))
+                        addView(button("手柄方案") {
+                            lifecycleScope.launch {
+                                val options = model.templates()
+                                dialog().setTitle("选择方案 · ${game.name}")
+                                    .setItems(options.map { it.name }.toTypedArray()) { _, i ->
+                                        dialog().setTitle("使用「${options[i].name}」？")
+                                            .setMessage("将替换此游戏的自定义布局，并同步到 PC Hub。")
+                                            .setPositiveButton("切换") { _, _ -> model.chooseLayout(game, options[i].layoutId) }
+                                            .setNegativeButton("取消", null).show()
+                                    }.show()
+                            }
+                        }, spaced(8))
                         isFocusable = true
                         setOnClickListener { if (session.apolloId == null) model.retry() else model.play(game) }
                     }, flex(index > 0))

@@ -103,6 +103,9 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
         val app = http.getAppByName(game.apolloAppName)
             ?: throw HubFailure(404, "Apollo 中没有这款游戏，请先在 PC Hub 同步游戏库。")
         return Intent(context, Game::class.java).apply {
+            putExtra("gc.hostId", host.hostId)
+            putExtra("gc.gameId", game.id)
+            putExtra("gc.defaultLayout", game.defaultLayoutId)
             putExtra(Game.EXTRA_HOST, host.ip)
             putExtra(Game.EXTRA_PORT, host.apolloPort)
             putExtra(Game.EXTRA_HTTPS_PORT, pc.httpsPort)
