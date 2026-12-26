@@ -5,6 +5,11 @@ coverage/
 .vite/
 *.tsbuildinfo
 .gradle/
+.kotlin/
+.externalNativeBuild/
+*.apk
+*.aab
+*.apks
 .idea/
 .vscode/
 local.properties

@@ -77,6 +77,24 @@ powershell -ExecutionPolicy Bypass -File .\scripts\doctor-windows.ps1 -Json
 
 脚本默认按 [Artemis moonlight-noir](https://github.com/ClassicOldSong/moonlight-android/blob/moonlight-noir/app/build.gradle) 使用 Temurin JDK 17、Android CLI 13114758、platform-tools、compileSdk 36、build-tools 36.0.0 和 NDK 27.0.12077973。可传 -Root、-CompileSdk、-BuildTools、-NdkVersion。下载使用 curl.exe，sdkmanager 支持 HTTP 类型 HTTPS_PROXY。默认交互审阅 Android 许可，确认接受全部许可后才可传 -AcceptLicenses。重复执行跳过已有组件。激活只影响当前 PowerShell 会话，关闭该窗口即恢复。不会设置系统或用户 JAVA_HOME。
 
+### Android 客户端
+
+源码、提交号和许可证见 [android-client/UPSTREAM.md](android-client/UPSTREAM.md)。Game Connector 使用独立应用 ID com.gameconnector.android，单一非 Root 调试包，支持 Android 7.0 及以上的 arm64-v8a 和 x86_64 设备。AGP 8.13 默认还会在隔离 SDK 中安装 Build Tools 35.0.0。使用项目默认工具链时在仓库根目录运行以下命令。
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\android-gradle.ps1 testDebugUnitTest
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\android-gradle.ps1 assembleDebug
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.ps1
+~~~
+
+构建脚本用临时盘符避开 ndk-build 的空格限制，调用仓库内 Gradle Wrapper 后释放盘符。首次构建需要联网获取 Gradle、Google Maven、Maven Central 和 JitPack 依赖。测试使用 Robolectric API 33，缓存位于隔离的 Gradle 目录。APK 在 android-client/app/build/outputs/apk/debug/app-debug.apk，调试签名文件由 Android 工具在 .toolchains/android/user 下生成。换用其他密钥可能无法覆盖原安装。
+
+1. 电脑启动 PC Hub，在环境体检页绑定已初始化的 Apollo，导入并同步游戏。手机和电脑接入同一个可信的专用网络。
+2. 在手机主页点「扫码配对」，扫描 PC Hub 手机配对页的 120 秒二维码。扫码完全离线，也可手动粘贴链接或原始 JSON。发现列表仅展示附近电脑，设备令牌仅发给扫码确认的电脑。
+3. PC Hub 授权成功后，客户端用 Android Keystore 加密保存设备令牌，然后自动提交 Apollo PIN。若 Apollo 未运行或其管理员账号未绑定，修复后点「重试绑定 Apollo」。电脑 IP 改变或设备授权被吊销时重新扫码。
+4. 真我 GT8 Pro 默认使用 144 FPS 竞技档，其他设备默认 60 FPS。切换档位后点游戏卡片，按 Apollo 应用名连接并沿用游戏的虚拟屏选项。画质只对本次串流生效。HDR、实际刷新率和手势排除区域受系统与硬件能力限制。
+5. 点击左上角 FPS 徽章查看解码时间、网络 RTT、观测到的视频块中 FEC 恢复前缺失的数据包比例、视频码流速率和编码格式。点击再次收起。主页底部可进入 Artemis 高级设置。
+
 ## 共享契约
 
 shared/schemas 使用 JSON Schema Draft 7。毫秒时间戳均为 Unix epoch。四个实体按协议命名，DevicePreset 的 examples 是三档 GT8 Pro 内置数据源。游戏目录导入记录实际选中的 lnk 或 exe，图标不可用时 iconPath 为 null。布局里位置和尺寸均为相对于屏幕安全区的比例。

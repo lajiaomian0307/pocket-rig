@@ -1,12 +1,13 @@
 ﻿[CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateNotNullOrEmpty()][string]$Root=(Join-Path (Split-Path $PSScriptRoot) '.toolchains\android'),
+    [ValidateNotNullOrEmpty()][string]$Root,
     [ValidateRange(26,99)][int]$CompileSdk=36,
     [ValidatePattern('^\d{2}\.\d+\.\d+$')][string]$BuildTools='36.0.0',
     [ValidatePattern('^\d{2}\.\d+\.\d+$')][string]$NdkVersion='27.0.12077973',
     [switch]$AcceptLicenses
 )
 $ErrorActionPreference='Stop'
+if (!$Root) { $Root=Join-Path (Split-Path $PSScriptRoot) '.toolchains\android' }
 if ($Root -notmatch '^[A-Za-z]:\\' -or $Root -match '[;!%"]') { throw 'Root must be an absolute local directory without shell delimiters.' }
 $Root=[IO.Path]::GetFullPath($Root).TrimEnd('\')
 if ($Root.Length -lt 4) { throw 'Use a dedicated directory, not a drive root.' }

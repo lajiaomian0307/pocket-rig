@@ -1,0 +1,124 @@
+package com.gameconnector
+
+import com.gameconnector.companion.*
+import com.gameconnector.companion.AutoPairCoordinator.Stage
+import okio.ByteString.Companion.encodeUtf8
+import org.junit.Assert.*
+import org.junit.Test
+
+internal const val hostId = "4ece67dd-96b9-4844-8128-431d65871f3b"
+internal const val ip = "192.168.1.4"
+internal val token = "0a".repeat(32)
+internal val secret = "ff".repeat(32)
+internal fun payload(expiry: Long) = """{"v":1,"hostId":"$hostId","hostName":"客厅 PC","ips":["$ip"],"companionPort":19527,"apolloHttpPort":47989,"pairToken":"$token","expiresAt":$expiry}"""
+internal fun session() = HostSession(hostId, "客厅 PC", ip, 19527, 47989, secret)
+
+class QrPairParserTest {
+    private val json = payload(120_100)
+    @Test fun offlineQrRoundTrip() {
+        val uri = "gc://pair?d=" + json.encodeUtf8().base64Url().trimEnd('=')
+        val pixels = com.google.zxing.qrcode.QRCodeWriter().encode(
+            uri, com.google.zxing.BarcodeFormat.QR_CODE, 768, 768
+        )
+        val image = IntArray(768 * 768) { if (pixels[it % 768, it / 768]) 0 else 0xffffff }
+        val source = com.google.zxing.RGBLuminanceSource(768, 768, image)
+        val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+        val result = com.google.zxing.qrcode.QRCodeReader().decode(bitmap)
+        assertEquals(hostId, QrPairParser.parse(result.text, 100).hostId)
+    }
+    @Test fun acceptsRawAndUnpaddedBase64url() {
+        val uri = "gc://pair?d=" + json.encodeUtf8().base64Url().trimEnd('=')
+        listOf(uri, json).forEach {
+            val qr = QrPairParser.parse(it, 100)
+            assertEquals("客厅 PC", qr.hostName)
+            assertEquals(47989, qr.apolloHttpPort)
+            assertEquals(listOf(ip), qr.ips)
+            assertFalse(qr.toString().contains(token))
+        }
+    }
+    @Test fun rejectsExpirationBoundaryAndFutureClock() {
+        listOf(99L, 120100L, 120101L).forEach { reject(json, it) }
+        assertEquals(token, QrPairParser.parse(json, 120099).pairToken)
+    }
+    @Test fun rejectsNonLanAndAmbiguousAddresses() {
+        listOf("127.0.0.1","10.0.0.256","192.168.00.5","169.254.4.2","172.32.1.1","8.8.8.8",
+            "10.0.0.1@remote", "localhost", "::1", "192.168.1.4:80").forEach { reject(json.replace(ip, it)) }
+        listOf("172.16.1.2","172.31.2.3","10.99.1.1").forEach { assertTrue(QrPairParser.lan(it)) }
+    }
+    @Test fun rejectsMalformedTypesAndDuplicateFields() {
+        listOf(json.replace("19527","0"), json.replace("47989","65536"), json.replace("19527","\"19527\""),
+            json.replace(token, "xy".repeat(32)), json.replace(hostId, "host"), json.replace("\"v\":1", "\"v\":2"),
+            json.replace("\"v\":1", "\"v\":1,\"v\":1"), json.replace("\"$ip\"", ""),
+            json.replace(ip, "$ip\",\"$ip"), json.dropLast(1) + ",\"url\":true}", json + " true",
+            "gc://pair?d=%%%", "gc://pair?d=AAAA&next=1", "a".repeat(8193)).forEach { reject(it) }
+    }
+    private fun reject(value: String, now: Long = 101) {
+        val e = assertThrows(IllegalArgumentException::class.java) { QrPairParser.parse(value, now) }
+        assertFalse(e.message.orEmpty().contains(token))
+    }
+}
+
+class AutoPairCoordinatorTest {
+    private val qr = QrPairParser.parse(payload(120_000), 1)
+    private var saved: HostSession? = null
+    private val store = object : Sessions {
+        override fun read() = saved
+        override fun save(s: HostSession) { saved = s }
+    }
+    private var claims = 0
+    private var denied = false
+    private var unavailable = false
+    private var pinFailure = false
+    private val calls = mutableListOf<String>()
+    private val api = object : PairApi {
+        override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
+            claims++
+            if (denied) throw HubFailure(401, "失效")
+            return session()
+        }
+        override fun submitPin(session: HostSession, pin: String, name: String) {
+            assertEquals(secret, session.deviceToken)
+            assertEquals("GT8", name)
+            calls.add(pin)
+            if (pinFailure) throw HubFailure(502, "管理员")
+        }
+    }
+    private val coordinator = AutoPairCoordinator(api, store, ApolloPairing { host, relay ->
+        assertSame(saved, host)
+        if (unavailable) throw java.io.IOException()
+        relay("0048")
+        "apollo-uuid"
+    }, "GT8")
+
+    @Test fun claimsBeforeHandshakeAndPersistsIdentityAfterPin() {
+        val steps = mutableListOf<Stage>()
+        val result = coordinator.claim(qr, "id", "model") { steps.add(it) }
+        assertEquals(listOf(Stage.CLAIMING, Stage.SAVED, Stage.BINDING, Stage.SENDING_PIN, Stage.READY), steps)
+        assertEquals(listOf("0048"), calls)
+        assertNull(result.warning)
+        assertEquals("apollo-uuid", saved?.apolloId)
+    }
+    @Test fun offlineApolloCanRetryWithoutReplayingQr() {
+        unavailable = true
+        val initial = coordinator.claim(qr,"id","model")
+        assertTrue(initial.warning!!.contains("启动 Apollo"))
+        assertEquals(secret, saved?.deviceToken)
+        assertNull(saved?.apolloId)
+        unavailable = false
+        assertNull(coordinator.retry(saved!!).warning)
+        assertEquals(1, claims)
+    }
+    @Test fun pinRejectionDoesNotInvalidateHubSession() {
+        pinFailure = true
+        val result = coordinator.claim(qr, "id", "model")
+        assertTrue(result.warning!!.contains("管理员"))
+        assertEquals(secret, saved!!.deviceToken)
+        assertNull(saved!!.apolloId)
+    }
+    @Test fun rejectedQrNeverStartsPairing() {
+        denied = true
+        assertThrows(HubFailure::class.java) { coordinator.claim(qr,"id","model") }
+        assertNull(saved)
+        assertTrue(calls.isEmpty())
+    }
+}

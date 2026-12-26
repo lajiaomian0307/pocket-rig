@@ -1,0 +1,120 @@
+package com.gameconnector.companion
+
+import com.gameconnector.display.QualityPreset
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+class HostSession(val hostId: String, val name: String, val ip: String, val port: Int,
+                  val apolloPort: Int, val deviceToken: String, val apolloId: String? = null) {
+    init {
+        require(QrPairParser.lan(ip) && port in 1..65535 && apolloPort in 1..65535)
+        require(QrPairParser.token.matches(deviceToken))
+    }
+    fun bound(id: String) = HostSession(hostId, name, ip, port, apolloPort, deviceToken, id)
+}
+
+data class LibraryGame(val id: String, val name: String, val apolloAppName: String,
+                       val virtualDisplay: Boolean, val hasIcon: Boolean)
+data class Check(val id: String, val status: String, val summary: String)
+class HubFailure(val code: Int, message: String) : IOException(message)
+
+interface PairApi {
+    fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession
+    fun submitPin(session: HostSession, pin: String, name: String)
+}
+
+// Only send a credential to the LAN IP and port chosen during claim. Never follow redirects
+// or use arbitrary icon URLs / mDNS records as authenticated endpoints.
+class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
+    private val http = transport.newBuilder().proxy(Proxy.NO_PROXY).retryOnConnectionFailure(false)
+        .followRedirects(false).followSslRedirects(false).connectTimeout(2, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS).build()
+
+    private fun request(ip: String, port: Int, path: String, token: String? = null,
+                        payload: JsonObject? = null): ByteArray {
+        require(QrPairParser.lan(ip) && port in 1..65535)
+        val builder = Request.Builder().url("http://$ip:$port/api/v1/$path")
+        if (token != null) builder.header("Authorization", "Bearer $token")
+        if (payload != null) builder.post(payload.toString().toRequestBody("application/json".toMediaType()))
+        val client = if (path == "health") http.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build() else http
+        return client.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                val code = response.code
+                throw HubFailure(code, when {
+                    code == 401 && token == null -> "配对码失效或已使用，请刷新后重新扫码。"
+                    code == 401 || code == 403 -> "设备授权已失效，请重新扫码。"
+                    path == "pair/apollo-pin" -> "请在 PC Hub 环境体检中绑定 Apollo 管理员账号，再重试。"
+                    else -> "PC Hub 请求失败（$code）。"
+                })
+            }
+            val body = response.body ?: throw IOException()
+            val limit = 4L * 1024 * 1024
+            if (body.contentLength() > limit || body.source().request(limit + 1)) throw IOException()
+            if (path.endsWith("/icon") && body.contentType()?.toString()?.substringBefore(';') != "image/png") {
+                throw IOException()
+            }
+            body.bytes()
+        }
+    }
+
+    fun health(ip: String, port: Int): String {
+        val obj = JsonParser.parseString(request(ip, port, "health").decodeToString()).asJsonObject
+        require(obj.string("status") == "ok")
+        return obj.string("hostId")
+    }
+
+    override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
+        val ip = qr.ips.firstOrNull {
+            if (System.currentTimeMillis() >= qr.expiresAt) throw HubFailure(401, "请刷新配对码。")
+            runCatching { health(it, qr.companionPort) == qr.hostId }.getOrDefault(false)
+        } ?: throw HubFailure(0, "未找到对应电脑。请确认处于同一局域网，并检查防火墙。")
+        val payload = JsonObject().apply {
+            addProperty("pairToken", qr.pairToken)
+            addProperty("deviceId", deviceId)
+            addProperty("deviceName", name)
+            addProperty("model", model)
+        }
+        val obj = JsonParser.parseString(request(ip, qr.companionPort, "pair/claim", payload = payload)
+            .decodeToString()).asJsonObject
+        val info = obj.getAsJsonObject("hostInfo")
+        val apollo = obj.getAsJsonObject("apolloHost")
+        require(info.string("hostId") == qr.hostId && info.number("companionPort") == qr.companionPort)
+        require(apollo.number("apolloHttpPort") == qr.apolloHttpPort)
+        require(listOf(info, apollo).all { it.getAsJsonArray("ips").any { item -> item.asString == ip } })
+        return HostSession(qr.hostId, info.string("hostName"), ip, qr.companionPort,
+            qr.apolloHttpPort, obj.string("deviceToken"))
+    }
+
+    override fun submitPin(session: HostSession, pin: String, name: String) {
+        require(pin.matches(Regex("[0-9]{4}")))
+        val data = JsonObject().apply { addProperty("pin", pin); addProperty("deviceName", name) }
+        val result = request(session.ip, session.port, "pair/apollo-pin", session.deviceToken, data)
+        if (!JsonParser.parseString(result.decodeToString()).asJsonObject.flag("apolloPaired")) {
+            throw HubFailure(502, "Apollo 未接受 PIN，请检查 PC Hub 中的管理员账号。")
+        }
+    }
+
+    private fun get(s: HostSession, path: String) = JsonParser.parseString(
+        request(s.ip, s.port, path, s.deviceToken).decodeToString()
+    )
+    private fun id(value: String) = value.also { require(it.matches(Regex("[a-zA-Z0-9_-]{1,100}"))) }
+
+    fun games(s: HostSession) = get(s, "games").asJsonArray.map {
+        val row = it.asJsonObject
+        LibraryGame(id(row.string("id")), row.string("name"), row.string("apolloAppName"),
+            row.flag("useVirtualDisplay"), row.get("iconUrl")?.isJsonNull == false)
+    }
+    fun icon(s: HostSession, gameId: String) = request(s.ip, s.port, "games/${id(gameId)}/icon", s.deviceToken)
+    fun layout(s: HostSession, gameId: String): JsonObject = get(s, "layouts/${id(gameId)}").asJsonObject
+    fun presets(s: HostSession) = QualityPreset.fromHub(get(s, "presets/devices").asJsonArray)
+    fun doctor(s: HostSession) = get(s, "doctor").asJsonObject.getAsJsonArray("checks").map {
+        with(it.asJsonObject) { Check(string("id"), string("status"), string("summary")) }
+    }
+}
