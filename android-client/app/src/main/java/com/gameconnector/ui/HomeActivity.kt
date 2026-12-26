@@ -188,7 +188,7 @@ class HomeActivity : AppCompatActivity() {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
-                hostMetaText = label("扫码即可自动完成局域网配对", 12f, ConnectorDesign.TEXT_MUTED, false).apply {
+                hostMetaText = label("扫码即可自动完成局域网配对", 11.5f, ConnectorDesign.TEXT_MUTED, false).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
@@ -202,27 +202,28 @@ class HomeActivity : AppCompatActivity() {
                 text = "扫码配对"
                 contentDescription = "扫码配对"
                 isAllCaps = false
-                textSize = 13f
+                maxLines = 1
+                textSize = 12.5f
                 setTypeface(typeface, Typeface.BOLD)
                 icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_qr)
-                iconSize = dp(17)
-                iconPadding = dp(6)
-                cornerRadius = dp(14)
-                minHeight = dp(40)
+                iconSize = dp(16)
+                iconPadding = dp(5)
+                cornerRadius = dp(13)
+                minHeight = dp(38)
                 minWidth = 0
-                setPadding(dp(12), 0, dp(12), 0)
+                setPadding(dp(10), 0, dp(10), 0)
                 installPressScale()
                 setOnClickListener { openScanner() }
             }
             addView(scanBtn)
 
             refreshBtn = buildIconActionButton(R.drawable.ic_gc_refresh, "刷新") { model.refresh() }
-            addView(refreshBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(7) })
+            addView(refreshBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
 
             settingsBtn = buildIconActionButton(R.drawable.ic_gc_settings, "Artemis 高级设置") {
                 startActivity(Intent(this@HomeActivity, StreamSettings::class.java))
             }
-            addView(settingsBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(7) })
+            addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
         }
     }
 
@@ -701,34 +702,40 @@ class HomeActivity : AppCompatActivity() {
             val playBtn = MaterialButton(this@HomeActivity).apply {
                 text = if (needBind) "绑定引擎并启动" else "开始游玩"
                 isAllCaps = false
-                textSize = 15.5f
+                maxLines = 1
+                textSize = 15f
                 setTypeface(typeface, Typeface.BOLD)
                 icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_play)
                 iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
-                iconSize = dp(20)
-                iconPadding = dp(8)
+                iconSize = dp(19)
+                iconPadding = dp(7)
                 iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
                 cornerRadius = dp(16)
                 minHeight = dp(52)
+                minWidth = 0
+                setPadding(dp(12), 0, dp(12), 0)
                 backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
                 setTextColor(ConnectorDesign.INK_DARK)
                 installPressScale()
                 setOnClickListener { if (needBind) model.retry() else model.play(game) }
             }
-            addView(playBtn, LinearLayout.LayoutParams(0, -2, 1.35f))
+            addView(playBtn, LinearLayout.LayoutParams(0, -2, 1.15f))
 
             val padBtn = MaterialButton(this@HomeActivity).apply {
                 text = "手柄方案"
                 isAllCaps = false
+                maxLines = 1
                 textSize = 14f
                 setTypeface(typeface, Typeface.BOLD)
                 icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_gamepad)
                 iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                iconSize = dp(18)
+                iconSize = dp(17)
                 iconPadding = dp(6)
                 iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
                 cornerRadius = dp(16)
                 minHeight = dp(52)
+                minWidth = 0
+                setPadding(dp(10), 0, dp(10), 0)
                 backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
                 strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
                 strokeWidth = dp(1)
