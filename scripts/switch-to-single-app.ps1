@@ -39,6 +39,13 @@ try {
             $result.startType = [string]$svc.StartType
             if ($svc.Status -ne 'Stopped' -or $svc.StartType -ne 'Manual') { throw '服务状态未切换完成。' }
         }
+        $credDir = Join-Path $dir 'credentials'
+        if (Test-Path -LiteralPath $credDir -PathType Container) {
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $credDir /grant "${user}:(OI)(CI)F" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '无法为当前用户授权 credentials 证书目录。' }
+            $result.changed = $true
+        }
         $result.message = '切换完成。请退出并重新打开 Game Connector。'
     } else { $result.message = '已取消。' }
     $result.ok = $true
