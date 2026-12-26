@@ -17,6 +17,7 @@ import { launchGame } from './games/launch.js'
 import { createGameStatusChecker, type GameStatus } from './games/status.js'
 import { discovery, lanIPs } from './discovery/index.js'
 import { Doctor } from './doctor/index.js'
+import { GameConfigAdapterRegistry, type StreamRenderTarget } from './games/adapters/index.js'
 import { Games, type Edit, type GameEntry } from './games/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
@@ -47,6 +48,11 @@ function object(properties: object, required = Object.keys(properties)) {
   return { type: 'object', additionalProperties: false, required, properties }
 }
 const gameParams = object({ gameId: id })
+const isPrepare = ajv.compile<StreamRenderTarget & { gameId: string }>(object({
+  gameId: id, width: { type: 'integer', minimum: 640, maximum: 3840, multipleOf: 2 },
+  height: { type: 'integer', minimum: 360, maximum: 2160, multipleOf: 2 },
+  fps: { type: 'integer', minimum: 30, maximum: 240 },
+}))
 const isStop = ajv.compile<{ gameId?: string }>(object({ gameId: id }, []))
 const isDisplay = ajv.compile<{ mode: 'virtual_only' | 'keep_physical' }>(
   object({ mode: { enum: ['virtual_only', 'keep_physical'] } }))
@@ -63,7 +69,7 @@ const isCredentials = ajv.compile<{ username: string; password: string }>(
 const isEdit = ajv.compile<Edit>({
   ...object({
     name: text, apolloAppName: text, workingDir: path, args: { ...path, minLength: 0, pattern: '^[^\\u0000\\r\\n]*$' },
-    useVirtualDisplay: bool, apolloManaged: bool, defaultLayoutId: id, launchMode: { enum: ['detached', 'cmd'] },
+    adaptGameConfig: bool, useVirtualDisplay: bool, apolloManaged: bool, defaultLayoutId: id, launchMode: { enum: ['detached', 'cmd'] },
   }, []), minProperties: 1,
 })
 
@@ -92,6 +98,7 @@ export function buildApp(deps: Dependencies = {}) {
   const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
   const probe = createGameStatusChecker(now)
   const statusChecker = deps.gameStatus ?? probe
+  const adapters = new GameConfigAdapterRegistry(cfg.dataDir, () => games.list(), statusChecker)
   const closeGame = deps.closeGame ?? probe.closeGame
   const layouts = new Layouts(cfg.dataDir, id => games.list().find(g => g.id === id)?.defaultLayoutId)
   const doctor = deps.doctor ?? new Doctor(cfg)
@@ -132,9 +139,11 @@ export function buildApp(deps: Dependencies = {}) {
     if (status >= 400 && status < 500) return reply.code(status).send({ error: 'invalid_request' })
     return reply.code(500).send({ error: 'internal_error' })
   })
+  let recovery = Promise.resolve()
   let startup: Promise<boolean> | undefined
   app.addHook('onListen', async () => {
     publish()
+    recovery = adapters.restoreAllPending().catch(() => undefined)
     startup = supervisor.start().catch(() => false)
     await startup
     void doctor.report().catch(() => undefined)
@@ -248,6 +257,19 @@ export function buildApp(deps: Dependencies = {}) {
         ? await supervisor.restart().catch(() => false) : false
       return { mode, changed, reloaded }
     })
+    api.post('/stream/prepare', shared, async req => {
+      if (!isPrepare(req.body)) throw new ApiError(400, 'invalid_render_target')
+      await recovery
+      const { gameId, ...target } = req.body
+      const game = games.list().find(g => g.id === gameId)
+      if (!game) throw new ApiError(404, 'unknown_game')
+      return { ok: true, ...await adapters.prepareForStream(game, target) }
+    })
+    api.post<GameRequest>('/games/:gameId/restore-config', { ...perGame, ...local }, async req => {
+      assertNoParams(req.body, req.query)
+      if (!games.list().some(g => g.id === req.params.gameId)) throw new ApiError(404, 'unknown_game')
+      return adapters.restoreForGame(req.params.gameId)
+    })
     api.post('/stream/stop', shared, async req => {
       assertNoParams(undefined, req.query)
       const body = req.body === undefined ? {} : req.body
@@ -257,7 +279,10 @@ export function buildApp(deps: Dependencies = {}) {
       if (!apollo.closeApp) throw new ApiError(502, 'apollo_unreachable')
       try {
         const stopped = await apollo.closeApp()
-        return { stopped, gameClosed: game ? await closeGame(game).catch(() => false) : false }
+        const gameClosed = game ? await closeGame(game).catch(() => false) : false
+        if (game && gameClosed) await adapters.restoreForGame(game.id).catch(() => undefined)
+        else await adapters.restoreAllPending().catch(() => undefined)
+        return { stopped, gameClosed }
       } catch {
         throw new ApiError(502, 'apollo_unreachable')
       }
@@ -283,7 +308,7 @@ export function buildApp(deps: Dependencies = {}) {
       doctor.fix(req.params.actionId))
 
     api.get('/games', shared, async () => games.list().map(game => ({
-      ...game, iconUrl: game.iconPath ? '/api/v1/games/' + game.id + '/icon' : null,
+      adaptGameConfig: true, ...game, configAdapter: adapters.detectForGame(game), iconUrl: game.iconPath ? '/api/v1/games/' + game.id + '/icon' : null,
     })))
     api.post('/games/import', local, async req => {
       if (!isImport(req.body)) throw new ApiError(400, 'invalid_import')
@@ -291,11 +316,18 @@ export function buildApp(deps: Dependencies = {}) {
     })
     api.patch<GameRequest>('/games/:gameId', { ...perGame, ...local }, async req => {
       if (!isEdit(req.body)) throw new ApiError(400, 'invalid_patch')
-      return games.edit(req.params.gameId, req.body)
+      if (adapters.pending(req.params.gameId) && (req.body.args !== undefined || req.body.workingDir !== undefined)) {
+        const old = games.list().find(g => g.id === req.params.gameId)
+        if ((req.body.args ?? old?.args) !== old?.args || (req.body.workingDir ?? old?.workingDir) !== old?.workingDir)
+          throw new ApiError(409, 'restore_config_first')
+      }
+      const game = games.edit(req.params.gameId, req.body)
+      return { ...game, configAdapter: adapters.detectForGame(game) }
     })
     api.delete<GameRequest & { Querystring: { syncApollo?: string } }>('/games/:gameId', {
       ...local, schema: { params: gameParams, querystring: object({ syncApollo: { enum: ['true','false'] } }, []) },
     }, async (req, reply) => {
+      if (adapters.pending(req.params.gameId)) throw new ApiError(409, 'restore_config_first')
       const synced = games.remove(req.params.gameId, req.query.syncApollo === 'true')
       if (synced?.changed && canReload()) {
         await supervisor.restart().catch(() => false)
@@ -313,7 +345,11 @@ export function buildApp(deps: Dependencies = {}) {
     api.get<GameRequest>('/games/:gameId/status', perGame, async req => {
       const game = games.list().find(entry => entry.id === req.params.gameId)
       if (!game) throw new ApiError(404, 'unknown_game')
-      return statusChecker(game)
+      const status = await statusChecker(game)
+      // The launch overlay probes before Apollo has even spawned the game.
+      if (!status.running && !status.probeFailed && (req.query as { launching?: string }).launching !== '1')
+        await adapters.restoreForGame(game.id).catch(() => undefined)
+      return status
     })
     api.post<GameRequest>('/games/:gameId/launch-test', { ...perGame, ...local }, async req => {
       if (req.body !== undefined || Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')

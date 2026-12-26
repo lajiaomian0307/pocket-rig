@@ -1,5 +1,6 @@
 package com.gameconnector
 
+import com.gameconnector.display.StreamViewScope
 import android.app.Activity
 import android.content.DialogInterface
 import android.os.Looper
@@ -54,12 +55,17 @@ class StreamControlDrawerTest {
             activity.setContentView(View(activity))
 
             val hud = PerformanceHud(activity, persistPreference = false)
+            val prefs = activity.getSharedPreferences("gc.stream.input", 0)
+            prefs.edit().clear().commit()
+            assertEquals(StreamViewScope.GAME_ONLY, StreamViewScope.read(prefs))
             var activeScale = ScaleMode.FIT
             var padPausedByDrawer = false
             var disconnectedOnly = false
             var stopStreamResult = false
 
             val drawer = StreamControlDrawer(activity, object : StreamControlCallbacks {
+                override fun scope() = StreamViewScope.read(prefs)
+                override fun selectScope(value: StreamViewScope) = value.save(prefs)
                 override val gameTitle = "Longshot"
                 override fun currentScaleMode() = activeScale
                 override fun onSelectScaleMode(mode: ScaleMode) { activeScale = mode }
@@ -79,6 +85,10 @@ class StreamControlDrawerTest {
 
             assertFalse(drawer.isOpen)
             assertEquals(View.GONE, drawer.visibility)
+            for (scope in listOf(StreamViewScope.FULL_SCREEN, StreamViewScope.GAME_ONLY)) {
+                drawer.descendants().filterIsInstance<TextView>().first { it.text == scope.label }.performClick()
+                assertEquals(scope, StreamViewScope.read(prefs))
+            }
 
             // Back key opens drawer and pauses virtual gamepad
             assertTrue(drawer.handleBackPressed())

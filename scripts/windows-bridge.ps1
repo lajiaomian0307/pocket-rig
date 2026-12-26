@@ -247,7 +247,23 @@ public sealed class GcWin32GameProbe {
         } while (added);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO { public int size; public RECT monitor, work; public uint flags; }
+    [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", ExactSpelling=true)] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    public Dictionary<string,object> WindowRect;
     public bool[] Check(int minWidth, int minHeight) {
+        try {
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
+        } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+        long largest = 0;
+        WindowRect = null;
         if (visibleCandidates.Count == 0) return new bool[] { false, false };
         bool ready = false;
         EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
@@ -259,10 +275,28 @@ public sealed class GcWin32GameProbe {
             if (!GetWindowRect(hWnd, out rect)) return true;
             int w = rect.Right - rect.Left;
             int h = rect.Bottom - rect.Top;
-            if (w >= minWidth && h >= minHeight) {
-                ready = true;
-                return false;
-            }
+            if (w >= minWidth && h >= minHeight) ready = true;
+            RECT client;
+            POINT origin = new POINT();
+            if (!GetClientRect(hWnd, out client) || !ClientToScreen(hWnd, ref origin)) return true;
+            int cw = client.Right - client.Left, ch = client.Bottom - client.Top;
+            if (cw >= 480 && ch >= 270) ready = true;
+            if (cw < 320 || ch < 200 || (long)cw * ch <= largest) return true;
+            MONITORINFO info = new MONITORINFO();
+            info.size = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfoW(MonitorFromWindow(hWnd, 2), ref info)) return true;
+            int mw = info.monitor.Right - info.monitor.Left, mh = info.monitor.Bottom - info.monitor.Top;
+            if (mw <= 0 || mh <= 0) return true;
+            double x = origin.X - info.monitor.Left, y = origin.Y - info.monitor.Top;
+            double l = Math.Max(0, x / mw), t = Math.Max(0, y / mh);
+            double r = Math.Min(1, (x + cw) / mw), b = Math.Min(1, (y + ch) / mh);
+            if (r <= l || b <= t) return true;
+            largest = (long)cw * ch;
+            WindowRect = new Dictionary<string,object> {
+                {"left",l}, {"top",t}, {"right",r}, {"bottom",b},
+                {"clientWidth",cw}, {"clientHeight",ch}, {"monitorWidth",mw}, {"monitorHeight",mh},
+                {"fullscreen",l <= .01 && t <= .01 && r >= .99 && b >= .99}
+            };
             return true;
         }, IntPtr.Zero);
 
@@ -273,7 +307,7 @@ public sealed class GcWin32GameProbe {
 
         if (!('GcWin32GameProbe' -as [type])) {
             $cacheRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'GameConnector\cache' } else { $null }
-            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v3.1.dll' } else { $null }
+            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v6.0.dll' } else { $null }
             $loaded = $false
             if ($dllPath -and (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
                 try { Add-Type -LiteralPath $dllPath; $loaded = [bool]('GcWin32GameProbe' -as [type]) } catch {}
@@ -333,6 +367,6 @@ public sealed class GcWin32GameProbe {
             break
         }
         $state = $probe.Check(640, 360)
-        @{ running=[bool]$state[0]; windowReady=[bool]$state[1]; observed=$probe.Observed() } | ConvertTo-Json -Compress
+        @{ running=[bool]$state[0]; windowReady=[bool]$state[1]; windowRect=$probe.WindowRect; observed=$probe.Observed() } | ConvertTo-Json -Compress
     }
 }

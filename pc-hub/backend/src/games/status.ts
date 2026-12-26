@@ -5,7 +5,26 @@ import { localPath } from './windows.js'
 
 export type GameStage = 'idle' | 'launching' | 'ready'
 
+export interface WindowRect {
+  left: number; top: number; right: number; bottom: number
+  clientWidth: number; clientHeight: number; monitorWidth: number; monitorHeight: number
+  fullscreen: boolean
+}
+
+export function parseWindowRect(value: unknown): WindowRect | null {
+  if (!value || typeof value !== 'object') return null
+  const { left, top, right, bottom, clientWidth, clientHeight, monitorWidth, monitorHeight } = value as WindowRect
+  if (![left, top, right, bottom].every(Number.isFinite) ||
+      ![clientWidth, clientHeight, monitorWidth, monitorHeight].every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147483647) ||
+      clientWidth < 320 || clientHeight < 200) return null
+  const l = Math.max(0, left), t = Math.max(0, top), r = Math.min(1, right), b = Math.min(1, bottom)
+  if (l >= r || t >= b) return null
+  return { left: l, top: t, right: r, bottom: b, clientWidth, clientHeight, monitorWidth, monitorHeight,
+    fullscreen: l <= .01 && t <= .01 && r >= .99 && b >= .99 }
+}
+
 export interface GameStatus {
+  windowRect?: WindowRect | null
   gameId: string
   running: boolean
   windowReady: boolean
@@ -59,7 +78,7 @@ export function createGameStatusChecker(
           undefined,
           AbortSignal.timeout(timeoutMs),
         )
-        const parsed = JSON.parse(raw) as { running?: unknown; windowReady?: unknown; observed?: unknown }
+        const parsed = JSON.parse(raw) as { running?: unknown; windowRect?: unknown; windowReady?: unknown; observed?: unknown }
         if (typeof parsed.running !== 'boolean') throw Error('Invalid probe')
         const running = parsed.running === true
         if (running && Array.isArray(parsed.observed) && parsed.observed.length) {
@@ -68,7 +87,8 @@ export function createGameStatusChecker(
         } else if (!running) observed.delete(key)
         const windowReady = running && parsed.windowReady === true
         const stage: GameStage = !running ? 'idle' : windowReady ? 'ready' : 'launching'
-        return { gameId: game.id, running, windowReady, stage, checkedAt: now() }
+        return { gameId: game.id, running, windowReady, stage, checkedAt: now(),
+          ...('windowRect' in parsed ? { windowRect: running ? parseWindowRect(parsed.windowRect) : null } : {}) }
       } catch {
         // Bound single probe within 1.5s without failing or stalling concurrent callers.
         return { gameId: game.id, probeFailed: true, running: false, windowReady: false, stage: 'idle', checkedAt: now() }

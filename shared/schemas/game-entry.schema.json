@@ -62,6 +62,15 @@
       "type": "string",
       "minLength": 1
     },
+    "adaptGameConfig": { "type": "boolean", "default": true },
+    "configAdapter": {
+      "type": "object", "readOnly": true, "additionalProperties": false,
+      "required": ["id", "label", "supported", "backupPending"],
+      "properties": {
+        "id": { "type": "string" }, "label": { "type": "string" },
+        "supported": { "type": "boolean" }, "backupPending": { "type": "boolean" }
+      }
+    },
     "apolloManaged": {
       "type": "boolean"
     },

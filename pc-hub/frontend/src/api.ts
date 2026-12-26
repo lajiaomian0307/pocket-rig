@@ -1,4 +1,6 @@
 export interface Game {
+  adaptGameConfig?: boolean
+  configAdapter?: { id: string; label: string; supported: boolean; backupPending: boolean }
   id: string; name: string; sourcePath: string; iconUrl: string | null; executable: string
   args: string; workingDir: string; launchMode: 'cmd' | 'detached'; apolloAppName: string
   defaultLayoutId: string; useVirtualDisplay: boolean; apolloManaged: boolean

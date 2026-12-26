@@ -130,6 +130,7 @@ describe.runIf(process.platform === 'win32')('Windows PowerShell bridge game-sta
       windowReady: false,
       stage: 'idle',
       checkedAt: 1_798_270_111_000,
+      windowRect: null,
     })
   })
 

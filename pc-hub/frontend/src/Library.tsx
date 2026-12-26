@@ -45,8 +45,8 @@ export function Library({ hub, run, busy, reload }: Page) {
   }
   const save = () => run(async () => {
     if (!selected) return
-    const { id, name, apolloAppName, args, workingDir, launchMode, defaultLayoutId, useVirtualDisplay } = selected
-    await api('/games/' + id, 'PATCH', { name, apolloAppName, args, workingDir, launchMode, defaultLayoutId, useVirtualDisplay })
+    const { id, name, apolloAppName, args, workingDir, launchMode, defaultLayoutId, useVirtualDisplay, adaptGameConfig } = selected
+    await api('/games/' + id, 'PATCH', { name, apolloAppName, args, workingDir, launchMode, defaultLayoutId, useVirtualDisplay, adaptGameConfig })
     edit(undefined)
     await reload()
     return '已保存游戏设置。'
@@ -133,6 +133,18 @@ export function Library({ hub, run, busy, reload }: Page) {
           <label>默认手柄布局<select value={selected.defaultLayoutId} onChange={e => edit({ ...selected, defaultLayoutId: e.target.value })}>
             {templates.map(t => <option key={t.layoutId} value={t.layoutId}>{t.name}</option>)}</select></label>
         </div>
+        <span className={'badge ' + (selected.configAdapter?.supported ? 'ok' : '')}>
+          {selected.configAdapter?.supported ? '支持自动对齐 · ' + selected.configAdapter.label : '暂无游戏配置适配器'}
+        </span>
+        <label className="toggle"><input type="checkbox" checked={selected.adaptGameConfig !== false}
+          disabled={!selected.configAdapter?.supported} onChange={e => edit({ ...selected, adaptGameConfig: e.target.checked })}/>
+          串流时自动对齐游戏本体画质与帧率（退出无损还原）</label>
+        {selected.configAdapter?.backupPending && <button type="button" disabled={busy} onClick={() => run(async () => {
+          await api('/games/' + selected.id + '/restore-config', 'POST')
+          edit(undefined)
+          await reload()
+          return '已还原游戏原始配置'
+        })}>还原游戏原始配置</button>}
         <label className="toggle"><input type="checkbox" checked={selected.useVirtualDisplay}
           onChange={e => edit({ ...selected, useVirtualDisplay: e.target.checked })}/>使用 Apollo 虚拟显示器</label>
         <div className="actions"><button className="danger" type="button" onClick={() => setRemove(true)}><Trash2/>移除游戏</button>

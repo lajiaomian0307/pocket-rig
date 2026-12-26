@@ -43,14 +43,16 @@ class ExitMonitor(private val game: Game, private val hostId: String, private va
         if (host == null || host.hostId != hostId) return@launch
         while (isActive) {
             val started = android.os.SystemClock.elapsedRealtime()
-            val running = withContext(Dispatchers.IO) {
-                runCatching { client.gameStatus(host, gameId).running }.getOrNull()
+            val status = withContext(Dispatchers.IO) {
+                runCatching { client.gameStatus(host, gameId) }.getOrNull()
             }
-            if (watcher.observe(running, enabled)) {
+            if (status != null) game.updateGameWindow(status.windowRect)
+            if (watcher.observe(status?.running, enabled)) {
                 game.quitConnectorGameAndDisconnect(hostId, gameId)
                 break
             }
-            delay((started + 2000 - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(100))
+            val interval = if (game.isGameOnly()) 1200L else 2000L
+            delay((started + interval - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(100))
         }
     }
     fun stop() = polling.cancel()

@@ -155,7 +155,11 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         checkIdentity(host)
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
         val quality = snapshot.performance.resolve(device)
-        launches.send(artemis.stream(host, current, quality, snapshot.performance.aspect))
+        val intent = artemis.stream(host, current, quality, snapshot.performance.aspect)
+        val target = snapshot.performance.aspect.resolve(quality)
+        // Older hubs and unavailable adapters must never prevent a stream.
+        runCatching { api.prepareStream(host, current.id, target.width, target.height, target.fps) }
+        launches.send(intent)
     }
 
     suspend fun loadIcon(session: HostSession, game: LibraryGame): Bitmap? = withContext(Dispatchers.IO) {

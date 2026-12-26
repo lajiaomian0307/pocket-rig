@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import com.gameconnector.display.StreamViewScope
 import com.gameconnector.display.SafeAreaInsetsHelper
 import com.gameconnector.ui.ConnectorDesign
 import com.gameconnector.ui.ConnectorDesign.installPressScale
@@ -29,6 +30,9 @@ import com.limelight.preferences.PreferenceConfiguration.ScaleMode
 
 interface StreamControlCallbacks {
     val gameTitle: String
+    fun scope(): StreamViewScope = StreamViewScope.GAME_ONLY
+    fun selectScope(value: StreamViewScope) {}
+    fun scopeHint(): String = "等待游戏窗口"
     fun currentScaleMode(): ScaleMode
     fun onSelectScaleMode(mode: ScaleMode)
     fun isHudVisible(): Boolean
@@ -65,6 +69,8 @@ class StreamControlDrawer(
     private val telemetryPrimary: TextView
     private val telemetrySecondary: TextView
     private val scaleButtons = linkedMapOf<ScaleMode, LinearLayout>()
+    private val scopeButtons = linkedMapOf<StreamViewScope, TextView>()
+    private val scopeStatus = TextView(context)
     private val modeButtons = linkedMapOf<StreamInputMode, TextView>()
     private val modeHint = TextView(context)
     private lateinit var handleBadge: TextView
@@ -210,6 +216,26 @@ class StreamControlDrawer(
             })
         }
         drawerCard.addView(aspectRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        drawerCard.addView(sectionLabel("显示范围"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        val scopes = LinearLayout(context)
+        StreamViewScope.values().forEach { scope ->
+            val button = TextView(context).apply {
+                text = scope.label
+                gravity = Gravity.CENTER
+                textSize = 13f
+                setOnClickListener {
+                    callbacks.selectScope(scope)
+                    refreshScope()
+                }
+            }
+            scopeButtons[scope] = button
+            scopes.addView(button, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }
+        drawerCard.addView(scopes, LinearLayout.LayoutParams(-1, -2))
+        scopeStatus.textSize = 11f
+        scopeStatus.setTextColor(ConnectorDesign.TEXT_MUTED)
+        drawerCard.addView(scopeStatus)
 
         // 3. 2x2 Controls & Tools Grid
         drawerCard.addView(sectionLabel("操控与辅助工具"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
@@ -455,7 +481,19 @@ class StreamControlDrawer(
         exitBadge.text = if (callbacks.autoExit()) "已开启" else "已关闭"
     }
 
+    fun refreshScope() {
+        scopeStatus.text = callbacks.scopeHint()
+        scopeButtons.forEach { (scope, button) ->
+            val selected = callbacks.scope() == scope
+            button.isSelected = selected
+            button.setTextColor(if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY)
+            button.background = if (selected) ConnectorDesign.cardDrawable(context,
+                ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11) else null
+        }
+    }
+
     fun open() {
+        refreshScope()
         refreshModes()
         if (isOpen) return
         isOpen = true

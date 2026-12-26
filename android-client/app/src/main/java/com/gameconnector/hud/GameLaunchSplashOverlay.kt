@@ -255,8 +255,9 @@ class GameLaunchSplashOverlay(
 
                 while (isActive && !dismissing) {
                     val status = withContext(Dispatchers.IO) {
-                        runCatching { client.gameStatus(host, gameId) }
+                        runCatching { client.gameStatus(host, gameId, launching = true) }
                     }
+                    status.getOrNull()?.let { (context as? com.limelight.Game)?.updateGameWindow(it.windowRect) }
                     val decision = status.fold(
                         onSuccess = { gate.onPcStatus(it.running, it.windowReady, elapsed()) },
                         onFailure = { gate.onProbeError(elapsed()) }

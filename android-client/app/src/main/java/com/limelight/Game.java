@@ -38,6 +38,11 @@ import com.gameconnector.hud.HudVisibility;
 import com.gameconnector.hud.PerformanceHud;
 import com.gameconnector.hud.StreamControlCallbacks;
 import com.gameconnector.hud.StreamControlDrawer;
+import com.gameconnector.display.StreamViewScope;
+import com.gameconnector.display.DisplayAspectMode;
+import com.gameconnector.display.WindowRect;
+import com.gameconnector.display.GameViewportController;
+import com.gameconnector.display.Clip;
 import com.gameconnector.hud.TopEdgeHandle;
 import com.gameconnector.hud.ThreeFingerTapDetector;
 import com.gameconnector.gamepad.StreamInputMode;
@@ -519,7 +524,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         );
 
         // Restore previous zoom & pan if enabled and saved
-        if (prefConfig.rememberZoomPan) {
+        if (!connectorStream && prefConfig.rememberZoomPan) {
             streamContainer.post(() -> panZoomHandler.setInitialZoomAndPan(
                     prefConfig.zoomScale,
                     prefConfig.panOffsetX,
@@ -789,6 +794,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     : (appName != null ? appName : "Game Connector");
             final boolean gcHasIcon = getIntent().getBooleanExtra("gc.hasIcon", false);
 
+            viewScope = StreamViewScope.read(getSharedPreferences("gc.stream.input", MODE_PRIVATE));
+            View.OnLayoutChangeListener viewportListener = (v, l, t, r, b, ol, ot, or, ob) -> applyViewport();
+            streamContainer.addOnLayoutChangeListener(viewportListener);
+            ((View)streamContainer.getParent()).addOnLayoutChangeListener(viewportListener);
             connectorHud = new PerformanceHud(this, true);
             decoderRenderer.setPerformanceHud(connectorHud);
             if (gcHostId != null && gcGameId != null) {
@@ -800,6 +809,19 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 });
             }
             connectorDrawer = new StreamControlDrawer(this, new StreamControlCallbacks() {
+                @Override public StreamViewScope scope() { return viewScope; }
+                @Override public void selectScope(StreamViewScope value) {
+                    viewScope = value;
+                    value.save(getSharedPreferences("gc.stream.input", MODE_PRIVATE));
+                    applyViewport();
+                }
+                @Override public String scopeHint() {
+                    if (!isGameOnly()) return "当前显示完整电脑画面";
+                    if (gameWindow == null) return "等待游戏窗口 · 暂时显示完整电脑画面";
+                    if (gameWindow.getCoversMonitor()) return "游戏已全屏 · 自动贴合";
+                    if (viewport == null || !viewport.getCropped()) return "窗口过小 · 暂时显示完整电脑画面";
+                    return "已锁定游戏窗口 · " + gameWindow.getClientWidth() + "×" + gameWindow.getClientHeight();
+                }
                 @Override public String getGameTitle() { return gcTitle; }
                 @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
                     return prefConfig.videoScaleMode;
@@ -2713,6 +2735,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private float[] getNormalizedCoordinates(View streamView, float rawX, float rawY) {
+        if (viewport != null && viewport.getCropped() && streamView == streamContainer) {
+            kotlin.Pair<Float, Float> point = viewport.mapScreenTouchToStreamNormalized(rawX, rawY);
+            if (point != null) return new float[] { point.getFirst() * streamView.getWidth(),
+                    point.getSecond() * streamView.getHeight() };
+        }
         float scaleX = streamView.getScaleX();
         float scaleY = streamView.getScaleY();
 
@@ -2945,7 +2972,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             if (!blockedSequence && event.getPointerCount() > 1) cancelDirectTouch();
             for (int h = event.getHistorySize() - 1; !blockedSequence && h >= -1; h--) {
                 float y = h < 0 ? event.getY() : event.getHistoricalY(h);
-                if (modes.getCurrent().blocks(y, height) ||
+                float x = h < 0 ? event.getX() : event.getHistoricalX(h);
+                if ((viewport != null && viewport.getCropped() &&
+                        viewport.mapScreenTouchToStreamNormalized(x, y) == null) ||
+                        modes.getCurrent().blocks(y, height) ||
                         StreamInputMode.isBlockedEdgeTouch((y - streamContainer.getY()) / streamContainer.getScaleY(),
                                 streamContainer.getHeight())) cancelDirectTouch();
             }
@@ -3999,7 +4029,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         LimeLog.info("surfaceChanged-->"+width+" x "+height + "----"+displayWidth+" x "+displayHeight);
 
-        panZoomHandler.handleSurfaceChange();
+        if (connectorStream) applyViewport(); else panZoomHandler.handleSurfaceChange();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!isInPictureInPictureMode()) {
@@ -4203,10 +4233,45 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             streamContainer.setDesiredAspectRatio(ratio);
         }
         if (panZoomHandler != null) {
-            panZoomHandler.handleSurfaceChange();
+            if (connectorStream) applyViewport(); else panZoomHandler.handleSurfaceChange();
         }
         streamContainer.requestLayout();
         streamContainer.invalidate();
+    }
+
+    private StreamViewScope viewScope = StreamViewScope.GAME_ONLY;
+    private WindowRect gameWindow;
+    private GameViewportController viewport;
+
+    public boolean isGameOnly() { return viewScope == StreamViewScope.GAME_ONLY; }
+
+    public void updateGameWindow(WindowRect rect) {
+        if (rect == null ? gameWindow == null : rect.similar(gameWindow)) return;
+        gameWindow = rect;
+        if (isGameOnly()) applyViewport();
+    }
+
+    private void applyViewport() {
+        if (streamContainer == null || !(streamContainer.getParent() instanceof View)) return;
+        View parent = (View) streamContainer.getParent();
+        int sw = streamContainer.getWidth(), sh = streamContainer.getHeight();
+        if (sw <= 0 || sh <= 0) return;
+        DisplayAspectMode aspect = prefConfig.videoScaleMode == PreferenceConfiguration.ScaleMode.STRETCH
+                ? DisplayAspectMode.FULL_STRETCH : DisplayAspectMode.RATIO_16_9;
+        if (viewport != null && (viewport.getCropped() || gameWindow != null)) cancelDirectTouch();
+        viewport = new GameViewportController(viewScope, aspect, sw, sh, parent.getWidth(), parent.getHeight(), gameWindow);
+        Clip clip = viewport.getClipBounds();
+        android.graphics.Rect bounds = clip == null ? null : new android.graphics.Rect(
+                clip.getLeft(), clip.getTop(), clip.getRight(), clip.getBottom());
+        streamContainer.getSurfaceView().setClipBounds(bounds);
+        streamContainer.setClipBounds(bounds);
+        streamContainer.setPivotX(0f);
+        streamContainer.setPivotY(0f);
+        streamContainer.setScaleX(viewport.getScaleX());
+        streamContainer.setScaleY(viewport.getScaleY());
+        streamContainer.setTranslationX(clip == null ? 0f : viewport.getTx() - streamContainer.getLeft());
+        streamContainer.setTranslationY(clip == null ? 0f : viewport.getTy() - streamContainer.getTop());
+        if (connectorDrawer != null && connectorDrawer.isOpen()) connectorDrawer.refreshScope();
     }
 
     private com.gameconnector.hud.ExitMonitor exitMonitor;

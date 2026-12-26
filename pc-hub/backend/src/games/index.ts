@@ -15,6 +15,7 @@ export interface GameEntry {
   workingDir: string
   iconPath: string | null
   apolloAppName: string
+  adaptGameConfig?: boolean
   apolloManaged: boolean
   useVirtualDisplay: boolean
   launchMode: 'detached' | 'cmd'
@@ -24,7 +25,7 @@ export interface GameEntry {
 }
 
 export type Edit = Partial<Pick<GameEntry, 'name' | 'args' | 'workingDir' | 'launchMode' |
-  'useVirtualDisplay' | 'defaultLayoutId' | 'apolloManaged' | 'apolloAppName'>>
+  'adaptGameConfig' | 'useVirtualDisplay' | 'defaultLayoutId' | 'apolloManaged' | 'apolloAppName'>>
 
 const valid = ajv.compile<GameEntry>(schema('game-entry'))
 export class Games {
@@ -63,7 +64,7 @@ export class Games {
     const id = 'game_' + randomUUID()
     const now = Date.now()
     const game: GameEntry = {
-      ...parsed, id, createdAt: now, updatedAt: now, apolloManaged: true, apolloAppName: parsed.name,
+      ...parsed, id, createdAt: now, updatedAt: now, adaptGameConfig: true, apolloManaged: true, apolloAppName: parsed.name,
       launchMode: 'detached', useVirtualDisplay: true, iconPath: null,
       defaultLayoutId: /^longshot$/i.test(parsed.name) ? 'preset_longshot_default' : 'preset_action_standard',
     }

@@ -1,5 +1,6 @@
 package com.gameconnector.companion
 
+import com.gameconnector.display.WindowRect
 import com.gameconnector.display.QualityPreset
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -30,6 +31,7 @@ data class GameWindowStatus(
     val windowReady: Boolean,
     val stage: String,
     val checkedAt: Long,
+    val windowRect: WindowRect? = null,
 )
 class HubFailure(val code: Int, message: String) : IOException(message)
 
@@ -52,7 +54,8 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         if (token != null) builder.header("Authorization", "Bearer $token")
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
         val timeoutMs = when {
-            path == "health" || path.endsWith("/status") -> 2500L
+            path == "health" || path.substringBefore('?').endsWith("/status") -> 2500L
+            path == "stream/prepare" -> 1800L
             path == "stream/stop" -> 3000L
             else -> null
         }
@@ -148,9 +151,28 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         return JsonParser.parseString(response.decodeToString()).asJsonObject.flag("stopped")
     }
 
-    fun gameStatus(s: HostSession, gameId: String): GameWindowStatus {
+    fun prepareStream(s: HostSession, gameId: String, width: Int, height: Int, fps: Int): Boolean {
+        val body = JsonObject().apply {
+            addProperty("gameId", id(gameId))
+            addProperty("width", width)
+            addProperty("height", height)
+            addProperty("fps", fps)
+        }
+        val raw = request(s.ip, s.port, "stream/prepare", s.deviceToken, body)
+        return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("applied")
+    }
+
+    private fun parseRect(obj: JsonObject): WindowRect? = runCatching {
+        val r = obj.getAsJsonObject("windowRect") ?: return null
+        fun edge(key: String) = r.get(key).asJsonPrimitive.run { require(isNumber); asFloat }
+        WindowRect(edge("left"), edge("top"), edge("right"), edge("bottom"),
+            r.number("clientWidth"), r.number("clientHeight"), r.number("monitorWidth"),
+            r.number("monitorHeight"), r.flag("fullscreen"))
+    }.getOrNull()
+
+    fun gameStatus(s: HostSession, gameId: String, launching: Boolean = false): GameWindowStatus {
         val cleanId = id(gameId)
-        val obj = get(s, "games/$cleanId/status").asJsonObject
+        val obj = get(s, "games/$cleanId/status" + if (launching) "?launching=1" else "").asJsonObject
         require(obj.get("probeFailed")?.asBoolean != true && obj.string("gameId") == cleanId)
         val stage = obj.string("stage")
         require(stage in setOf("idle", "launching", "ready"))
@@ -161,6 +183,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
             windowReady = obj.flag("windowReady"),
             stage = stage,
             checkedAt = checked,
+            windowRect = if (obj.flag("running")) parseRect(obj) else null,
         )
     }
 }

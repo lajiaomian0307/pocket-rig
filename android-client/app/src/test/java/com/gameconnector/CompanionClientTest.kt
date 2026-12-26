@@ -20,6 +20,23 @@ class CompanionClientTest {
     private fun respond(body: String, status: Int = 200) = server.enqueue(MockResponse().setResponseCode(status).setBody(body))
     private fun health() = respond("""{"status":"ok","hostId":"$hostId"}""")
     private fun claim() = api.claim(qr, "phone", "客厅手机", "GT8")
+    @Test fun preparesAuthenticatedTargetAndParsesOptionalClientRect() {
+        respond("""{"ok":true,"applied":true}""")
+        assertTrue(api.prepareStream(session(), "game_a", 2560, 1440, 144))
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/v1/stream/prepare", req.path)
+        assertEquals("Bearer $secret", req.getHeader("Authorization"))
+        assertEquals("""{"gameId":"game_a","width":2560,"height":1440,"fps":144}""", req.body.readUtf8())
+        fun status(right: Double) = """{"gameId":"game_a","stage":"ready","running":true,"windowReady":true,
+            "windowRect":{"left":0.1,"top":0.2,"right":$right,"bottom":0.8,"clientWidth":1280,
+            "clientHeight":720,"monitorWidth":1920,"monitorHeight":1080,"fullscreen":false}}"""
+        respond(status(0.9))
+        assertEquals(1280, api.gameStatus(session(), "game_a").windowRect!!.clientWidth)
+        respond(status(0.05))
+        assertNull(api.gameStatus(session(), "game_a").windowRect)
+    }
+
     @After fun close() = server.shutdown()
 
     @Test fun claimChecksIdentityAndPinUsesOnlyDeviceBearer() {
