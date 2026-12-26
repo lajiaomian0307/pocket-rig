@@ -15,7 +15,7 @@ export interface Config {
 export function config(env = process.env): Config {
   const base = env.ProgramFiles || 'C:\\Program Files'
   // Never treat a standalone Sunshine installation as an Apollo write target.
-  const paths = [base, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+  const paths = [base, env['ProgramFiles(x86)'], env.LOCALAPPDATA, root]
     .filter((path): path is string => !!path)
     .map(path => join(path, 'Apollo/config'))
   const auto = paths.find(p => existsSync(join(p, 'apps.json')) || existsSync(join(p, 'sunshine.conf')))

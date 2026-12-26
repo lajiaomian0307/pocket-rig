@@ -15,6 +15,7 @@ coverage/
 local.properties
 .cxx/
 .toolchains/
+/Apollo/
 data/runtime/
 data/icons/
 *.log
