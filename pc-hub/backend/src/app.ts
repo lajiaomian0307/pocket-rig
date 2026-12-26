@@ -32,7 +32,7 @@ interface Dependencies {
   apolloRoots?: string[]
   bootstrapExec?: BootstrapExec
   closeGame?: (game: GameEntry) => Promise<boolean>
-  gameStatus?: (game: GameEntry) => Promise<GameStatus>
+  gameStatus?: (game: GameEntry, opts?: { focus?: boolean }) => Promise<GameStatus>
   createShortcut?: () => Promise<{ shortcutPath: string; created: boolean }>
   doctor?: Pick<Doctor, 'report' | 'fix'>
   games?: Games
@@ -345,9 +345,10 @@ export function buildApp(deps: Dependencies = {}) {
     api.get<GameRequest>('/games/:gameId/status', perGame, async req => {
       const game = games.list().find(entry => entry.id === req.params.gameId)
       if (!game) throw new ApiError(404, 'unknown_game')
-      const status = await statusChecker(game)
+      const query = req.query as { launching?: string; focus?: string }
+      const status = await statusChecker(game, { focus: query.launching === '1' || query.focus === '1' })
       // The launch overlay probes before Apollo has even spawned the game.
-      if (!status.running && !status.probeFailed && (req.query as { launching?: string }).launching !== '1')
+      if (!status.running && !status.probeFailed && query.launching !== '1')
         await adapters.restoreForGame(game.id).catch(() => undefined)
       return status
     })

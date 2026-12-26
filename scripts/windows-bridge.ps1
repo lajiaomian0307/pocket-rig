@@ -257,13 +257,37 @@ public sealed class GcWin32GameProbe {
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll", ExactSpelling=true)] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     public Dictionary<string,object> WindowRect;
+    public IntPtr BestHwnd;
+    public void FocusBest() {
+        if (BestHwnd == IntPtr.Zero) return;
+        uint fgPid; uint fgTid = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
+        uint curTid = GetCurrentThreadId();
+        uint tgtTid = GetWindowThreadProcessId(BestHwnd, out fgPid);
+        bool attachedFg = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+        bool attachedTgt = tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid && AttachThreadInput(curTid, tgtTid, true);
+        try {
+            if (IsIconic(BestHwnd)) ShowWindow(BestHwnd, 9);
+            BringWindowToTop(BestHwnd);
+            SetForegroundWindow(BestHwnd);
+        } finally {
+            if (attachedTgt) AttachThreadInput(curTid, tgtTid, false);
+            if (attachedFg) AttachThreadInput(curTid, fgTid, false);
+        }
+    }
     public bool[] Check(int minWidth, int minHeight) {
         try {
             if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
         } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
         long largest = 0;
         WindowRect = null;
+        BestHwnd = IntPtr.Zero;
         if (visibleCandidates.Count == 0) return new bool[] { false, false };
         bool ready = false;
         EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
@@ -292,6 +316,7 @@ public sealed class GcWin32GameProbe {
             double r = Math.Min(1, (x + cw) / mw), b = Math.Min(1, (y + ch) / mh);
             if (r <= l || b <= t) return true;
             largest = (long)cw * ch;
+            BestHwnd = hWnd;
             WindowRect = new Dictionary<string,object> {
                 {"left",l}, {"top",t}, {"right",r}, {"bottom",b},
                 {"clientWidth",cw}, {"clientHeight",ch}, {"monitorWidth",mw}, {"monitorHeight",mh},
@@ -307,7 +332,7 @@ public sealed class GcWin32GameProbe {
 
         if (!('GcWin32GameProbe' -as [type])) {
             $cacheRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'GameConnector\cache' } else { $null }
-            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v6.0.dll' } else { $null }
+            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v6.1.dll' } else { $null }
             $loaded = $false
             if ($dllPath -and (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
                 try { Add-Type -LiteralPath $dllPath; $loaded = [bool]('GcWin32GameProbe' -as [type]) } catch {}
@@ -367,6 +392,9 @@ public sealed class GcWin32GameProbe {
             break
         }
         $state = $probe.Check(640, 360)
+        if ($env:GC_FOCUS_GAME -eq '1' -and $probe.BestHwnd -ne [IntPtr]::Zero) {
+            try { $probe.FocusBest() } catch {}
+        }
         @{ running=[bool]$state[0]; windowReady=[bool]$state[1]; windowRect=$probe.WindowRect; observed=$probe.Observed() } | ConvertTo-Json -Compress
     }
 }

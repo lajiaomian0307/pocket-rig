@@ -64,16 +64,17 @@ export function createGameStatusChecker(
     return JSON.parse(result).closed === true
   }
 
-  async function checkGameStatus(game: GameEntry): Promise<GameStatus> {
+  async function checkGameStatus(game: GameEntry, opts?: { focus?: boolean }): Promise<GameStatus> {
     const { key, env } = target(game)
-    const existing = inflight.get(key)
+    const inflightKey = opts?.focus ? key + ':focus' : key
+    const existing = inflight.get(inflightKey)
     if (existing) return existing
 
     const task = (async (): Promise<GameStatus> => {
       try {
         const raw = await run(
           'windows-bridge.ps1',
-          env,
+          opts?.focus ? { ...env, GC_FOCUS_GAME: '1' } : env,
           ['game-status'],
           undefined,
           AbortSignal.timeout(timeoutMs),
@@ -94,10 +95,10 @@ export function createGameStatusChecker(
         return { gameId: game.id, probeFailed: true, running: false, windowReady: false, stage: 'idle', checkedAt: now() }
       }
     })().finally(() => {
-      inflight.delete(key)
+      inflight.delete(inflightKey)
     })
 
-    inflight.set(key, task)
+    inflight.set(inflightKey, task)
     return task
   }
   return Object.assign(checkGameStatus, { closeGame })

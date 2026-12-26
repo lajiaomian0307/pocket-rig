@@ -2976,8 +2976,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 if ((viewport != null && viewport.getCropped() &&
                         viewport.mapScreenTouchToStreamNormalized(x, y) == null) ||
                         modes.getCurrent().blocks(y, height) ||
-                        StreamInputMode.isBlockedEdgeTouch((y - streamContainer.getY()) / streamContainer.getScaleY(),
-                                streamContainer.getHeight())) cancelDirectTouch();
+                        ((viewport == null || !viewport.getCropped()) &&
+                                StreamInputMode.isBlockedEdgeTouch((y - streamContainer.getY()) / streamContainer.getScaleY(),
+                                        streamContainer.getHeight()))) cancelDirectTouch();
             }
             if (blockedSequence) return true;
         }
