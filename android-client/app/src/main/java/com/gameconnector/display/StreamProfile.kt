@@ -5,10 +5,20 @@ import com.limelight.preferences.PreferenceConfiguration
 
 object StreamProfile {
     private const val KEY = "com.gameconnector.quality"
+    private const val KEY_SCALE = "com.gameconnector.scale_mode"
+    private const val KEY_ASPECT = "com.gameconnector.aspect_mode"
 
     fun attach(intent: Intent, preset: QualityPreset) {
         intent.putExtra(KEY, intArrayOf(preset.width, preset.height, preset.fps, preset.bitrateMbps,
             if (preset.hdr) 1 else 0))
+    }
+
+    fun attach(intent: Intent, preset: QualityPreset, aspect: DisplayAspectMode) {
+        val spec = aspect.resolve(preset)
+        intent.putExtra(KEY, intArrayOf(spec.width, spec.height, spec.fps, spec.bitrateMbps,
+            if (spec.hdr) 1 else 0))
+        intent.putExtra(KEY_SCALE, spec.scaleMode.name)
+        intent.putExtra(KEY_ASPECT, aspect.id)
     }
 
     /** Session-scoped overrides. Preserve the original Artemis preference profiles. */
@@ -22,6 +32,11 @@ object StreamProfile {
         config.bitrate = q[3] * 1000
         config.meteredBitrate = config.bitrate
         config.enableHdr = q[4] == 1
+        intent.getStringExtra(KEY_SCALE)?.let { raw ->
+            runCatching { PreferenceConfiguration.ScaleMode.valueOf(raw) }.getOrNull()?.let {
+                config.videoScaleMode = it
+            }
+        }
         config.videoFormat = PreferenceConfiguration.FormatOption.FORCE_HEVC
         config.framePacing = PreferenceConfiguration.FRAME_PACING_MIN_LATENCY
         config.framePacingWarpFactor = 0

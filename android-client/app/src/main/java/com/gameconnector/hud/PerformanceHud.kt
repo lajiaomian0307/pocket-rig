@@ -1,84 +1,227 @@
 package com.gameconnector.hud
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.gameconnector.display.SafeAreaInsetsHelper
+import com.gameconnector.ui.ConnectorDesign
+import com.gameconnector.ui.ConnectorDesign.installPressScale
+import com.limelight.R
 import com.limelight.nvstream.jni.MoonBridge
 import java.util.Locale
 import kotlin.math.roundToInt
 
-// Only the WRAP_CONTENT badge and its expanded edit button accept HUD touches.
-class PerformanceHud(activity: Activity) : TextView(activity) {
-    private var expanded = false
+enum class HudVisibility {
+    HIDDEN,
+    BRIEF,
+    EXPANDED,
+}
+
+data class HudTelemetry(
+    val fpsText: String = "— FPS",
+    val decodeText: String = "— ms",
+    val rttText: String = "—",
+    val lossText: String = "—",
+    val bitrateText: String = "— Mbps",
+    val codecText: String = "HEVC",
+    val hasSample: Boolean = false,
+)
+
+/**
+ * Three-state low-overhead performance badge (HIDDEN / BRIEF / EXPANDED).
+ * When HIDDEN, both badge and floating actions are GONE — zero residual pixels on screen.
+ */
+class PerformanceHud(
+    activity: Activity,
+    persistPreference: Boolean = true,
+) : TextView(activity) {
+    private val prefs = if (persistPreference) activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) else null
+    private val density = resources.displayMetrics.density
     private var brief = "— FPS"
     private var detail = "等待串流数据"
-    private val density = resources.displayMetrics.density
     private var insets = SafeAreaInsetsHelper.Margins(0, 0, 0, 0)
-    private var safeArea: ((SafeAreaInsetsHelper.Margins) -> Unit)? = null
-    private var edit: ImageButton? = null
+    private var safeAreaCallback: ((SafeAreaInsetsHelper.Margins) -> Unit)? = null
+    private var openControlsAction: (() -> Unit)? = null
+    private var actionsBar: LinearLayout? = null
+
+    var hudVisibility: HudVisibility = readInitialVisibility(prefs)
+        private set
+
+    var latestTelemetry: HudTelemetry = HudTelemetry()
+        private set
+
+    var onTelemetryUpdated: ((HudTelemetry) -> Unit)? = null
+    var onVisibilityChanged: ((HudVisibility) -> Unit)? = null
+
     private fun dp(n: Int) = (n * density).roundToInt()
 
     init {
         text = brief
         textSize = 12f
         typeface = Typeface.MONOSPACE
-        setTextColor(Color.rgb(28, 232, 165))
+        setTextColor(ConnectorDesign.EMERALD)
         setPadding(dp(12), dp(7), dp(12), dp(7))
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xE5213847.toInt(), 0xCF060D1A.toInt())).apply {
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xEB152338.toInt(), 0xD9070B14.toInt())
+        ).apply {
             cornerRadius = dp(17).toFloat()
-            setStroke(dp(1), 0x551CE8A5)
+            setStroke(dp(1).coerceAtLeast(1), 0x661CE8A5)
         }
         elevation = dp(12).toFloat()
         setOnClickListener {
-            expanded = !expanded
-            text = if (expanded) detail else brief
-            edit?.visibility = if (expanded) VISIBLE else GONE
+            when (hudVisibility) {
+                HudVisibility.BRIEF -> setHudVisibility(HudVisibility.EXPANDED, persist = false)
+                HudVisibility.EXPANDED -> setHudVisibility(HudVisibility.BRIEF, persist = false)
+                HudVisibility.HIDDEN -> Unit
+            }
         }
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
         content.addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.LEFT))
+        createActionsBar(content)
+        applyVisibilityState()
+
         SafeAreaInsetsHelper.attach(activity.window, content) { margins ->
             insets = margins
-            safeArea?.invoke(margins)
-            val lp = layoutParams as FrameLayout.LayoutParams
-            val right = margins.right + if (edit == null) 0 else dp(54)
-            if (lp.leftMargin != margins.left || lp.topMargin != margins.top || lp.rightMargin != right) {
-                lp.setMargins(margins.left, margins.top, right, margins.bottom)
-                layoutParams = lp
-            }
+            safeAreaCallback?.invoke(margins)
+            updateMargins()
         }
     }
 
-    fun bindEditor(safe: (SafeAreaInsetsHelper.Margins) -> Unit, open: () -> Unit) {
-        safeArea = safe
-        safe(insets)
-        val button = ImageButton(context).apply {
-            contentDescription = "手柄编辑"
-            setImageResource(android.R.drawable.ic_menu_edit)
-            setColorFilter(Color.rgb(28, 232, 165))
-            background = GradientDrawable().apply { setColor(0xe6060d1a.toInt()); cornerRadius = dp(22).toFloat() }
+    private fun createActionsBar(content: ViewGroup) {
+        val bar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             elevation = dp(12).toFloat()
             visibility = GONE
-            setOnClickListener { open() }
         }
-        edit = button
-        (parent as ViewGroup).addView(button, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP or Gravity.LEFT))
+        val panelChip = buildActionChip(
+            iconRes = R.drawable.ic_gc_settings,
+            label = "总控",
+            description = "打开控制面板",
+            accent = ConnectorDesign.EMERALD
+        ) {
+            setHudVisibility(HudVisibility.BRIEF, persist = false)
+            openControlsAction?.invoke()
+        }
+        val hideChip = buildActionChip(
+            iconRes = R.drawable.ic_gc_close,
+            label = "隐藏",
+            description = "隐藏浮窗",
+            accent = ConnectorDesign.TEXT_MUTED
+        ) {
+            setHudVisibility(HudVisibility.HIDDEN, persist = true)
+            Toast.makeText(context, "性能浮窗已隐藏，按返回键可在总控抽屉重新开启", Toast.LENGTH_SHORT).show()
+        }
+        bar.addView(panelChip)
+        bar.addView(hideChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        actionsBar = bar
+        content.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.LEFT))
         addOnLayoutChangeListener { _, _, top, right, _, _, _, _, _ ->
-            button.translationX = (right + dp(5)).toFloat()
-            button.translationY = top.toFloat()
+            bar.translationX = (right + dp(6)).toFloat()
+            bar.translationY = top.toFloat()
         }
+    }
+
+    private fun buildActionChip(
+        iconRes: Int,
+        label: String,
+        description: String,
+        accent: Int,
+        onClick: () -> Unit,
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        contentDescription = description
+        isClickable = true
+        isFocusable = true
+        setPadding(dp(10), dp(7), dp(11), dp(7))
+        background = GradientDrawable().apply {
+            setColor(0xEB0D1626.toInt())
+            setStroke(dp(1).coerceAtLeast(1), if (accent == ConnectorDesign.EMERALD) 0x661CE8A5 else ConnectorDesign.BORDER_SUBTLE)
+            cornerRadius = dp(17).toFloat()
+        }
+        addView(ImageView(context).apply {
+            setImageResource(iconRes)
+            setColorFilter(accent)
+        }, LinearLayout.LayoutParams(dp(15), dp(15)))
+        addView(TextView(context).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor( if (accent == ConnectorDesign.EMERALD) ConnectorDesign.TEXT_PRIMARY else ConnectorDesign.TEXT_MUTED )
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(5), 0, 0, 0)
+        })
+        installPressScale()
+        setOnClickListener { onClick() }
+    }
+
+    private fun updateMargins() {
+        val lp = layoutParams as? FrameLayout.LayoutParams ?: return
+        val rightReserve = insets.right + if (hudVisibility == HudVisibility.EXPANDED) dp(128) else 0
+        if (lp.leftMargin != insets.left || lp.topMargin != insets.top || lp.rightMargin != rightReserve) {
+            lp.setMargins(insets.left, insets.top, rightReserve, insets.bottom)
+            layoutParams = lp
+        }
+    }
+
+    private fun applyVisibilityState() {
+        when (hudVisibility) {
+            HudVisibility.HIDDEN -> {
+                visibility = GONE
+                actionsBar?.visibility = GONE
+            }
+            HudVisibility.BRIEF -> {
+                text = brief
+                visibility = VISIBLE
+                actionsBar?.visibility = GONE
+            }
+            HudVisibility.EXPANDED -> {
+                text = detail
+                visibility = VISIBLE
+                actionsBar?.visibility = VISIBLE
+            }
+        }
+        updateMargins()
+    }
+
+    fun setHudVisibility(mode: HudVisibility, persist: Boolean = true) {
+        hudVisibility = mode
+        if (persist) {
+            val persisted = if (mode == HudVisibility.HIDDEN) MODE_HIDDEN else MODE_BRIEF
+            prefs?.edit()?.putString(KEY_MODE, persisted)?.apply()
+        }
+        applyVisibilityState()
+        onVisibilityChanged?.invoke(mode)
+    }
+
+    fun toggleHidden(): Boolean {
+        val next = if (hudVisibility == HudVisibility.HIDDEN) HudVisibility.BRIEF else HudVisibility.HIDDEN
+        setHudVisibility(next, persist = true)
+        return hudVisibility != HudVisibility.HIDDEN
+    }
+
+    fun bindEditor(safe: (SafeAreaInsetsHelper.Margins) -> Unit, open: () -> Unit) {
+        safeAreaCallback = safe
+        openControlsAction = open
+        safe(insets)
+    }
+
+    fun bindControlCenter(open: () -> Unit) {
+        openControlsAction = open
     }
 
     fun sample(fps: Float, decodeMs: Float, rtt: Int, packets: Long, mbps: Float, format: Int) {
         post {
-            if (!isAttachedToWindow) return@post
             val total = packets ushr 32
             val lost = packets and 0xffffffffL
             val loss = if (total == 0L) "—" else String.format(Locale.US, "%.2f%%", lost * 100.0 / total)
@@ -88,10 +231,44 @@ class PerformanceHud(activity: Activity) : TextView(activity) {
                 else -> "H.264"
             }
             val network = if (rtt < 0) "—" else "$rtt ms"
-            brief = "${fps.roundToInt()} FPS"
-            detail = String.format(Locale.US, "%s  |  解码 %.1f ms  |  RTT %s\n丢包 %s  |  %.1f Mbps  |  %s",
-                brief, decodeMs, network, loss, mbps, codec)
-            text = if (expanded) detail else brief
+            val roundedFps = "${fps.roundToInt()} FPS"
+            val decodeStr = String.format(Locale.US, "%.1f ms", decodeMs)
+            val bitrateStr = String.format(Locale.US, "%.1f Mbps", mbps)
+
+            brief = roundedFps
+            detail = String.format(
+                Locale.US,
+                "%s  |  解码 %s  |  RTT %s\n丢包 %s  |  %s  |  %s",
+                brief, decodeStr, network, loss, bitrateStr, codec
+            )
+            latestTelemetry = HudTelemetry(
+                fpsText = roundedFps,
+                decodeText = decodeStr,
+                rttText = network,
+                lossText = loss,
+                bitrateText = bitrateStr,
+                codecText = codec,
+                hasSample = true,
+            )
+            onTelemetryUpdated?.invoke(latestTelemetry)
+            if (isAttachedToWindow && hudVisibility != HudVisibility.HIDDEN) {
+                text = if (hudVisibility == HudVisibility.EXPANDED) detail else brief
+            }
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "gc.hud"
+        private const val KEY_MODE = "visibility_mode"
+        private const val MODE_HIDDEN = "hidden"
+        private const val MODE_BRIEF = "brief"
+
+        private fun readInitialVisibility(prefs: android.content.SharedPreferences?): HudVisibility {
+            return if (prefs?.getString(KEY_MODE, MODE_BRIEF) == MODE_HIDDEN) {
+                HudVisibility.HIDDEN
+            } else {
+                HudVisibility.BRIEF
+            }
         }
     }
 }

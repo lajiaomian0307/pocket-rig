@@ -6,10 +6,15 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.gameconnector.companion.QrScannerActivity
+import com.gameconnector.display.DisplayAspectMode
 import com.gameconnector.display.QualityPreset
 import com.gameconnector.display.StreamProfile
 import com.gameconnector.hud.PerformanceHud
@@ -49,10 +54,36 @@ class HomeTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun mainActivityLoadsAndRestores() {
+    @Test fun mainActivityAppliesEdgeToEdgeInsetsAndPersistsQualityAndAspectChoices() {
         val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
-        assertNotNull(controller.get().findViewById<View>(android.R.id.content))
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val scroll = root.getChildAt(0) as ScrollView
+        assertFalse(scroll.clipToPadding)
+        val initialTop = scroll.paddingTop
+        val initialBottom = scroll.paddingBottom
+
+        // Dispatch synthetic Realme GT8 Pro status bar + navigation bar insets
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 108, 0, 48))
+            .build()
+        ViewCompat.dispatchApplyWindowInsets(scroll, insets)
+        assertEquals(initialTop + 108, scroll.paddingTop)
+        assertEquals(initialBottom + 48, scroll.paddingBottom)
+
+        // Select 2K 120Hz preset and 16:9 original aspect mode, then recreate to verify persistence
+        root.descendants().filterIsInstance<TextView>()
+            .first { it.text.contains("2K 满血原画") }
+            .let { (it.parent.parent as View).performClick() }
+        root.descendants().first { it.contentDescription == DisplayAspectMode.RATIO_16_9.title }.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(DisplayAspectMode.RATIO_16_9, DisplayAspectMode.read(activity))
+        assertEquals("gt8_pro_native", activity.getSharedPreferences("gc.quality", 0).getString("preset", null))
+
         controller.recreate()
+        val recreatedRoot = controller.get().findViewById<ViewGroup>(android.R.id.content)
+        assertTrue(recreatedRoot.descendants().first { it.contentDescription == DisplayAspectMode.RATIO_16_9.title }.isSelected)
         controller.pause().stop().destroy()
     }
 
@@ -73,15 +104,17 @@ class HomeTest {
     @Test fun hudCollapsesAndPassesOutsideTouchThrough() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
+        activity.getSharedPreferences("gc.hud", 0).edit().clear().commit()
         var touched = false
         val game = View(activity).apply { setOnTouchListener { _, _ -> touched = true; true } }
         activity.setContentView(game)
-        val hud = PerformanceHud(activity)
+        val hud = PerformanceHud(activity, persistPreference = false)
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         var opened = false
         hud.bindEditor({}) { opened = true }
-        val edit = root.descendants().first { it.contentDescription == "手柄编辑" }
-        assertEquals(View.GONE, edit.visibility)
+        val controlBtn = root.descendants().first { it.contentDescription == "打开控制面板" }
+        val actionsBar = controlBtn.parent as View
+        assertEquals(View.GONE, actionsBar.visibility)
         val exact = View.MeasureSpec.EXACTLY
         root.measure(View.MeasureSpec.makeMeasureSpec(1800, exact), View.MeasureSpec.makeMeasureSpec(900, exact))
         root.layout(0, 0, 1800, 900)
@@ -90,8 +123,8 @@ class HomeTest {
         assertEquals("144 FPS", hud.text.toString())
         hud.performClick()
         assertTrue(hud.text.contains("2.00%") && hud.text.contains("53.5 Mbps"))
-        assertEquals(View.VISIBLE, edit.visibility)
-        edit.performClick()
+        assertEquals(View.VISIBLE, actionsBar.visibility)
+        controlBtn.performClick()
         assertTrue(opened)
         shadowOf(Looper.getMainLooper()).idle()
         val x = game.right - 5f
@@ -101,9 +134,8 @@ class HomeTest {
         root.dispatchTouchEvent(event)
         event.recycle()
         assertTrue(touched)
-        hud.performClick()
         assertEquals("144 FPS", hud.text.toString())
-        assertEquals(View.GONE, edit.visibility)
+        assertEquals(View.GONE, actionsBar.visibility)
         controller.pause().stop().destroy()
     }
 }

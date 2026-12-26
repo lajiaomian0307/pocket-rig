@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gameconnector.companion.*
+import com.gameconnector.display.DisplayAspectMode
 import com.gameconnector.display.QualityPreset
 import com.gameconnector.gamepad.LayoutRepository
 import com.gameconnector.gamepad.LayoutTemplates
@@ -28,6 +29,7 @@ data class HomeState(
     val presets: List<QualityPreset> = QualityPreset.defaults,
     val checks: List<Check> = emptyList(),
     val selected: String,
+    val aspectMode: DisplayAspectMode = DisplayAspectMode.DEFAULT,
     val progress: String = "",
     val notice: String = ""
 )
@@ -42,7 +44,12 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("gc.quality", 0)
     val gt8 = QualityPreset.isGt8(name, Build.MODEL, Build.DEVICE, Build.PRODUCT)
     private val default = if (gt8) QualityPreset.defaults.first() else QualityPreset.defaults.last()
-    private val state = MutableStateFlow(HomeState(selected = prefs.getString("preset", null) ?: default.id))
+    private val state = MutableStateFlow(
+        HomeState(
+            selected = prefs.getString("preset", null) ?: default.id,
+            aspectMode = DisplayAspectMode.read(app),
+        )
+    )
     val ui = state.asStateFlow()
     private val launches = Channel<Intent>(Channel.BUFFERED)
     val intents = launches.receiveAsFlow()
@@ -79,8 +86,8 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         val label = when (stage) {
             AutoPairCoordinator.Stage.CLAIMING -> "正在确认电脑身份…"
             AutoPairCoordinator.Stage.SAVED -> "PC Hub 已配对"
-            AutoPairCoordinator.Stage.BINDING -> "正在连接 Apollo…"
-            AutoPairCoordinator.Stage.SENDING_PIN -> "正在提交 PIN…"
+            AutoPairCoordinator.Stage.BINDING -> "正在连接串流引擎…"
+            AutoPairCoordinator.Stage.SENDING_PIN -> "正在自动完成证书授权…"
             else -> "正在读取游戏库…"
         }
         state.update { it.copy(progress = label) }
@@ -94,7 +101,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         load(result.session, result.warning)
     }
 
-    fun retry() = runJob("正在绑定 Apollo…") {
+    fun retry() = runJob("正在绑定串流引擎…") {
         val host = sessions.read() ?: return@runJob
         checkIdentity(host)
         // Check revocation before attempting a new native handshake.
@@ -103,7 +110,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         load(result.session, result.warning)
     }
 
-    fun refresh() = runJob("正在读取游戏库…") {
+    fun refresh() = runJob("正在同步主机与游戏库…") {
         val host = sessions.read() ?: return@runJob
         load(host, null)
     }
@@ -114,7 +121,14 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun load(host: HostSession, warning: String?) {
-        state.update { HomeState(host = host, selected = it.selected, progress = "正在读取游戏库…") }
+        state.update {
+            HomeState(
+                host = host,
+                selected = it.selected,
+                aspectMode = it.aspectMode,
+                progress = "正在读取游戏库…",
+            )
+        }
         checkIdentity(host)
         val games = api.games(host)
         state.update { it.copy(connected = true, games = games, notice = warning.orEmpty()) }
@@ -126,6 +140,11 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     fun select(preset: QualityPreset) {
         prefs.edit().putString("preset", preset.id).apply()
         state.update { it.copy(selected = preset.id) }
+    }
+
+    fun selectAspect(mode: DisplayAspectMode) {
+        DisplayAspectMode.save(app, mode)
+        state.update { it.copy(aspectMode = mode) }
     }
 
     suspend fun templates() = withContext(Dispatchers.IO) { LayoutTemplates.read(app).all }
@@ -146,13 +165,13 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         if (result.status == SyncStatus.CONFLICT) conflicts.send(repo)
     }
 
-    fun play(game: LibraryGame) = runJob("正在启动 ${game.name}…") {
+    fun play(game: LibraryGame) = runJob("正在准备启动 ${game.name}…") {
         val snapshot = state.value
         val host = requireNotNull(snapshot.host)
         checkIdentity(host)
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
         val quality = snapshot.presets.firstOrNull { it.id == snapshot.selected } ?: default
-        launches.send(artemis.stream(host, current, quality))
+        launches.send(artemis.stream(host, current, quality, snapshot.aspectMode))
     }
 
     suspend fun loadIcon(session: HostSession, game: LibraryGame): Bitmap? = withContext(Dispatchers.IO) {

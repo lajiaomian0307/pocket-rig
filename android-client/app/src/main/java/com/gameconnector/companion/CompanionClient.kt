@@ -24,6 +24,13 @@ data class LibraryGame(val id: String, val name: String, val apolloAppName: Stri
                        val virtualDisplay: Boolean, val hasIcon: Boolean,
                        val defaultLayoutId: String? = null)
 data class Check(val id: String, val status: String, val summary: String)
+data class GameWindowStatus(
+    val gameId: String,
+    val running: Boolean,
+    val windowReady: Boolean,
+    val stage: String,
+    val checkedAt: Long,
+)
 class HubFailure(val code: Int, message: String) : IOException(message)
 
 interface PairApi {
@@ -44,14 +51,20 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         val builder = Request.Builder().url("http://$ip:$port/api/v1/$path")
         if (token != null) builder.header("Authorization", "Bearer $token")
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
-        val client = if (path == "health") http.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build() else http
+        val timeoutMs = when {
+            path == "health" || path.endsWith("/status") -> 2500L
+            path == "stream/stop" -> 4500L
+            else -> null
+        }
+        val client = if (timeoutMs != null) http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else http
         return client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 val code = response.code
                 throw HubFailure(code, when {
                     code == 401 && token == null -> "配对码失效或已使用，请刷新后重新扫码。"
                     code == 401 || code == 403 -> "设备授权已失效，请重新扫码。"
-                    path == "pair/apollo-pin" -> "请在 PC Hub 环境体检中绑定 Apollo 管理员账号，再重试。"
+                    path == "pair/apollo-pin" -> "请在 PC Hub 环境体检中初始化或绑定串流引擎，再重试。"
+                    path == "stream/stop" -> "无法通知电脑端关闭游戏（$code）。"
                     else -> "PC Hub 请求失败（$code）。"
                 })
             }
@@ -99,7 +112,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         val data = JsonObject().apply { addProperty("pin", pin); addProperty("deviceName", name) }
         val result = request(session.ip, session.port, "pair/apollo-pin", session.deviceToken, data)
         if (!JsonParser.parseString(result.decodeToString()).asJsonObject.flag("apolloPaired")) {
-            throw HubFailure(502, "Apollo 未接受 PIN，请检查 PC Hub 中的管理员账号。")
+            throw HubFailure(502, "Apollo 未接受 PIN，请检查 PC Hub 中的引擎状态。")
         }
     }
 
@@ -127,5 +140,25 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
     fun presets(s: HostSession) = QualityPreset.fromHub(get(s, "presets/devices").asJsonArray)
     fun doctor(s: HostSession) = get(s, "doctor").asJsonObject.getAsJsonArray("checks").map {
         with(it.asJsonObject) { Check(string("id"), string("status"), string("summary")) }
+    }
+
+    fun stopStream(s: HostSession): Boolean {
+        val response = request(s.ip, s.port, "stream/stop", s.deviceToken, JsonObject(), "POST")
+        return JsonParser.parseString(response.decodeToString()).asJsonObject.flag("stopped")
+    }
+
+    fun gameStatus(s: HostSession, gameId: String): GameWindowStatus {
+        val cleanId = id(gameId)
+        val obj = get(s, "games/$cleanId/status").asJsonObject
+        val stage = obj.string("stage")
+        require(stage in setOf("idle", "launching", "ready"))
+        val checked = obj.get("checkedAt")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        return GameWindowStatus(
+            gameId = id(obj.string("gameId")),
+            running = obj.flag("running"),
+            windowReady = obj.flag("windowReady"),
+            stage = stage,
+            checkedAt = checked,
+        )
     }
 }

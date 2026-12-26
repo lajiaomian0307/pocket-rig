@@ -12,7 +12,11 @@ import com.limelight.Game
 import kotlinx.coroutines.*
 
 /** One owner per GC stream. No static activity, input listener or timer. */
-class GamepadSession(private val game: Game, hud: PerformanceHud) {
+class GamepadSession(
+    private val game: Game,
+    hud: PerformanceHud,
+    private val onSafeAreaChanged: ((Margins) -> Unit)? = null,
+) {
     val output = GamepadOutput()
     private val content = game.findViewById<FrameLayout>(android.R.id.content)
     private val pad = GamepadView(game, output)
@@ -24,6 +28,8 @@ class GamepadSession(private val game: Game, hud: PerformanceHud) {
     private var connected = false
     private var resumed = false
     private var focused = game.hasWindowFocus()
+    private var drawerOpen = false
+    private var splashBlocking = false
     private var visible = false
     private var loading = true
     private val arbiter = InputModeArbiter { mode ->
@@ -34,11 +40,12 @@ class GamepadSession(private val game: Game, hud: PerformanceHud) {
 
     init {
         pad.alpha = 0f
-        content.addView(pad, FrameLayout.LayoutParams(-1,-1))
+        content.addView(pad, FrameLayout.LayoutParams(-1, -1))
         hud.bindEditor({ safe ->
             margins = safe
             editor?.setSafeArea(safe)
             result?.let { pad.configure(it.layout, safe) }
+            onSafeAreaChanged?.invoke(safe)
         }, ::openEditor)
         val hostId = requireNotNull(game.intent.getStringExtra("gc.hostId"))
         val gameId = requireNotNull(game.intent.getStringExtra("gc.gameId"))
@@ -69,8 +76,9 @@ class GamepadSession(private val game: Game, hud: PerformanceHud) {
         arbiter.autoHide = next.layout.settings.autoHideOnPhysicalGamepad
         update()
     }
+
     private fun update() {
-        val play = connected && resumed && !editing
+        val play = connected && resumed && !editing && !drawerOpen && !splashBlocking
         val active = play && focused
         output.enable(active)
         val show = play && result != null && arbiter.mode != InputMode.PHYSICAL_ACTIVE
@@ -100,6 +108,17 @@ class GamepadSession(private val game: Game, hud: PerformanceHud) {
         connected = value
         update()
     }
+    fun setDrawerOpen(open: Boolean) {
+        if (drawerOpen == open) return
+        drawerOpen = open
+        update()
+        if (open) game.clearConnectorButtons()
+    }
+    fun setSplashBlocking(blocking: Boolean) {
+        if (splashBlocking == blocking) return
+        splashBlocking = blocking
+        update()
+    }
 
     fun openEditor() {
         if (editing || !connected) return
@@ -115,7 +134,34 @@ class GamepadSession(private val game: Game, hud: PerformanceHud) {
         update()
         game.clearConnectorButtons()
         overlay.setSafeArea(margins)
-        content.addView(overlay, ViewGroup.LayoutParams(-1,-1))
+        content.addView(overlay, ViewGroup.LayoutParams(-1, -1))
+    }
+
+    fun openTemplatePicker() {
+        val repo = repository
+        val current = result
+        if (repo == null || current == null || loading) return toast("正在读取手柄模板，请稍候。")
+        val all = repo.templates.all
+        game.dialog()
+            .setTitle("切换手柄方案")
+            .setItems(all.map { it.name }.toTypedArray()) { _, index ->
+                val chosen = all[index]
+                game.lifecycleScope.launch {
+                    val updated = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repo.save(repo.templates.forGame(current.layout.gameId, chosen.layoutId, current.layout.updatedAt))
+                        }
+                    }.getOrNull()
+                    if (updated != null) {
+                        apply(updated)
+                        toast("已切换为「${chosen.name}」")
+                    } else {
+                        toast("切换方案失败，请检查网络连接。")
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     fun back() { editor?.requestExit() }

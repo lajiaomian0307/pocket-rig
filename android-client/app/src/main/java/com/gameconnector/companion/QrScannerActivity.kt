@@ -3,16 +3,25 @@ package com.gameconnector.companion
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.gameconnector.display.SafeAreaInsetsHelper
+import com.gameconnector.ui.ConnectorDesign
+import com.gameconnector.ui.ConnectorDesign.installPressScale
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.zxing.BarcodeFormat
@@ -21,6 +30,7 @@ import com.journeyapps.barcodescanner.DecoratedBarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
 import com.journeyapps.barcodescanner.Size
 import com.journeyapps.barcodescanner.camera.CameraSettings
+import com.limelight.R
 import kotlin.math.min
 
 class QrScannerActivity : AppCompatActivity() {
@@ -30,27 +40,66 @@ class QrScannerActivity : AppCompatActivity() {
     private var done = false
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) resumeCamera()
-        else hint.text = "相机权限未开启，可手动粘贴 PC Hub 配对链接。"
+        else hint.text = "相机权限未开启，可点击下方按钮手动粘贴配对链接。"
     }
+
+    private fun dp(v: Int) = ConnectorDesign.dp(this, v)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        val pad = (20 * resources.displayMetrics.density).toInt()
+        val pad = dp(20)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(ConnectorDesign.BG_OBSIDIAN)
         }
-        hint = TextView(this).apply {
-            text = "扫描 PC Hub  ·  手机配对"
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, pad)
+
+        // Top navigation bar clear of status bar & punch-hole
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(hint)
+        val backBtn = ImageButton(this).apply {
+            contentDescription = "返回"
+            setImageResource(R.drawable.ic_gc_close)
+            setColorFilter(ConnectorDesign.TEXT_PRIMARY)
+            background = ConnectorDesign.cardDrawable(this@QrScannerActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 14)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            installPressScale()
+            setOnClickListener { finish() }
+        }
+        topBar.addView(backBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+            addView(TextView(this@QrScannerActivity).apply {
+                text = "扫码配对游戏电脑"
+                textSize = 19f
+                setTextColor(ConnectorDesign.TEXT_PRIMARY)
+                setTypeface(typeface, Typeface.BOLD)
+            })
+            hint = TextView(this@QrScannerActivity).apply {
+                text = "打开电脑端 PC Hub → 手机配对，对准 120 秒动态二维码"
+                textSize = 13f
+                setTextColor(ConnectorDesign.TEXT_MUTED)
+            }
+            addView(hint)
+        }
+        topBar.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(topBar)
+
+        // Framed camera viewfinder card
+        val cameraFrame = FrameLayout(this).apply {
+            background = ConnectorDesign.cardDrawable(this@QrScannerActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_EMERALD, 22)
+            val inner = dp(4)
+            setPadding(inner, inner, inner, inner)
+            clipToOutline = true
+        }
         camera = DecoratedBarcodeView(this)
         val dm = resources.displayMetrics
-        val box = (min(dm.widthPixels, dm.heightPixels) * 0.78f).toInt().coerceAtLeast(320)
+        val box = (min(dm.widthPixels, dm.heightPixels) * 0.74f).toInt().coerceAtLeast(300)
         camera.barcodeView.framingRectSize = Size(box, box)
         camera.barcodeView.cameraSettings = CameraSettings().apply {
             isAutoFocusEnabled = true
@@ -64,14 +113,36 @@ class QrScannerActivity : AppCompatActivity() {
             null,
             2
         )
-        camera.setStatusText("将电脑上的二维码放入取景框（略微拉远 20~35cm 更易对焦）")
+        camera.setStatusText("保持 20~35cm 距离自动对焦 · 零打字自动配对")
         camera.decodeContinuous { result -> if (!editing && !done) accept(result.text) }
-        root.addView(camera, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(MaterialButton(this).apply {
-            text = "手动粘贴配对链接"
-            setOnClickListener { paste() }
+        cameraFrame.addView(camera, FrameLayout.LayoutParams(-1, -1))
+        root.addView(cameraFrame, LinearLayout.LayoutParams(-1, 0, 1f).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(16)
         })
+
+        val pasteButton = MaterialButton(this).apply {
+            text = "手动粘贴配对链接"
+            isAllCaps = false
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            icon = ContextCompat.getDrawable(this@QrScannerActivity, R.drawable.ic_gc_paste)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+            iconPadding = dp(8)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(16)
+            minHeight = dp(52)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
+            strokeWidth = dp(1)
+            setTextColor(ConnectorDesign.EMERALD)
+            installPressScale()
+            setOnClickListener { paste() }
+        }
+        root.addView(pasteButton, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+
         setContentView(root)
+        SafeAreaInsetsHelper.applyEdgeToEdge(this, root, pad, dp(14), pad, dp(18))
         if (!allowed() && state == null) permission.launch(Manifest.permission.CAMERA)
     }
 
@@ -109,6 +180,9 @@ class QrScannerActivity : AppCompatActivity() {
             done = true
             setResult(RESULT_OK, Intent().putExtra("pair", raw))
             finish()
-        } catch (e: IllegalArgumentException) { hint.text = e.message }
+        } catch (e: IllegalArgumentException) {
+            hint.setTextColor(ConnectorDesign.DANGER_RED)
+            hint.text = e.message
+        }
     }
 }

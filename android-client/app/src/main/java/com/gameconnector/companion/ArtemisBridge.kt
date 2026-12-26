@@ -2,6 +2,7 @@ package com.gameconnector.companion
 
 import android.content.Context
 import android.content.Intent
+import com.gameconnector.display.DisplayAspectMode
 import com.gameconnector.display.QualityPreset
 import com.gameconnector.display.StreamProfile
 import com.limelight.Game
@@ -92,7 +93,12 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
         }
     }
 
-    fun stream(host: HostSession, game: LibraryGame, quality: QualityPreset): Intent {
+    fun stream(
+        host: HostSession,
+        game: LibraryGame,
+        quality: QualityPreset,
+        aspect: DisplayAspectMode = DisplayAspectMode.DEFAULT
+    ): Intent {
         val uuid = requireNotNull(host.apolloId)
         val cert = database { it.getComputerByUUID(uuid) }?.serverCert
             ?: throw HubFailure(0, "找不到 Apollo 证书，请重新绑定。")
@@ -105,6 +111,8 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
         return Intent(context, Game::class.java).apply {
             putExtra("gc.hostId", host.hostId)
             putExtra("gc.gameId", game.id)
+            putExtra("gc.gameName", game.name)
+            putExtra("gc.hasIcon", game.hasIcon)
             putExtra("gc.defaultLayout", game.defaultLayoutId)
             putExtra(Game.EXTRA_HOST, host.ip)
             putExtra(Game.EXTRA_PORT, host.apolloPort)
@@ -119,7 +127,7 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
             putExtra(Game.EXTRA_APP_NAME, app.appName)
             putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported)
             putExtra(Game.EXTRA_VDISPLAY, game.virtualDisplay)
-            StreamProfile.attach(this, quality)
+            StreamProfile.attach(this, quality, aspect)
         }
     }
 }

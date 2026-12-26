@@ -28,9 +28,16 @@ import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
+import com.gameconnector.companion.CompanionClient;
+import com.gameconnector.companion.DeviceCredentialStore;
+import com.gameconnector.companion.HostSession;
 import com.gameconnector.display.DisplayRefreshLocker;
 import com.gameconnector.display.StreamProfile;
+import com.gameconnector.hud.GameLaunchSplashOverlay;
+import com.gameconnector.hud.HudVisibility;
 import com.gameconnector.hud.PerformanceHud;
+import com.gameconnector.hud.StreamControlCallbacks;
+import com.gameconnector.hud.StreamControlDrawer;
 import com.gameconnector.gamepad.GamepadSession;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
@@ -236,6 +243,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean connectorStream;
+    private PerformanceHud connectorHud;
+    private StreamControlDrawer connectorDrawer;
+    private GameLaunchSplashOverlay connectorSplash;
     private GamepadSession connectorPad;
     private boolean reportedCrash;
 
@@ -387,9 +397,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
 
-        // Start the spinner
-        spinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
-                getResources().getString(R.string.conn_establishing_msg), true);
+        // Start the spinner (superseded by GameLaunchSplashOverlay on Game Connector launches)
+        if (!connectorStream) {
+            spinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
+                    getResources().getString(R.string.conn_establishing_msg), true);
+        }
 
 
         Display currentDisplay = null;
@@ -445,7 +457,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
 
         if (
-                prefConfig.videoScaleMode == PreferenceConfiguration.ScaleMode.STRETCH ||
+                connectorStream ||
+                        prefConfig.videoScaleMode == PreferenceConfiguration.ScaleMode.STRETCH ||
                         shouldIgnoreInsetsForResolution(displayWidth, displayHeight)
         ) {
             // Allow the activity to layout under notches if the fill-screen option
@@ -758,11 +771,83 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         float displayRefreshRate = prepareDisplayForRendering(currentDisplay);
         if (connectorStream) {
             displayRefreshRate = DisplayRefreshLocker.request(getWindow(), currentDisplay, prefConfig.fps);
-            PerformanceHud hud = new PerformanceHud(this);
-            decoderRenderer.setPerformanceHud(hud);
-            if (getIntent().hasExtra("gc.hostId") && getIntent().hasExtra("gc.gameId")) {
-                connectorPad = new GamepadSession(this, hud);
+            final String gcHostId = getIntent().getStringExtra("gc.hostId");
+            final String gcGameId = getIntent().getStringExtra("gc.gameId");
+            final String gcTitle = getIntent().getStringExtra("gc.gameName") != null
+                    ? getIntent().getStringExtra("gc.gameName")
+                    : (appName != null ? appName : "Game Connector");
+            final boolean gcHasIcon = getIntent().getBooleanExtra("gc.hasIcon", false);
+
+            connectorHud = new PerformanceHud(this, true);
+            decoderRenderer.setPerformanceHud(connectorHud);
+            if (gcHostId != null && gcGameId != null) {
+                connectorPad = new GamepadSession(this, connectorHud, margins -> {
+                    if (connectorDrawer != null) connectorDrawer.updateSafeArea(margins);
+                    if (connectorSplash != null) connectorSplash.updateSafeArea(margins);
+                    return kotlin.Unit.INSTANCE;
+                });
             }
+            connectorDrawer = new StreamControlDrawer(this, new StreamControlCallbacks() {
+                @Override public String getGameTitle() { return gcTitle; }
+                @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
+                    return prefConfig.videoScaleMode;
+                }
+                @Override public void onSelectScaleMode(PreferenceConfiguration.ScaleMode mode) {
+                    applyConnectorScaleMode(mode);
+                }
+                @Override public boolean isHudVisible() {
+                    return connectorHud != null && connectorHud.getHudVisibility() != HudVisibility.HIDDEN;
+                }
+                @Override public boolean onToggleHud() {
+                    return connectorHud != null && connectorHud.toggleHidden();
+                }
+                @Override public void onEditVirtualGamepad() {
+                    if (connectorPad != null) connectorPad.openEditor();
+                }
+                @Override public void onSwitchGamepadTemplate() {
+                    if (connectorPad != null) connectorPad.openTemplatePicker();
+                }
+                @Override public void onToggleSoftKeyboard() {
+                    toggleKeyboard();
+                }
+                @Override public void onSelectMouseMode() {
+                    selectMouseMode(Game.this);
+                }
+                @Override public void onDisconnectOnly() {
+                    stopConnection();
+                    finish();
+                }
+                @Override public void onQuitGameAndDisconnect() {
+                    quitConnectorGameAndDisconnect(gcHostId);
+                }
+                @Override public void onDrawerVisibilityChanged(boolean open) {
+                    if (connectorPad != null) connectorPad.setDrawerOpen(open);
+                    if (open) clearConnectorButtons();
+                }
+            });
+            connectorHud.bindControlCenter(() -> {
+                if (connectorDrawer != null) connectorDrawer.open();
+                return kotlin.Unit.INSTANCE;
+            });
+            connectorHud.setOnTelemetryUpdated(telemetry -> {
+                if (connectorDrawer != null) connectorDrawer.updateTelemetry(telemetry);
+                return kotlin.Unit.INSTANCE;
+            });
+            connectorSplash = new GameLaunchSplashOverlay(
+                    this,
+                    gcTitle,
+                    gcHostId,
+                    gcGameId,
+                    gcHasIcon,
+                    vDisplay,
+                    blocking -> {
+                        if (connectorPad != null) connectorPad.setSplashBlocking(blocking);
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+            decoderRenderer.setConnectorFrameObserver(frameCount -> {
+                if (connectorSplash != null) connectorSplash.notifyVideoFrameRendered(frameCount);
+            });
         }
         LimeLog.info("Display refresh rate: "+displayRefreshRate);
 
@@ -1726,7 +1811,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     protected void onDestroy() {
         if (connectorPad != null) connectorPad.pause();
-        if (decoderRenderer != null) decoderRenderer.setPerformanceHud(null);
+        if (decoderRenderer != null) {
+            decoderRenderer.setPerformanceHud(null);
+            decoderRenderer.setConnectorFrameObserver(null);
+        }
         super.onDestroy();
 
         instance = null;
@@ -2085,6 +2173,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public boolean handleKeyDown(KeyEvent event) {
         if (connectorPad != null && connectorPad.getEditing()) return true;
+        if (connectorDrawer != null && connectorDrawer.isOpen()) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2178,6 +2267,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public boolean handleKeyUp(KeyEvent event) {
         if (connectorPad != null && connectorPad.getEditing()) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) connectorPad.back();
+            return true;
+        }
+        if (connectorDrawer != null && connectorDrawer.isOpen()) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) connectorDrawer.close(false);
             return true;
         }
         // Pass-through virtual navigation keys
@@ -3538,13 +3631,18 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         if (errorCode == 0 && portFlags != 0 && (portTestResult == MoonBridge.ML_TEST_RESULT_INCONCLUSIVE || portTestResult == 0)) {
-            spinner.setMessage(getResources().getString(R.string.unlocking_or_starting));
+            if (spinner != null) {
+                spinner.setMessage(getResources().getString(R.string.unlocking_or_starting));
+            }
             return true;
         }
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (connectorSplash != null) {
+                    connectorSplash.dismissImmediately();
+                }
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -3733,6 +3831,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
                 connected = true;
                 if (connectorPad != null) connectorPad.connection(true);
+                if (connectorSplash != null) connectorSplash.notifyConnectionStarted();
                 connecting = false;
                 updatePipAutoEnter();
 
@@ -4037,10 +4136,50 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
+    public void applyConnectorScaleMode(PreferenceConfiguration.ScaleMode mode) {
+        if (mode == null || prefConfig == null || streamContainer == null) return;
+        prefConfig.videoScaleMode = mode;
+        if (mode == PreferenceConfiguration.ScaleMode.STRETCH) {
+            streamContainer.setFillDisplay(false);
+            streamContainer.setDesiredAspectRatio(0.0);
+        } else {
+            double ratio = (displayWidth > 0 && displayHeight > 0)
+                    ? ((double) displayWidth / (double) displayHeight)
+                    : (16.0 / 9.0);
+            streamContainer.setFillDisplay(mode == PreferenceConfiguration.ScaleMode.FILL);
+            streamContainer.setDesiredAspectRatio(ratio);
+        }
+        if (panZoomHandler != null) {
+            panZoomHandler.handleSurfaceChange();
+        }
+        streamContainer.requestLayout();
+        streamContainer.invalidate();
+    }
+
+    private void quitConnectorGameAndDisconnect(final String hostId) {
+        final Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            try {
+                HostSession session = new DeviceCredentialStore(appCtx).read();
+                if (session != null && (hostId == null || hostId.equals(session.getHostId()))) {
+                    new CompanionClient().stopStream(session);
+                }
+            } catch (Exception ignored) {
+                // Never block returning to the mobile library if the host network drops.
+            }
+        }).start();
+        stopConnection();
+        finish();
+    }
+
     @Override
     public void onBackPressed() {
         if (connectorPad != null && connectorPad.getEditing()) {
             connectorPad.back();
+            return;
+        }
+        if (connectorStream && connectorDrawer != null) {
+            connectorDrawer.handleBackPressed();
             return;
         }
         if(prefConfig.enableBackMenu){

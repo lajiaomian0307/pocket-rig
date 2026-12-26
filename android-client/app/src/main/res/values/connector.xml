@@ -1,11 +1,12 @@
 <resources>
     <style name="ConnectorTheme" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">#060D1A</item>
-        <item name="android:statusBarColor">#060D1A</item>
-        <item name="android:navigationBarColor">#060D1A</item>
+        <item name="android:windowBackground">#070B14</item>
+        <item name="android:colorBackground">#070B14</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="colorPrimary">#1CE8A5</item>
-        <item name="colorOnPrimary">#051821</item>
-        <item name="colorSurface">#101D31</item>
-        <item name="colorOnSurface">#F0F7FF</item>
+        <item name="colorOnPrimary">#04151B</item>
+        <item name="colorSurface">#111A2B</item>
+        <item name="colorOnSurface">#F1F5F9</item>
     </style>
 </resources>

@@ -141,10 +141,27 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private boolean foreground = true;
     private PerfOverlayListener perfListener;
     private volatile com.gameconnector.hud.PerformanceHud hud;
+    private final java.util.concurrent.atomic.AtomicInteger connectorRenderedFrames = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile java.util.function.IntConsumer connectorFrameObserver;
     private long windowBytes;
 
     public void setPerformanceHud(com.gameconnector.hud.PerformanceHud hud) {
         this.hud = hud;
+    }
+
+    public void setConnectorFrameObserver(java.util.function.IntConsumer observer) {
+        this.connectorFrameObserver = observer;
+    }
+
+    private void notifyConnectorFrameRendered() {
+        java.util.function.IntConsumer obs = this.connectorFrameObserver;
+        if (obs != null) {
+            int count = connectorRenderedFrames.incrementAndGet();
+            obs.accept(count);
+            if (count >= 16) {
+                this.connectorFrameObserver = null;
+            }
+        }
     }
 
     private static final int CR_MAX_TRIES = 10;
@@ -1117,6 +1134,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
                     activeWindowVideoStats.totalFramesRendered++;
+                    notifyConnectorFrameRendered();
                 } catch (IllegalStateException ignored) {
                     try {
                         // Try to avoid leaking the output buffer by releasing it without rendering
@@ -1432,6 +1450,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 }
 
                                 activeWindowVideoStats.totalFramesRendered++;
+                                notifyConnectorFrameRendered();
                             }
                             else {
                                 // For balanced frame pacing case, the Choreographer callback will handle rendering.

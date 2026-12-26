@@ -1,16 +1,68 @@
 package com.gameconnector.display
 
+import android.app.Activity
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
 import android.view.Window
+import android.view.WindowManager
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 object SafeAreaInsetsHelper {
     data class Margins(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    fun combineBaseAndSystemInsets(base: Margins, systemBarsAndCutout: Margins) = Margins(
+        left = base.left + systemBarsAndCutout.left.coerceAtLeast(0),
+        top = base.top + systemBarsAndCutout.top.coerceAtLeast(0),
+        right = base.right + systemBarsAndCutout.right.coerceAtLeast(0),
+        bottom = base.bottom + systemBarsAndCutout.bottom.coerceAtLeast(0),
+    )
+
+    @Suppress("DEPRECATION")
+    fun applyEdgeToEdge(
+        activity: Activity,
+        paddedTarget: View,
+        baseLeft: Int,
+        baseTop: Int,
+        baseRight: Int,
+        baseBottom: Int
+    ) {
+        val window = activity.window
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        val base = Margins(baseLeft, baseTop, baseRight, baseBottom)
+        paddedTarget.setPadding(base.left, base.top, base.right, base.bottom)
+        ViewCompat.setOnApplyWindowInsetsListener(paddedTarget) { view, windowInsets ->
+            val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            val bars = windowInsets.getInsets(mask)
+            val combined = combineBaseAndSystemInsets(base, Margins(bars.left, bars.top, bars.right, bars.bottom))
+            view.setPadding(combined.left, combined.top, combined.right, combined.bottom)
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(paddedTarget)
+    }
 
     fun calculate(cutout: Margins, topLeft: Int, topRight: Int, bottomLeft: Int,
                   bottomRight: Int, padding: Int) = Margins(

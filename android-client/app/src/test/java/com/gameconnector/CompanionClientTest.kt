@@ -74,4 +74,29 @@ class CompanionClientTest {
         respond(secret, 502)
         assertEquals(502, assertThrows(HubFailure::class.java) { api.submitPin(session(),"0243","A") }.code)
     }
+
+    @Test fun stopsStreamAndPollsGameWindowStatusWithBearerAndStrictValidation() {
+        respond("""{"stopped":true}""")
+        assertTrue(api.stopStream(session()))
+        val stopReq = server.takeRequest()
+        assertEquals("POST", stopReq.method)
+        assertEquals("/api/v1/stream/stop", stopReq.path)
+        assertEquals("Bearer $secret", stopReq.getHeader("Authorization"))
+
+        respond("""{"gameId":"game_longshot_01","running":true,"windowReady":true,"stage":"ready","checkedAt":1798270000000}""")
+        val status = api.gameStatus(session(), "game_longshot_01")
+        assertEquals("game_longshot_01", status.gameId)
+        assertTrue(status.running)
+        assertTrue(status.windowReady)
+        assertEquals("ready", status.stage)
+        assertEquals(1798270000000L, status.checkedAt)
+        val statusReq = server.takeRequest()
+        assertEquals("GET", statusReq.method)
+        assertEquals("/api/v1/games/game_longshot_01/status", statusReq.path)
+        assertEquals("Bearer $secret", statusReq.getHeader("Authorization"))
+
+        assertThrows(IllegalArgumentException::class.java) { api.gameStatus(session(), "../evil") }
+        respond("""{"error":"apollo_unreachable"}""", 502)
+        assertEquals(502, assertThrows(HubFailure::class.java) { api.stopStream(session()) }.code)
+    }
 }

@@ -1,0 +1,472 @@
+package com.gameconnector.hud
+
+import android.app.Activity
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.gameconnector.display.SafeAreaInsetsHelper
+import com.gameconnector.ui.ConnectorDesign
+import com.gameconnector.ui.ConnectorDesign.installPressScale
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.limelight.R
+import com.limelight.preferences.PreferenceConfiguration.ScaleMode
+
+interface StreamControlCallbacks {
+    val gameTitle: String
+    fun currentScaleMode(): ScaleMode
+    fun onSelectScaleMode(mode: ScaleMode)
+    fun isHudVisible(): Boolean
+    fun onToggleHud(): Boolean
+    fun onEditVirtualGamepad()
+    fun onSwitchGamepadTemplate()
+    fun onToggleSoftKeyboard()
+    fun onSelectMouseMode()
+    fun onDisconnectOnly()
+    fun onQuitGameAndDisconnect()
+    fun onDrawerVisibilityChanged(open: Boolean) {}
+}
+
+/**
+ * Frosted glass slide-in Stream Control Center invoked via Back gesture / HUD action.
+ * Pauses & zeroes virtual gamepad inputs while open so background gameplay is never accidentally triggered.
+ */
+class StreamControlDrawer(
+    activity: Activity,
+    private val callbacks: StreamControlCallbacks,
+) : FrameLayout(activity) {
+
+    var isOpen: Boolean = false
+        private set
+
+    private val scrimView: View
+    private val drawerCard: LinearLayout
+    private val drawerScroll: ScrollView
+    private val telemetryPrimary: TextView
+    private val telemetrySecondary: TextView
+    private val scaleButtons = linkedMapOf<ScaleMode, LinearLayout>()
+    private lateinit var hudStatusBadge: TextView
+    private var safeMargins = SafeAreaInsetsHelper.Margins(0, 0, 0, 0)
+
+    private fun dp(v: Int) = ConnectorDesign.dp(context, v)
+
+    init {
+        visibility = GONE
+        elevation = dp(28).toFloat()
+
+        // Tapping outside the drawer closes it immediately
+        scrimView = View(context).apply {
+            setBackgroundColor(0x94040810.toInt())
+            alpha = 0f
+            setOnClickListener { close() }
+        }
+        addView(scrimView, LayoutParams(-1, -1))
+
+        // Side drawer scrollable container docked to END
+        drawerScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            overScrollMode = OVER_SCROLL_NEVER
+            isClickable = true
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xF5121C2E.toInt(), 0xF70B1220.toInt())
+            ).apply {
+                setStroke(dp(1).coerceAtLeast(1), 0x381CE8A5)
+                cornerRadius = dp(22).toFloat()
+            }
+            elevation = dp(16).toFloat()
+        }
+
+        drawerCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(18)
+            setPadding(pad, dp(16), pad, dp(18))
+        }
+
+        // 1. Live Telemetry Header
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val statusDot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ConnectorDesign.EMERALD)
+            }
+        }
+        headerRow.addView(statusDot, LinearLayout.LayoutParams(dp(9), dp(9)))
+        headerRow.addView(TextView(context).apply {
+            text = callbacks.gameTitle.ifBlank { "串流总控中心" }
+            textSize = 18f
+            maxLines = 1
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(9), 0, dp(8), 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val closeBtn = ImageButton(context).apply {
+            contentDescription = "关闭总控抽屉"
+            setImageResource(R.drawable.ic_gc_close)
+            setColorFilter(ConnectorDesign.TEXT_MUTED)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE, 12)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            installPressScale()
+            setOnClickListener { close() }
+        }
+        headerRow.addView(closeBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        drawerCard.addView(headerRow)
+
+        val telemetryBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ConnectorDesign.cardDrawable(context, 0xCC0A111E.toInt(), ConnectorDesign.BORDER_SUBTLE, 14)
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+        }
+        telemetryPrimary = TextView(context).apply {
+            text = "— FPS   ·   解码 — ms   ·   RTT —"
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(ConnectorDesign.EMERALD)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        telemetrySecondary = TextView(context).apply {
+            text = "丢包 —   ·   码率 — Mbps   ·   HEVC"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(ConnectorDesign.TEXT_MUTED)
+            setPadding(0, dp(3), 0, 0)
+        }
+        telemetryBox.addView(telemetryPrimary)
+        telemetryBox.addView(telemetrySecondary)
+        drawerCard.addView(telemetryBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+        // 2. Instant Aspect Ratio Switcher
+        drawerCard.addView(sectionLabel("画面比例快切 · 零重连即时生效"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        val aspectRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = ConnectorDesign.cardDrawable(context, 0xCC09101C.toInt(), ConnectorDesign.BORDER_SUBTLE, 15)
+            val p = dp(4)
+            setPadding(p, p, p, p)
+        }
+        val aspectSpecs = listOf(
+            Triple(ScaleMode.FIT, "16:9 适配", R.drawable.ic_gc_aspect_16_9),
+            Triple(ScaleMode.STRETCH, "全屏拉伸", R.drawable.ic_gc_aspect_stretch),
+            Triple(ScaleMode.FILL, "等比铺满", R.drawable.ic_gc_aspect_wide),
+        )
+        aspectSpecs.forEachIndexed { idx, (mode, label, iconRes) ->
+            val seg = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = label
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(6), dp(9), dp(6), dp(9))
+                addView(ImageView(context).apply {
+                    tag = "icon"
+                    setImageResource(iconRes)
+                }, LinearLayout.LayoutParams(dp(18), dp(18)))
+                addView(TextView(context).apply {
+                    tag = "label"
+                    text = label
+                    textSize = 11.5f
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(0, dp(4), 0, 0)
+                })
+                installPressScale()
+                setOnClickListener {
+                    callbacks.onSelectScaleMode(mode)
+                    refreshScaleSelection()
+                }
+            }
+            scaleButtons[mode] = seg
+            aspectRow.addView(seg, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (idx > 0) marginStart = dp(4)
+            })
+        }
+        drawerCard.addView(aspectRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        // 3. 2x2 Controls & Tools Grid
+        drawerCard.addView(sectionLabel("操控与辅助工具"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        val row1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(buildToolTile(
+            iconRes = R.drawable.ic_gc_gamepad,
+            title = "编辑虚拟手柄",
+            subtitle = "实时拖拽调整按键"
+        ) {
+            close(immediate = true)
+            callbacks.onEditVirtualGamepad()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row1.addView(buildToolTile(
+            iconRes = R.drawable.ic_gc_settings,
+            title = "切换手柄方案",
+            subtitle = "快速应用 4 套模板"
+        ) {
+            callbacks.onSwitchGamepadTemplate()
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        drawerCard.addView(row1, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        val row2 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val hudTile = buildToolTile(
+            iconRes = R.drawable.ic_gc_hud,
+            title = "性能浮窗",
+            subtitle = if (callbacks.isHudVisible()) "当前：已显示" else "当前：彻底隐藏",
+            subtitleViewOut = { hudStatusBadge = it }
+        ) {
+            val visibleNow = callbacks.onToggleHud()
+            updateHudTile(visibleNow)
+        }
+        row2.addView(hudTile, LinearLayout.LayoutParams(0, -2, 1f))
+        row2.addView(buildToolTile(
+            iconRes = R.drawable.ic_gc_keyboard,
+            title = "软键盘 / 鼠标",
+            subtitle = "弹窗点击与文字输入"
+        ) {
+            showKeyboardMouseSheet()
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        drawerCard.addView(row2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        // 4. Prominent Session Exit Area
+        drawerCard.addView(sectionLabel("会话与退出"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+
+        val disconnectBtn = MaterialButton(context).apply {
+            text = "仅断开连接（保留电脑游戏）"
+            isAllCaps = false
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_disconnect)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
+            iconSize = dp(18)
+            iconPadding = dp(8)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(14)
+            minHeight = dp(48)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
+            strokeWidth = dp(1)
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            installPressScale()
+            setOnClickListener {
+                close(immediate = true)
+                callbacks.onDisconnectOnly()
+            }
+        }
+        drawerCard.addView(disconnectBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        val quitGameBtn = MaterialButton(context).apply {
+            text = "退出游戏并断开"
+            isAllCaps = false
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_power)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.DANGER_RED)
+            iconSize = dp(18)
+            iconPadding = dp(8)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(14)
+            minHeight = dp(50)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.DANGER_SURFACE)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.DANGER_BORDER)
+            strokeWidth = dp(1)
+            setTextColor(ConnectorDesign.DANGER_RED)
+            installPressScale()
+            setOnClickListener { confirmQuitGameAndDisconnect() }
+        }
+        drawerCard.addView(quitGameBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        drawerScroll.addView(drawerCard)
+        val drawerLp = LayoutParams(dp(344), -1, Gravity.END)
+        addView(drawerScroll, drawerLp)
+        applySafeMargins()
+        refreshScaleSelection()
+
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        content.addView(this, LayoutParams(-1, -1))
+    }
+
+    private fun sectionLabel(title: String) = TextView(context).apply {
+        text = title
+        textSize = 12f
+        setTextColor(ConnectorDesign.TEXT_MUTED)
+        setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun buildToolTile(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        subtitleViewOut: ((TextView) -> Unit)? = null,
+        onClick: () -> Unit,
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        contentDescription = title
+        isClickable = true
+        isFocusable = true
+        background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE, 14)
+        setPadding(dp(12), dp(11), dp(12), dp(11))
+        addView(ImageView(context).apply {
+            setImageResource(iconRes)
+            setColorFilter(ConnectorDesign.EMERALD)
+        }, LinearLayout.LayoutParams(dp(20), dp(20)))
+        addView(TextView(context).apply {
+            text = title
+            textSize = 13f
+            maxLines = 1
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(7), 0, 0)
+        })
+        val sub = TextView(context).apply {
+            text = subtitle
+            textSize = 11f
+            maxLines = 1
+            setTextColor(ConnectorDesign.TEXT_MUTED)
+            setPadding(0, dp(2), 0, 0)
+        }
+        subtitleViewOut?.invoke(sub)
+        addView(sub)
+        installPressScale()
+        setOnClickListener { onClick() }
+    }
+
+    private fun showKeyboardMouseSheet() {
+        val themed = ContextThemeWrapper(context, R.style.ConnectorTheme)
+        MaterialAlertDialogBuilder(themed)
+            .setTitle("键盘与鼠标控制")
+            .setItems(arrayOf("呼出系统软键盘（输入文字）", "切换触控鼠标模式（点击启动器弹窗）")) { _, which ->
+                close(immediate = true)
+                if (which == 0) callbacks.onToggleSoftKeyboard()
+                else callbacks.onSelectMouseMode()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmQuitGameAndDisconnect() {
+        val title = callbacks.gameTitle.ifBlank { "当前游戏" }
+        val themed = ContextThemeWrapper(context, R.style.ConnectorTheme)
+        MaterialAlertDialogBuilder(themed)
+            .setTitle("退出电脑端游戏并断开？")
+            .setMessage("将通知电脑彻底关闭正在运行的「$title」并恢复显示器状态，随后返回手机游戏库。")
+            .setPositiveButton("退出游戏并断开") { _, _ ->
+                close(immediate = true)
+                callbacks.onQuitGameAndDisconnect()
+            }
+            .setNegativeButton("继续游玩", null)
+            .show()
+    }
+
+    fun updateTelemetry(t: HudTelemetry) {
+        telemetryPrimary.text = "${t.fpsText}   ·   解码 ${t.decodeText}   ·   RTT ${t.rttText}"
+        telemetrySecondary.text = "丢包 ${t.lossText}   ·   ${t.bitrateText}   ·   ${t.codecText}"
+    }
+
+    fun updateSafeArea(margins: SafeAreaInsetsHelper.Margins) {
+        safeMargins = margins
+        applySafeMargins()
+    }
+
+    private fun applySafeMargins() {
+        val lp = drawerScroll.layoutParams as? LayoutParams ?: return
+        val maxWidth = (resources.displayMetrics.widthPixels - safeMargins.left - safeMargins.right - dp(24))
+            .coerceAtLeast(dp(260))
+        lp.width = dp(344).coerceAtMost(maxWidth)
+        lp.setMargins(
+            safeMargins.left + dp(12),
+            safeMargins.top + dp(8),
+            safeMargins.right + dp(10),
+            safeMargins.bottom + dp(8)
+        )
+        drawerScroll.layoutParams = lp
+    }
+
+    fun refreshScaleSelection() {
+        val active = callbacks.currentScaleMode()
+        scaleButtons.forEach { (mode, container) ->
+            val selected = mode == active
+            container.isSelected = selected
+            container.background = if (selected) {
+                ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11)
+            } else null
+            val icon = container.findViewWithTag<ImageView>("icon")
+            val label = container.findViewWithTag<TextView>("label")
+            val tint = if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED
+            icon?.setColorFilter(tint)
+            label?.setTextColor(if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY)
+        }
+    }
+
+    private fun updateHudTile(visibleNow: Boolean) {
+        hudStatusBadge.text = if (visibleNow) "当前：已显示" else "当前：彻底隐藏"
+        hudStatusBadge.setTextColor(if (visibleNow) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED)
+    }
+
+    fun open() {
+        if (isOpen) return
+        isOpen = true
+        refreshScaleSelection()
+        updateHudTile(callbacks.isHudVisible())
+        visibility = VISIBLE
+        callbacks.onDrawerVisibilityChanged(true)
+
+        val slideDistance = (drawerScroll.layoutParams.width.takeIf { it > 0 } ?: dp(350)).toFloat()
+        drawerScroll.animate().cancel()
+        scrimView.animate().cancel()
+        drawerScroll.translationX = slideDistance
+        scrimView.alpha = 0f
+        scrimView.animate().alpha(1f).setDuration(200L).start()
+        drawerScroll.animate()
+            .translationX(0f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    fun close(immediate: Boolean = false) {
+        if (!isOpen) return
+        isOpen = false
+        callbacks.onDrawerVisibilityChanged(false)
+        drawerScroll.animate().cancel()
+        scrimView.animate().cancel()
+        if (immediate) {
+            visibility = GONE
+            drawerScroll.translationX = 0f
+            scrimView.alpha = 0f
+            return
+        }
+        val slideDistance = (drawerScroll.width.takeIf { it > 0 } ?: dp(350)).toFloat()
+        scrimView.animate().alpha(0f).setDuration(170L).start()
+        drawerScroll.animate()
+            .translationX(slideDistance)
+            .setDuration(180L)
+            .setInterpolator(AccelerateInterpolator())
+            .withEndAction {
+                if (!isOpen) visibility = GONE
+            }
+            .start()
+    }
+
+    fun handleBackPressed(): Boolean {
+        if (isOpen) {
+            close()
+        } else {
+            open()
+        }
+        return true
+    }
+}
