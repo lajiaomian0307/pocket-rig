@@ -37,7 +37,7 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
   const { app, cfg } = fixture({ apollo: { pin: async () => false, verify } })
   const status = base + '/apollo/status'
   expect((await app.inject(status)).json()).toEqual({
-    credentialsConfigured: false, configDir: cfg.apolloDir, managedReady: false, hasExistingState: false, binaryPath: null,
+    credentialsConfigured: false, configDir: cfg.apolloDir, managedReady: false, hasExistingState: false, binaryPath: null, runtimeMode: 'not_installed', enginePid: null,
   })
   const save = (payload: object) => app.inject({ method: 'POST', url: base + '/apollo/credentials', payload })
   expect((await save({ username: 'u', password: '' })).statusCode).toBe(400)
@@ -48,7 +48,7 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
     expect(result.json()).toEqual(reason ? { saved: true, verified: false, reason } : { saved: true, verified: true })
     expect((await app.inject(status)).json()).toEqual({
       credentialsConfigured: true, configDir: cfg.apolloDir, managedReady: reason === null,
-      hasExistingState: false, binaryPath: null,
+      hasExistingState: false, binaryPath: null, runtimeMode: 'not_installed', enginePid: null,
     })
     expect(readFileSync(file).includes(Buffer.from(credentials.username))).toBe(false)
     expect(readFileSync(file).includes(Buffer.from(credentials.password))).toBe(false)

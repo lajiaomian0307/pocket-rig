@@ -10,6 +10,7 @@ export interface ApolloCredentials {
 export interface ApolloClient {
   pin(pin: string, deviceName: string): Promise<boolean>
   verify?(credentials?: ApolloCredentials): Promise<boolean>
+  quit?(): Promise<boolean>
   restart?(): Promise<boolean>
   closeApp?(): Promise<boolean>
 }
@@ -20,7 +21,7 @@ export interface ApolloResult {
   expired?: boolean
 }
 
-export type ApolloPath = '/api/login' | '/api/pin' | '/api/restart' | '/api/apps/close'
+export type ApolloPath = '/api/login' | '/api/pin' | '/api/restart' | '/api/quit' | '/api/apps/close'
 export type Post = (path: ApolloPath, data: object, cookie?: string) => Promise<ApolloResult>
 export type Probe = () => Promise<boolean>
 export type Sleep = (ms: number) => Promise<void>
@@ -60,7 +61,7 @@ const postLocal: Post = (path, data, cookie) => new Promise((resolve, reject) =>
       })
       const auth = res.headers['set-cookie']?.find(c => c.startsWith('auth='))?.split(';')[0]
       if (path === '/api/login' && auth) return resolve({ status: true, cookie: auth })
-      if (path === '/api/restart') return resolve({ status: true })
+      if (path === '/api/restart' || path === '/api/quit') return resolve({ status: true })
       try {
         const parsed = JSON.parse(raw) as { status?: unknown }
         resolve({ status: parsed.status === true || parsed.status === 'true' })
@@ -137,6 +138,17 @@ export function apolloClient(
     },
     async closeApp() {
       return postAuthenticated('/api/apps/close', {})
+    },
+    async quit() {
+      try {
+        if (!session && !await login()) return false
+        try {
+          return (await post('/api/quit', {}, session)).status
+        } catch (error) {
+          if (isRestartDisconnect(error)) return true
+          throw error
+        }
+      } finally { session = undefined }
     },
     async restart() {
       let triggered = false

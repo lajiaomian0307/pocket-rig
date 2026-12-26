@@ -1,4 +1,13 @@
 ﻿# Dot-sourced by the setup and diagnostic scripts. Windows PowerShell 5.1.
+function Get-ApolloHostStatus {
+    param([bool]$Installed, [bool]$Open, [object[]]$Services)
+    if (!$Installed) { return [pscustomobject]@{ status='error'; mode='' } }
+    if (!$Open) { return [pscustomobject]@{ status='warn'; mode='' } }
+    $external = $Services | Where-Object { $_.Name -eq 'ApolloService' -and $_.State -eq 'Running' }
+    $mode = if ($external) { '独立系统服务运行中' } else { '单一体托管运行中' }
+    [pscustomobject]@{ status='ok'; mode=$mode }
+}
+
 function Get-StreamingHost {
     param([string]$ConfigDir)
     $repoApollo = Join-Path (Split-Path $PSScriptRoot) 'Apollo'
@@ -8,7 +17,7 @@ function Get-StreamingHost {
     foreach ($svc in $services) {
         if ($svc.PathName -match '(?i)^"?(.+?)\\(?:tools\\)?[^\\"]+\.exe') { $roots += $Matches[1] }
     }
-    $roots += @($repoApollo, "$env:ProgramFiles\Apollo", "$env:LOCALAPPDATA\Apollo", "$env:ProgramFiles\Sunshine")
+    $roots += @($repoApollo, (Join-Path (Split-Path $PSScriptRoot) 'runtime\engine'), "$env:ProgramFiles\Apollo", "$env:LOCALAPPDATA\Apollo", "$env:ProgramFiles\Sunshine")
     $apps = @($roots | Select-Object -Unique | Where-Object {
         (Test-Path -LiteralPath "$_\sunshine.exe") -or (Test-Path -LiteralPath "$_\apollo.exe")
     })
@@ -73,6 +82,7 @@ function Update-ApolloNvencConfig {
     param(
         [Parameter(Mandatory)][string]$ConfigDir,
         [switch]$DisplayOnly,
+        [switch]$TrayOnly,
         [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
     )
@@ -83,10 +93,15 @@ function Update-ApolloNvencConfig {
     if ($DisplayOnly) {
         $patch = [ordered]@{ dd_configuration_option=$patch.dd_configuration_option; dd_config_revert_on_disconnect='enabled' }
     }
+    if ($TrayOnly) { $patch = [ordered]@{} }
+    if (!$DisplayOnly) {
+        $patch['hide_tray_controls']='enabled'
+        $patch['system_tray']='disabled'
+    }
     $lines = @($patch.Keys | ForEach-Object { "$_ = $($patch[$_])" })
     $exists = Test-Path -LiteralPath $conf -PathType Leaf
     $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
-    if ($DisplayOnly) {
+    if ($DisplayOnly -or $TrayOnly) {
         $unchanged = $true
         foreach ($key in $patch.Keys) {
             $entries = [regex]::Matches($before, "(?im)^[ \t]*$key[ \t]*=[ \t]*([^\s#]+)")

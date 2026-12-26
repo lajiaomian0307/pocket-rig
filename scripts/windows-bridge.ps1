@@ -1,8 +1,12 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('shortcut','icon','credential','save-credential','game-status','apply-nvenc','set-display-mode','close-game')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('service-running','hide-tray','shortcut','icon','credential','save-credential','game-status','apply-nvenc','set-display-mode','close-game')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 switch ($Operation) {
+    'service-running' {
+        $service = Get-Service -Name ApolloService -ErrorAction SilentlyContinue
+        [bool]($service -and $service.Status -ne 'Stopped')
+    }
     'save-credential' {
         if (![Console]::IsInputRedirected) { throw 'Expected a private input pipe.' }
         try {
@@ -42,10 +46,15 @@ switch ($Operation) {
         try { [Text.Encoding]::UTF8.GetString($bytes) }
         finally { [Array]::Clear($bytes,0,$bytes.Length) }
     }
-    { $_ -in 'apply-nvenc','set-display-mode' } {
+    { $_ -in 'hide-tray','apply-nvenc','set-display-mode' } {
         $cfgDir = $env:GC_APOLLO_CONFIG_DIR
         if (!$cfgDir -or $cfgDir -notmatch '^[a-zA-Z]:[\\/]' -or $cfgDir -match '[\x00-\x1f"<>|*]') {
             throw 'Invalid Apollo config directory.'
+        }
+        if ($Operation -eq 'hide-tray') {
+            . "$PSScriptRoot\windows-common.ps1"
+            Update-ApolloNvencConfig -ConfigDir $cfgDir -TrayOnly | ConvertTo-Json -Compress
+            break
         }
         if ($Operation -eq 'set-display-mode') {
             if ($env:GC_DISPLAY_MODE -cnotin 'virtual_only','keep_physical') { throw 'Invalid display mode.' }

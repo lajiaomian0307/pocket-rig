@@ -50,7 +50,16 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
   expect(unmanagedHtml).toContain('高级：修改外部引擎凭据')
 
   const managedHtml = renderToStaticMarkup(<Diagnostics {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
-  expect(managedHtml).toContain('✓ 串流引擎已一体化托管（自动配对 · 自动重载）')
+  for (const [runtimeMode, label] of [
+    ['managed_child', '单一体托管运行中 · 同开同关'],
+    ['external_service', '当前由旧版独立 Apollo 系统服务提供串流'],
+    ['stopped', '启动内置串流引擎'],
+  ] as const) {
+    const html = renderToStaticMarkup(<Diagnostics {...makePage({ credentialsConfigured: true, configDir: '', runtimeMode })}/>)
+    expect(html).toContain(label)
+    expect(html.includes('switch-to-single-app.ps1')).toBe(runtimeMode === 'external_service')
+    expect(html.includes('同开同关')).toBe(runtimeMode === 'managed_child')
+  }
   expect(managedHtml).toContain('重载引擎')
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)

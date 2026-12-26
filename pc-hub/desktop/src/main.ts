@@ -64,7 +64,7 @@ async function stopBackend() {
   const child = backend
   if (!child || child.exitCode !== null) return
   await new Promise<void>(resolve => {
-    const timer = setTimeout(() => { failed = true; child.kill() }, 8000)
+    const timer = setTimeout(() => { failed = true; child.kill() }, 12000)
     child.once('exit', () => { clearTimeout(timer); resolve() })
     if (child.connected) child.send('shutdown', error => { if (error) child.kill() })
     else child.kill()

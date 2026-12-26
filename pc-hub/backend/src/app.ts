@@ -9,6 +9,7 @@ import {
   type BootstrapExec,
 } from './apollo/bootstrap.js'
 import { apolloClient, type ApolloClient } from './apollo/client.js'
+import { ManagedEngineSupervisor } from './apollo/supervisor.js'
 import { config, type Config } from './config/index.js'
 import { ajv, ApiError, powershell } from './core.js'
 import { installUI } from './ui.js'
@@ -25,6 +26,7 @@ interface Dependencies {
   cfg?: Config
   now?: () => number
   ips?: () => string[]
+  supervisor?: ManagedEngineSupervisor
   apollo?: ApolloClient
   apolloRoots?: string[]
   bootstrapExec?: BootstrapExec
@@ -99,6 +101,29 @@ export function buildApp(deps: Dependencies = {}) {
   installUI(app, deps.frontend)
   const credentialFile = join(cfg.dataDir, 'apollo.dpapi')
   let saving = false
+  const initialize = () => bootstrapCore({
+    apollo, apolloDir: cfg.apolloDir, credentialFile, apolloRoots: deps.apolloRoots, exec: deps.bootstrapExec,
+  })
+  const supervisor = deps.supervisor ?? new ManagedEngineSupervisor({
+    managedEngine: cfg.managedEngine,
+    binaryPath: () => findApolloBinary(cfg.apolloDir, deps.apolloRoots),
+    confPath: join(cfg.apolloDir, 'sunshine.conf'),
+    externalRestart: async () => {
+      if (!apollo.restart) throw new ApiError(502, 'apollo_unreachable')
+      return apollo.restart()
+    },
+    isServiceRunning: async () => process.platform === 'win32' &&
+      await powershell('windows-bridge.ps1', {}, ['service-running']) === 'True',
+    bootstrap: async () => {
+      if (!existsSync(credentialFile) && !hasExistingApolloState(cfg.apolloDir)) {
+        if (saving) throw new ApiError(409, 'save_in_progress')
+        saving = true
+        try { await initialize() } finally { saving = false }
+      }
+      await powershell('windows-bridge.ps1', { GC_APOLLO_CONFIG_DIR: cfg.apolloDir }, ['hide-tray'])
+    },
+  })
+  const canReload = () => cfg.managedEngine || existsSync(credentialFile)
   let verifiedState: boolean | undefined
 
   app.setErrorHandler((err, _req, reply) => {
@@ -107,11 +132,17 @@ export function buildApp(deps: Dependencies = {}) {
     if (status >= 400 && status < 500) return reply.code(status).send({ error: 'invalid_request' })
     return reply.code(500).send({ error: 'internal_error' })
   })
+  let startup: Promise<boolean> | undefined
   app.addHook('onListen', async () => {
     publish()
+    startup = supervisor.start().catch(() => false)
+    await startup
     void doctor.report().catch(() => undefined)
   })
-  app.addHook('preClose', async () => { if (doctor instanceof Doctor) doctor.stop() })
+  app.addHook('preClose', async () => {
+    if (doctor instanceof Doctor) doctor.stop()
+    await supervisor.close()
+  })
   app.addHook('onClose', async () => mdns.close())
 
   app.register(async api => {
@@ -145,6 +176,7 @@ export function buildApp(deps: Dependencies = {}) {
       longshot: existsSync('D:\\Games\\Longshot\\Longshot.lnk'),
     }))
     api.get('/apollo/status', local, async (): Promise<ApolloStatusInfo> => {
+      await startup
       const credentialsConfigured = existsSync(credentialFile)
       const binaryPath = findApolloBinary(cfg.apolloDir, deps.apolloRoots)
       const hasExistingState = hasExistingApolloState(cfg.apolloDir)
@@ -154,7 +186,7 @@ export function buildApp(deps: Dependencies = {}) {
         configDir: cfg.apolloDir,
         managedReady,
         hasExistingState,
-        binaryPath,
+        binaryPath, runtimeMode: supervisor.runtimeMode, enginePid: supervisor.enginePid,
       }
     })
     api.post('/apollo/credentials', local, async req => {
@@ -182,22 +214,19 @@ export function buildApp(deps: Dependencies = {}) {
       if (saving) throw new ApiError(409, 'save_in_progress')
       saving = true
       try {
-        const { result, verified } = await bootstrapCore({
-          apollo,
-          apolloDir: cfg.apolloDir,
-          credentialFile,
-          apolloRoots: deps.apolloRoots,
-          exec: deps.bootstrapExec,
-        })
+        const { result, verified } = await initialize()
+        if (result.mode === 'managed' && result.initialized) {
+          const ready = await supervisor.restart().catch(() => false)
+          if (!ready) return { ...result, ready: false, reason: 'apollo_unreachable' }
+        }
         if (verified !== undefined) verifiedState = verified
         return result
       } finally { saving = false }
     })
     api.post('/apollo/restart', local, async req => {
       assertNoParams(req.body, req.query)
-      if (!apollo.restart) throw new ApiError(502, 'apollo_unreachable')
       try {
-        return { restarted: await apollo.restart() }
+        return { restarted: await supervisor.restart() }
       } catch {
         throw new ApiError(502, 'apollo_unreachable')
       }
@@ -215,8 +244,8 @@ export function buildApp(deps: Dependencies = {}) {
       const result = await powershell('windows-bridge.ps1',
         { GC_APOLLO_CONFIG_DIR: cfg.apolloDir, GC_DISPLAY_MODE: mode }, ['set-display-mode'])
       const changed = JSON.parse(result).changed === true
-      const reloaded = changed && existsSync(credentialFile) && apollo.restart
-        ? await apollo.restart().catch(() => false) : false
+      const reloaded = changed && canReload()
+        ? await supervisor.restart().catch(() => false) : false
       return { mode, changed, reloaded }
     })
     api.post('/stream/stop', shared, async req => {
@@ -268,16 +297,16 @@ export function buildApp(deps: Dependencies = {}) {
       ...local, schema: { params: gameParams, querystring: object({ syncApollo: { enum: ['true','false'] } }, []) },
     }, async (req, reply) => {
       const synced = games.remove(req.params.gameId, req.query.syncApollo === 'true')
-      if (synced?.changed && existsSync(credentialFile) && apollo.restart) {
-        await apollo.restart().catch(() => false)
+      if (synced?.changed && canReload()) {
+        await supervisor.restart().catch(() => false)
       }
       return reply.code(204).send()
     })
     api.post('/games/sync-apollo', local, async () => {
       const syncResult = games.sync()
       let reloaded = false
-      if (syncResult.changed && existsSync(credentialFile) && apollo.restart) {
-        reloaded = await apollo.restart().catch(() => false)
+      if (syncResult.changed && canReload()) {
+        reloaded = await supervisor.restart().catch(() => false)
       }
       return { ...syncResult, reloaded }
     })

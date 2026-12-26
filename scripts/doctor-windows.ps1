@@ -24,9 +24,10 @@ try {
         $null = $admin.ConnectAsync('127.0.0.1',47990).Wait(800)
     } catch {} finally { $open=$admin.Connected; $admin.Dispose() }
     $summary = "Apollo=$([bool]$stream.Apollo.Count), Sunshine=$([bool]$stream.Sunshine.Count), $states, TCP 47990=$open"
-    if (!$stream.Apollo.Count) { Add-Check apollo_host 'Apollo / Sunshine' error "$summary。未检测到 Apollo，需安装并初始化。" install_apollo }
-    elseif (!$open -or 'Running' -notin $stream.Services.State) { Add-Check apollo_host 'Apollo / Sunshine' warn $summary }
-    else { Add-Check apollo_host 'Apollo / Sunshine' ok $summary }
+    $hostStatus = Get-ApolloHostStatus ([bool]$stream.Apollo.Count) $open $stream.Services
+    if ($hostStatus.status -eq 'error') { Add-Check apollo_host 'Apollo / Sunshine' error "$summary。未检测到 Apollo，需安装并初始化。" install_apollo }
+    elseif ($hostStatus.status -eq 'warn') { Add-Check apollo_host 'Apollo / Sunshine' warn $summary }
+    else { Add-Check apollo_host 'Apollo / Sunshine' ok "$($hostStatus.mode)。$summary" }
 } catch { Add-Check apollo_host 'Apollo / Sunshine' error '无法查询 Windows 服务或管理端口' }
 
 try {

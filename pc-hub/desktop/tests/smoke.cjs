@@ -15,7 +15,7 @@ async function smoke() {
   socket.close()
   await once(socket, 'close')
   const dir = mkdtempSync(join(tmpdir(), 'gc-electron-'))
-  const env = { ...process.env, GC_DATA_DIR: dir, GC_HOST: '127.0.0.1', GC_MDNS: '0',
+  const env = { ...process.env, GC_DATA_DIR: dir, GC_HOST: '127.0.0.1', GC_MDNS: '0', GC_MANAGED_ENGINE: '0',
     GC_APOLLO_CONFIG_DIR: join(dir, 'apollo'), GC_PORT: String(port) }
   delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(electron, ['.', '--gc-smoke'], {

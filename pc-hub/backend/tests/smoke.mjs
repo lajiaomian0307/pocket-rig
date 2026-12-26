@@ -11,7 +11,7 @@ const port = Number(process.env.GC_PORT || '19527')
 const dir = mkdtempSync(join(tmpdir(), 'gc-smoke-'))
 const server = spawn(process.execPath, [join(import.meta.dirname, '../dist/server.js')], {
   windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
-  env: { ...process.env, GC_HOST: '127.0.0.1', GC_PORT: String(port), GC_MDNS: '0',
+  env: { ...process.env, GC_HOST: '127.0.0.1', GC_PORT: String(port), GC_MDNS: '0', GC_MANAGED_ENGINE: '0',
     GC_DATA_DIR: dir, GC_APOLLO_CONFIG_DIR: join(dir, 'apollo') },
 })
 const exit = once(server, 'exit')

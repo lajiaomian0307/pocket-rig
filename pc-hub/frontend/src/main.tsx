@@ -81,8 +81,8 @@ function App() {
       pending = true
       try {
         if (!online) { await reload(); return }
-        const devices = await api<Device[]>('/devices')
-        if (active && request === revision.current) setHub(h => ({ ...h, devices }))
+        const [devices, apollo] = await Promise.all([api<Device[]>('/devices'), api<Hub['apollo']>('/apollo/status')])
+        if (active && request === revision.current) setHub(h => ({ ...h, devices, apollo }))
       } catch { if (active) setOnline(false) }
       finally { pending = false }
     }, route === 'pair' ? 1800 : 10000)
@@ -95,7 +95,8 @@ function App() {
   }, [message, failure])
 
   const gpu = hub.doctor?.checks.find(c => c.id === 'gpu_nvenc')
-  const apollo = hub.doctor?.checks.find(c => c.id === 'apollo_host')
+  const mode = hub.apollo?.runtimeMode
+  const ready = mode === 'managed_child' || mode === 'external_service'
   const alert = <div className={'notice ' + (failure ? 'error' : 'ok')} role="status">{message}
     <button className="icon" aria-label="关闭消息" onClick={() => notify('')}><X/></button></div>
   const dialog = document.getElementById('dialog-message')
@@ -112,8 +113,8 @@ function App() {
         <strong><Monitor/>{hub.health?.hostName ?? 'PC Hub'}</strong>
         <div className="signals">
           <span><Cpu/>{gpu?.summary.match(/RTX\s+\d{4}/)?.[0] ?? (scanning ? '检测显卡' : '显卡待确认')}</span>
-          <a href="#doctor"><i className={'dot ' + (apollo?.status === 'ok' ? 'ok' : 'warn')}/>Apollo {apollo?.status === 'ok' ? '已就绪' :
-            apollo?.summary.includes('Apollo=False') ? '未安装' : scanning ? '检测中' : '待检查'}</a>
+          <a href="#doctor"><i className={'dot ' + (ready ? 'ok' : 'warn')}/>{ready ? '串流引擎就绪' :
+            mode === 'not_installed' ? '串流引擎未安装' : mode === 'stopped' ? '串流引擎已停止' : '串流引擎检测中'}</a>
           <a href="#pair"><Smartphone/>已配对 {hub.devices.length} 台</a>
         </div>
       </header>

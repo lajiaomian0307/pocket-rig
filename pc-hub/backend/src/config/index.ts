@@ -9,6 +9,7 @@ export interface Config {
   port: number
   dataDir: string
   apolloDir: string
+  managedEngine: boolean
   mdns: boolean
 }
 
@@ -18,6 +19,7 @@ export function config(env = process.env): Config {
   const paths = [root, base, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
     .filter((path): path is string => !!path)
     .map(path => join(path, 'Apollo/config'))
+  paths.splice(1, 0, join(root, 'runtime/engine/config'))
   const auto = paths.find(p => existsSync(join(p, 'apps.json')) || existsSync(join(p, 'sunshine.conf')))
     ?? paths.find(p => existsSync(p) || existsSync(join(p, '../sunshine.exe')))
   const port = Number(env.GC_PORT ?? 19527)
@@ -29,6 +31,7 @@ export function config(env = process.env): Config {
     port,
     dataDir: resolve(env.GC_DATA_DIR || join(root, 'data/runtime')),
     apolloDir: resolve(env.GC_APOLLO_CONFIG_DIR || auto || defaultApollo),
+    managedEngine: env.GC_MANAGED_ENGINE !== '0' && env.NODE_ENV !== 'test',
     mdns: env.GC_MDNS !== '0' && env.NODE_ENV !== 'test',
   }
 }

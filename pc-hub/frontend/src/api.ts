@@ -22,6 +22,8 @@ export interface Check { id: string; title: string; status: Status; summary: str
 export interface Doctor { overall: Status; checkedAt: number; checks: Check[] }
 export interface Local { ips: string[]; host: string; port: number; dataDir: string; mdns: boolean; longshot: boolean }
 export interface Apollo {
+  runtimeMode?: 'managed_child' | 'external_service' | 'stopped' | 'not_installed'
+  enginePid?: number | null
   credentialsConfigured: boolean
   configDir: string
   managedReady?: boolean

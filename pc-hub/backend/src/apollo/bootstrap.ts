@@ -6,6 +6,8 @@ import type { ApolloClient } from './client.js'
 import { ApiError, powershell, root } from '../core.js'
 
 export interface ApolloStatusInfo {
+  runtimeMode: import('./supervisor.js').RuntimeMode
+  enginePid: number | null
   credentialsConfigured: boolean
   configDir: string
   managedReady: boolean
@@ -29,9 +31,11 @@ export type BootstrapExec = (options: BootstrapExecOptions) => Promise<void>
 
 export function defaultApolloRoots(env = process.env): string[] {
   const base = env.ProgramFiles || 'C:\\Program Files'
-  return [root, base, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+  const roots = [root, base, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
     .filter((item): item is string => Boolean(item))
     .map(item => resolve(item, 'Apollo'))
+  roots.splice(1, 0, join(root, 'runtime/engine'))
+  return roots
 }
 
 export function findApolloBinary(apolloConfigDir: string, roots: string[] = defaultApolloRoots()): string | null {
@@ -136,6 +140,5 @@ export async function bootstrapCore(options: {
   } catch {
     throw new ApiError(500, 'bootstrap_failed')
   }
-  await apollo.restart?.().catch(() => false)
   return { result: { mode: 'managed', ready: true, initialized: true }, verified: true }
 }

@@ -213,7 +213,7 @@ describe('V2 managed Apollo client: restart, closeApp, bootstrap and auto-reload
       configDir: apolloConfigDir,
       managedReady: true,
       hasExistingState: false,
-      binaryPath: fakeBinary,
+      binaryPath: fakeBinary, runtimeMode: 'stopped', enginePid: null,
     })
   })
 

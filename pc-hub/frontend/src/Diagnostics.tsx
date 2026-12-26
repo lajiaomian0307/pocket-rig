@@ -3,6 +3,7 @@ import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } fro
 import { api, timeText, type BootstrapResponse, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
+const switchCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\switch-to-single-app.ps1"`
 const release = 'https://github.com/ClassicOldSong/Apollo/releases/latest'
 const repairs: Record<string, { title: string; info: string; flag: string }> = {
   install_apollo: { title: '安装 Apollo', info: '从 Apollo 官方发布页下载安装包，安装时勾选 SudoVDA。安装完成后回到此处点击「一键自动初始化串流引擎」即可零网页托管。', flag: '-DownloadInstaller -LaunchInstaller' },
@@ -16,6 +17,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
   const [result, setResult] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const repair = repairs[action]
+  const runtime = hub.apollo?.runtimeMode
   const managed = Boolean(hub.apollo?.credentialsConfigured)
 
   function bind(e: FormEvent<HTMLFormElement>) {
@@ -48,8 +50,8 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       await scan()
       if (res.ready) {
         return res.initialized
-          ? '已完成串流引擎零配置初始化并启用一体化托管！'
-          : '串流引擎已连通，处于一体化托管模式。'
+          ? '已完成串流引擎初始化。'
+          : '串流引擎已连通，凭据验证成功。'
       }
       setResult('托管凭据已就绪，但本地 Apollo 服务暂未响应，请确认服务正在运行。')
     })
@@ -72,7 +74,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       await reload()
       return res.restarted
         ? '串流引擎已完成热重载，最新配置立即生效。'
-        : '已发送重载请求，引擎正在后台恢复，请稍后刷新体检。'
+        : '未能确认引擎就绪，请重新体检并检查配置。'
     })
   }
 
@@ -95,6 +97,27 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       </section>
       <section className="panel bind">
         <h2><ShieldCheck className={managed ? 'accent' : ''}/>内置串流引擎状态</h2>
+        {runtime === 'managed_child' && <span className="badge ok">单一体托管运行中 · 同开同关</span>}
+        {runtime === 'external_service' && <div className="panel">
+          <h3>当前由旧版独立 Apollo 系统服务提供串流</h3>
+          <p>切换为纯单一体模式会中断串流。请在空闲时用管理员 PowerShell 运行以下命令，再退出并重新打开 Game Connector。</p>
+          <code style={{ overflowWrap: 'anywhere' }}>{switchCommand}</code>
+          <button disabled={busy} onClick={() => run(async () => {
+            try {
+              await navigator.clipboard.writeText(switchCommand)
+            } catch {
+              const input = document.createElement('textarea')
+              input.value = switchCommand
+              document.body.append(input)
+              input.select()
+              try {
+                if (!document.execCommand('copy')) throw Error('请手动复制上方命令')
+              } finally { input.remove() }
+            }
+            return '切换命令已复制'
+          })}>复制切换命令</button>
+        </div>}
+        {runtime === 'stopped' && <button className="primary" disabled={busy} onClick={reloadEngine}>启动内置串流引擎</button>}
         <fieldset className="display-mode" disabled={busy}>
           <legend>电脑屏幕显示模式</legend>
           {([
@@ -114,10 +137,10 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
           <small>切换时将尝试重载引擎，请在串流空闲时操作。断开后自动恢复电脑屏幕。</small>
         </fieldset>
         {managed ? <>
-          <span className="badge ok"><ShieldCheck/>✓ 串流引擎已一体化托管（自动配对 · 自动重载）</span>
+          <span className="badge ok"><ShieldCheck/>已保存串流凭据（DPAPI 加密）</span>
           <p>手机扫码后自动完成底层证书配对；导入或编辑游戏同步时自动热重载引擎，全程无需打开 47990 网页。</p>
           <div className="bind-actions">
-            <button disabled={busy} onClick={reloadEngine}><RefreshCw/>重载引擎</button>
+            {runtime !== 'stopped' && <button disabled={busy} onClick={reloadEngine}><RefreshCw/>重载引擎</button>}
           </div>
         </> : <>
           <span className="badge warn"><KeyRound/>{hub.apollo?.hasExistingState ? '检测到外部引擎凭据待绑定' : '尚未初始化托管'}</span>
@@ -164,7 +187,7 @@ export function About({ hub, run, busy }: Page) {
     ['mDNS 发现', local && (local.mdns && local.ips.length && !['localhost','127.0.0.1','::1'].includes(local.host) ? '已启用 · _gameconnector._tcp.local.' : '未广播')],
     ['数据目录', local?.dataDir],
     ['Apollo 配置目录', hub.apollo?.configDir],
-    ['串流引擎托管', hub.apollo?.credentialsConfigured ? '✓ 已一体化托管（DPAPI 加密）' : '未初始化'],
+    ['串流引擎托管', hub.apollo?.credentialsConfigured ? '凭据已保存（DPAPI 加密）' : '未初始化'],
   ]
   return <>
     <Heading title="设置与关于">
