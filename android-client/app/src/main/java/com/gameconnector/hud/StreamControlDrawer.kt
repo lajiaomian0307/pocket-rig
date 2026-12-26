@@ -33,6 +33,7 @@ interface StreamControlCallbacks {
     fun scope(): StreamViewScope = StreamViewScope.GAME_ONLY
     fun selectScope(value: StreamViewScope) {}
     fun scopeHint(): String = "等待游戏窗口"
+    fun onFocusGameWindow() {}
     fun currentScaleMode(): ScaleMode
     fun onSelectScaleMode(mode: ScaleMode)
     fun isHudVisible(): Boolean
@@ -212,6 +213,34 @@ class StreamControlDrawer(
         scopeStatus.setTextColor(ConnectorDesign.TEXT_MUTED)
         scopeStatus.setPadding(dp(2), dp(4), 0, 0)
         drawerCard.addView(scopeStatus)
+
+        val focusGameBtn = MaterialButton(context).apply {
+            text = "拉起游戏到最前"
+            contentDescription = "拉起游戏到最前"
+            isAllCaps = false
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_play)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+            iconSize = dp(14)
+            iconPadding = dp(5)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(10)
+            minHeight = dp(34)
+            insetTop = 0
+            insetBottom = 0
+            setPadding(dp(12), 0, dp(12), 0)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
+            strokeWidth = dp(1)
+            setTextColor(ConnectorDesign.EMERALD)
+            installPressScale()
+            setOnClickListener {
+                callbacks.onFocusGameWindow()
+                refreshScope()
+            }
+        }
+        drawerCard.addView(focusGameBtn, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(6) })
 
         // 3. Instant Aspect Ratio Switcher
         drawerCard.addView(sectionLabel("画面比例快切 · 零重连即时生效"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -531,7 +560,11 @@ class StreamControlDrawer(
     }
 
     fun refreshScope() {
-        scopeStatus.text = callbacks.scopeHint()
+        val hint = callbacks.scopeHint()
+        scopeStatus.text = hint
+        scopeStatus.setTextColor(
+            if (hint.contains("遮挡")) ConnectorDesign.WARNING_AMBER else ConnectorDesign.TEXT_MUTED
+        )
         scopeButtons.forEach { (scope, button) ->
             val selected = callbacks.scope() == scope
             button.isSelected = selected

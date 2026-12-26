@@ -29,7 +29,23 @@ export interface GameStatus {
   running: boolean
   windowReady: boolean
   stage: GameStage
+  foregroundMatch?: boolean
+  occluded?: boolean
+  virtualDisplayActive?: boolean
   probeFailed?: boolean
+  checkedAt: number
+}
+
+export interface GameFocusResult {
+  gameId: string
+  running: boolean
+  windowReady: boolean
+  focused: boolean
+  movedToVirtualDisplay: boolean
+  foregroundMatch: boolean
+  occluded: boolean
+  virtualDisplayActive: boolean
+  windowRect: WindowRect | null
   checkedAt: number
 }
 
@@ -64,6 +80,45 @@ export function createGameStatusChecker(
     return JSON.parse(result).closed === true
   }
 
+  async function focusGame(game: GameEntry): Promise<GameFocusResult> {
+    const { key, env } = target(game)
+    if (process.platform !== 'win32') {
+      return {
+        gameId: game.id, running: false, windowReady: false, focused: false, movedToVirtualDisplay: false,
+        foregroundMatch: false, occluded: false, virtualDisplayActive: false, windowRect: null, checkedAt: now(),
+      }
+    }
+    try {
+      const raw = await run('windows-bridge.ps1', env, ['focus-game'], undefined, AbortSignal.timeout(2500))
+      const parsed = JSON.parse(raw) as {
+        running?: unknown; windowReady?: unknown; focused?: unknown; movedToVirtualDisplay?: unknown
+        foregroundMatch?: unknown; occluded?: unknown; virtualDisplayActive?: unknown; windowRect?: unknown; observed?: unknown
+      }
+      const running = parsed.running === true
+      if (running && Array.isArray(parsed.observed) && parsed.observed.length) {
+        const instances = parsed.observed.filter((id): id is string => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id))
+        observed.set(key, instances.slice(0, 128).join(','))
+      } else if (!running) observed.delete(key)
+      return {
+        gameId: game.id,
+        running,
+        windowReady: running && parsed.windowReady === true,
+        focused: running && parsed.focused === true,
+        movedToVirtualDisplay: running && parsed.movedToVirtualDisplay === true,
+        foregroundMatch: running && parsed.foregroundMatch === true,
+        occluded: running && parsed.occluded === true,
+        virtualDisplayActive: parsed.virtualDisplayActive === true,
+        windowRect: running ? parseWindowRect(parsed.windowRect) : null,
+        checkedAt: now(),
+      }
+    } catch {
+      return {
+        gameId: game.id, running: false, windowReady: false, focused: false, movedToVirtualDisplay: false,
+        foregroundMatch: false, occluded: false, virtualDisplayActive: false, windowRect: null, checkedAt: now(),
+      }
+    }
+  }
+
   async function checkGameStatus(game: GameEntry, opts?: { focus?: boolean }): Promise<GameStatus> {
     const { key, env } = target(game)
     const inflightKey = opts?.focus ? key + ':focus' : key
@@ -79,7 +134,10 @@ export function createGameStatusChecker(
           undefined,
           AbortSignal.timeout(timeoutMs),
         )
-        const parsed = JSON.parse(raw) as { running?: unknown; windowRect?: unknown; windowReady?: unknown; observed?: unknown }
+        const parsed = JSON.parse(raw) as {
+          running?: unknown; windowRect?: unknown; windowReady?: unknown; observed?: unknown
+          foregroundMatch?: unknown; occluded?: unknown; virtualDisplayActive?: unknown
+        }
         if (typeof parsed.running !== 'boolean') throw Error('Invalid probe')
         const running = parsed.running === true
         if (running && Array.isArray(parsed.observed) && parsed.observed.length) {
@@ -88,8 +146,13 @@ export function createGameStatusChecker(
         } else if (!running) observed.delete(key)
         const windowReady = running && parsed.windowReady === true
         const stage: GameStage = !running ? 'idle' : windowReady ? 'ready' : 'launching'
-        return { gameId: game.id, running, windowReady, stage, checkedAt: now(),
-          ...('windowRect' in parsed ? { windowRect: running ? parseWindowRect(parsed.windowRect) : null } : {}) }
+        return {
+          gameId: game.id, running, windowReady, stage, checkedAt: now(),
+          ...('windowRect' in parsed ? { windowRect: running ? parseWindowRect(parsed.windowRect) : null } : {}),
+          ...(typeof parsed.foregroundMatch === 'boolean' ? { foregroundMatch: parsed.foregroundMatch } : {}),
+          ...(typeof parsed.occluded === 'boolean' ? { occluded: parsed.occluded } : {}),
+          ...(typeof parsed.virtualDisplayActive === 'boolean' ? { virtualDisplayActive: parsed.virtualDisplayActive } : {}),
+        }
       } catch {
         // Bound single probe within 1.5s without failing or stalling concurrent callers.
         return { gameId: game.id, probeFailed: true, running: false, windowReady: false, stage: 'idle', checkedAt: now() }
@@ -101,5 +164,5 @@ export function createGameStatusChecker(
     inflight.set(inflightKey, task)
     return task
   }
-  return Object.assign(checkGameStatus, { closeGame })
+  return Object.assign(checkGameStatus, { closeGame, focusGame })
 }

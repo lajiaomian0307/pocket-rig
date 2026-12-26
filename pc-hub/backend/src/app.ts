@@ -9,12 +9,18 @@ import {
   type BootstrapExec,
 } from './apollo/bootstrap.js'
 import { apolloClient, type ApolloClient } from './apollo/client.js'
+import {
+  checkProcessElevated,
+  inspectApolloDevices,
+  inspectVirtualDisplayLog,
+  sanitizeApolloStateDevices,
+} from './apollo/isolation.js'
 import { ManagedEngineSupervisor } from './apollo/supervisor.js'
 import { config, type Config } from './config/index.js'
 import { ajv, ApiError, powershell } from './core.js'
 import { installUI } from './ui.js'
 import { launchGame } from './games/launch.js'
-import { createGameStatusChecker, type GameStatus } from './games/status.js'
+import { createGameStatusChecker, type GameFocusResult, type GameStatus } from './games/status.js'
 import { discovery, lanIPs } from './discovery/index.js'
 import { Doctor } from './doctor/index.js'
 import { GameConfigAdapterRegistry, type StreamRenderTarget } from './games/adapters/index.js'
@@ -32,7 +38,9 @@ interface Dependencies {
   apolloRoots?: string[]
   bootstrapExec?: BootstrapExec
   closeGame?: (game: GameEntry) => Promise<boolean>
+  focusGame?: (game: GameEntry) => Promise<GameFocusResult>
   gameStatus?: (game: GameEntry, opts?: { focus?: boolean }) => Promise<GameStatus>
+  isElevated?: () => boolean | Promise<boolean>
   createShortcut?: () => Promise<{ shortcutPath: string; created: boolean }>
   doctor?: Pick<Doctor, 'report' | 'fix'>
   games?: Games
@@ -100,6 +108,8 @@ export function buildApp(deps: Dependencies = {}) {
   const statusChecker = deps.gameStatus ?? probe
   const adapters = new GameConfigAdapterRegistry(cfg.dataDir, () => games.list(), statusChecker)
   const closeGame = deps.closeGame ?? probe.closeGame
+  const focusGame = deps.focusGame ?? probe.focusGame
+  const checkElevated = deps.isElevated ?? checkProcessElevated
   const layouts = new Layouts(cfg.dataDir, id => games.list().find(g => g.id === id)?.defaultLayoutId)
   const doctor = deps.doctor ?? new Doctor(cfg)
   const mdns = discovery(cfg, pairing.hostId, ips)
@@ -115,6 +125,9 @@ export function buildApp(deps: Dependencies = {}) {
     managedEngine: cfg.managedEngine,
     binaryPath: () => findApolloBinary(cfg.apolloDir, deps.apolloRoots),
     confPath: join(cfg.apolloDir, 'sunshine.conf'),
+    gracefulQuit: () => (apollo.quit && (deps.apollo !== undefined || existsSync(credentialFile)))
+      ? apollo.quit()
+      : Promise.resolve(false),
     externalRestart: async () => {
       if (!apollo.restart) throw new ApiError(502, 'apollo_unreachable')
       return apollo.restart()
@@ -190,13 +203,36 @@ export function buildApp(deps: Dependencies = {}) {
       const binaryPath = findApolloBinary(cfg.apolloDir, deps.apolloRoots)
       const hasExistingState = hasExistingApolloState(cfg.apolloDir)
       const managedReady = credentialsConfigured && (verifiedState ?? (binaryPath !== null || hasExistingState))
+      const elevated = Boolean(await checkElevated())
+      const { virtualDisplayApiAvailable, lastVirtualDisplayError } = inspectVirtualDisplayLog(cfg.apolloDir)
+      const nonAsciiDevices = inspectApolloDevices(cfg.apolloDir)
       return {
         credentialsConfigured,
         configDir: cfg.apolloDir,
         managedReady,
         hasExistingState,
         binaryPath, runtimeMode: supervisor.runtimeMode, enginePid: supervisor.enginePid,
+        elevated,
+        virtualDisplayApiAvailable,
+        lastVirtualDisplayError,
+        nonAsciiDevices,
       }
+    })
+    api.post('/apollo/sanitize-devices', local, async req => {
+      assertNoParams(req.body, req.query)
+      const wasManagedChild = supervisor.runtimeMode === 'managed_child'
+      const needsFix = inspectApolloDevices(cfg.apolloDir).length > 0
+      if (wasManagedChild && needsFix) {
+        await supervisor.stop().catch(() => undefined)
+      }
+      const res = sanitizeApolloStateDevices(cfg.apolloDir)
+      let reloaded = false
+      if (wasManagedChild && needsFix) {
+        reloaded = await supervisor.start().catch(() => false)
+      } else if (res.changed && canReload()) {
+        reloaded = await supervisor.restart().catch(() => false)
+      }
+      return { ...res, reloaded }
     })
     api.post('/apollo/credentials', local, async req => {
       if (!isCredentials(req.body) || !req.body.username.trim()) throw new ApiError(400, 'invalid_credentials')
@@ -351,6 +387,12 @@ export function buildApp(deps: Dependencies = {}) {
       if (!status.running && !status.probeFailed && query.launching !== '1')
         await adapters.restoreForGame(game.id).catch(() => undefined)
       return status
+    })
+    api.post<GameRequest>('/games/:gameId/focus', perGame, async req => {
+      assertNoParams(req.body, req.query)
+      const game = games.list().find(entry => entry.id === req.params.gameId)
+      if (!game) throw new ApiError(404, 'unknown_game')
+      return focusGame(game)
     })
     api.post<GameRequest>('/games/:gameId/launch-test', { ...perGame, ...local }, async req => {
       if (req.body !== undefined || Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')

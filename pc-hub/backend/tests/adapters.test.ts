@@ -25,11 +25,37 @@ async function setup() {
   return { root, games, game, profile, file, state, status }
 }
 
-it('maps all verified caps without changing other bytes', () => {
+it('maps all verified caps and borderless fullscreen without changing other bytes', () => {
   for (const [fps, code] of [[30,-1],[40,8],[45,-2],[48,9],[50,10],[60,0],[72,11],[80,12],[90,1],[100,13],[120,2],[144,3],[165,4],[180,14],[240,5]] as const) {
-    expect(patchGraphics(original, { ...target, fps })).toBe(original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code))
+    expect(patchGraphics(original, { ...target, fps, borderlessFullscreen: false })).toBe(
+      original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code))
+    expect(patchGraphics(original, { ...target, fps })).toBe(
+      original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code)
+        .replace('[other]', 'fullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]'))
   }
-  expect(patchGraphics(original, { ...target, fps: 77 })).toContain('frame_rate_cap_custom = 77\r\n[other]')
+  expect(patchGraphics(original, { ...target, fps: 77 })).toContain(
+    'frame_rate_cap_custom = 77\r\nfullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]')
+})
+
+it('rewrites existing fullscreen = false to borderless in-place and restores original bytes bit-for-bit', async () => {
+  const { game, root, games, status, file } = await setup()
+  const windowedToml = '\uFEFF# user config\r\n["system/graphics"]\r\nfullscreen = false # keep comment\r\n' +
+    'fullscreen_mode = "windowed"\r\noutput_res = "1728x1080"\r\nframe_rate_cap = 0\r\n[audio]\r\nmaster = 80\r\n'
+  writeFileSync(file, windowedToml)
+  const reg = new GameConfigAdapterRegistry(root, () => games.list(), status)
+  const res = await reg.prepareForStream(game, target)
+  expect(res).toMatchObject({
+    applied: true,
+    adapterId: 'longshot-toml',
+    appliedSettings: { outputRes: '1920x1080', fps: 144, borderlessFullscreen: true },
+  })
+  const adapted = readFileSync(file, 'utf8')
+  expect(adapted).toContain('fullscreen = true # keep comment\r\n')
+  expect(adapted).toContain('fullscreen_mode = "borderless"\r\n')
+  expect(adapted).toContain('output_res = "1920x1080"\r\n')
+  expect(adapted).toContain('frame_rate_cap = 3\r\n')
+  expect((await reg.restoreForGame(game.id)).restored).toBe(true)
+  expect(Buffer.compare(readFileSync(file), Buffer.from(windowedToml, 'utf8'))).toBe(0)
 })
 
 it('uses fallback and quoted profiles and rejects traversal and junctions', async () => {

@@ -32,6 +32,9 @@ data class GameWindowStatus(
     val stage: String,
     val checkedAt: Long,
     val windowRect: WindowRect? = null,
+    val foregroundMatch: Boolean? = null,
+    val occluded: Boolean? = null,
+    val virtualDisplayActive: Boolean? = null,
 )
 class HubFailure(val code: Int, message: String) : IOException(message)
 
@@ -56,7 +59,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         val timeoutMs = when {
             path == "health" || path.substringBefore('?').endsWith("/status") -> 2500L
             path == "stream/prepare" -> 1800L
-            path == "stream/stop" -> 3000L
+            path == "stream/stop" || path.endsWith("/focus") -> 3000L
             else -> null
         }
         val client = if (timeoutMs != null) http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else http
@@ -162,6 +165,15 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("applied")
     }
 
+    fun focusGame(s: HostSession, gameId: String): Boolean {
+        val cleanId = id(gameId)
+        val raw = request(s.ip, s.port, "games/$cleanId/focus", s.deviceToken, JsonObject(), "POST")
+        return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("focused")
+    }
+
+    private fun optionalBool(obj: JsonObject, key: String): Boolean? =
+        obj.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+
     private fun parseRect(obj: JsonObject): WindowRect? = runCatching {
         val r = obj.getAsJsonObject("windowRect") ?: return null
         fun edge(key: String) = r.get(key).asJsonPrimitive.run { require(isNumber); asFloat }
@@ -184,6 +196,9 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
             stage = stage,
             checkedAt = checked,
             windowRect = if (obj.flag("running")) parseRect(obj) else null,
+            foregroundMatch = optionalBool(obj, "foregroundMatch"),
+            occluded = optionalBool(obj, "occluded"),
+            virtualDisplayActive = optionalBool(obj, "virtualDisplayActive"),
         )
     }
 }

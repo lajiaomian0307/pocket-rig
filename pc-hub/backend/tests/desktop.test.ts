@@ -23,7 +23,7 @@ it('serves only local build assets and SPA routes, never falls back for API or u
   for (const [method, url] of [
     ['GET','/'], ['GET','/app.js'], ['GET','/pair'], ['GET',base + '/apollo/status'],
     ['POST',base + '/apollo/credentials'], ['POST',base + '/core/bootstrap'],
-    ['POST',base + '/apollo/restart'], ['POST',base + '/desktop/shortcut'],
+    ['POST',base + '/apollo/restart'], ['POST',base + '/apollo/sanitize-devices'], ['POST',base + '/desktop/shortcut'],
     ['POST',base + '/games/x/launch-test'], ['GET',base + '/local/status'], ['POST',base + '/doctor/refresh'],
   ] as const) {
     expect((await app.inject({ method, url, headers, remoteAddress })).statusCode, url).toBe(403)
@@ -38,6 +38,7 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
   const status = base + '/apollo/status'
   expect((await app.inject(status)).json()).toEqual({
     credentialsConfigured: false, configDir: cfg.apolloDir, managedReady: false, hasExistingState: false, binaryPath: null, runtimeMode: 'not_installed', enginePid: null,
+    elevated: false, virtualDisplayApiAvailable: null, lastVirtualDisplayError: null, nonAsciiDevices: [],
   })
   const save = (payload: object) => app.inject({ method: 'POST', url: base + '/apollo/credentials', payload })
   expect((await save({ username: 'u', password: '' })).statusCode).toBe(400)
@@ -49,6 +50,7 @@ it.runIf(process.platform === 'win32')('protects Unicode credentials, replaces a
     expect((await app.inject(status)).json()).toEqual({
       credentialsConfigured: true, configDir: cfg.apolloDir, managedReady: reason === null,
       hasExistingState: false, binaryPath: null, runtimeMode: 'not_installed', enginePid: null,
+      elevated: false, virtualDisplayApiAvailable: null, lastVirtualDisplayError: null, nonAsciiDevices: [],
     })
     expect(readFileSync(file).includes(Buffer.from(credentials.username))).toBe(false)
     expect(readFileSync(file).includes(Buffer.from(credentials.password))).toBe(false)

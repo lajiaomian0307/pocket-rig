@@ -59,7 +59,7 @@ class HomeTest {
         val activity = controller.get()
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
         val scroll = root.getChildAt(0) as ScrollView
-        assertFalse(scroll.clipToPadding)
+        assertTrue(scroll.clipToPadding)
         val initialTop = scroll.paddingTop
         val initialBottom = scroll.paddingBottom
 

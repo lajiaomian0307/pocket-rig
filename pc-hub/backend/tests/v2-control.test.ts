@@ -92,6 +92,80 @@ describe('V2 stream stop and game window status APIs', () => {
     })
   })
 
+  it('parses V7 occlusion diagnostics and enforces shared auth + zero extra params on POST /games/:gameId/focus', async () => {
+    const clock = () => 1_798_270_500_000
+    const run = vi.fn()
+      .mockResolvedValueOnce(JSON.stringify({
+        running: true,
+        windowReady: true,
+        foregroundMatch: false,
+        occluded: true,
+        virtualDisplayActive: true,
+        windowRect: {
+          left: 0.1, top: 0.1, right: 0.9, bottom: 0.9,
+          clientWidth: 1600, clientHeight: 900, monitorWidth: 1920, monitorHeight: 1080, fullscreen: false,
+        },
+      }))
+      .mockResolvedValueOnce(JSON.stringify({
+        running: true,
+        windowReady: true,
+        focused: true,
+        movedToVirtualDisplay: true,
+        foregroundMatch: true,
+        occluded: false,
+        virtualDisplayActive: true,
+        windowRect: {
+          left: 0, top: 0, right: 1, bottom: 1,
+          clientWidth: 1920, clientHeight: 1080, monitorWidth: 1920, monitorHeight: 1080, fullscreen: true,
+        },
+      }))
+    const games = new Games(temp(), temp(), async () => { throw Error() })
+    const exe = join(temp(), 'LongshotV7.exe')
+    writeFileSync(exe, '')
+    const game = await games.import(exe)
+    const checker = createGameStatusChecker(clock, run)
+    const { app } = fixture({
+      now: clock,
+      games,
+      gameStatus: checker,
+      focusGame: checker.focusGame,
+    })
+
+    const headers = await pair(app)
+    const statusRes = await app.inject({ url: base + '/games/' + game.id + '/status', remoteAddress, headers })
+    expect(statusRes.statusCode).toBe(200)
+    expect(statusRes.json()).toMatchObject({
+      gameId: game.id,
+      running: true,
+      windowReady: true,
+      stage: 'ready',
+      foregroundMatch: false,
+      occluded: true,
+      virtualDisplayActive: true,
+    })
+
+    const focusUrl = base + '/games/' + game.id + '/focus'
+    expect((await app.inject({ method: 'POST', url: focusUrl, remoteAddress })).statusCode).toBe(401)
+    expect((await app.inject({ method: 'POST', url: focusUrl, remoteAddress, headers, payload: { force: true } })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'POST', url: focusUrl + '?x=1', remoteAddress, headers })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'POST', url: base + '/games/missing_id/focus', remoteAddress, headers })).statusCode).toBe(404)
+
+    const focusRes = await app.inject({ method: 'POST', url: focusUrl, remoteAddress, headers, payload: {} })
+    expect(focusRes.statusCode).toBe(200)
+    expect(focusRes.json()).toMatchObject({
+      gameId: game.id,
+      running: true,
+      windowReady: true,
+      focused: true,
+      movedToVirtualDisplay: true,
+      foregroundMatch: true,
+      occluded: false,
+      virtualDisplayActive: true,
+      windowRect: expect.objectContaining({ fullscreen: true, clientWidth: 1920, clientHeight: 1080 }),
+      checkedAt: 1_798_270_500_000,
+    })
+  })
+
   it('bounds hung game-status probe within timeout and degrades gracefully to idle', async () => {
     const slowRunner = vi.fn((_file, _env, _args, _stdin, signal?: AbortSignal) => new Promise<string>((_res, rej) => {
       signal?.addEventListener('abort', () => rej(new Error('Timed out')))
@@ -303,4 +377,80 @@ class Fixture {
       await expect(powershell('windows-bridge.ps1', { GC_GAME_EXE: exe, GC_GAME_WORKDIR: dir }, ['close-game'])).rejects.toThrow()
     }
   })
+
+  it('detects real Win32 Z-order occlusion above 15% and raises/migrates the game window via focus-game', async () => {
+    const gameDir = temp()
+    const blockerDir = temp()
+    const gameExe = join(gameDir, 'TestGameWindow.exe')
+    const blockerExe = join(blockerDir, 'TestBlockerWindow.exe')
+    const winSource = join(gameDir, 'WinFixture.cs')
+    writeFileSync(winSource, `using System;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+class WinFixture {
+    [STAThread]
+    static void Main(string[] args) {
+        bool topBlocker = args.Length > 0 && args[0] == "blocker";
+        string marker = args.Length > 1 ? args[1] : "ready.txt";
+        Form f = new Form();
+        f.Text = topBlocker ? "Blocker" : "GameRender";
+        f.StartPosition = FormStartPosition.Manual;
+        f.Bounds = new Rectangle(80, 80, 800, 520);
+        f.ShowInTaskbar = false;
+        if (topBlocker) f.TopMost = false;
+        Timer t = new Timer();
+        t.Interval = 50;
+        t.Tick += delegate { if (File.Exists("quit.txt")) f.Close(); };
+        f.Shown += delegate {
+            if (topBlocker) f.BringToFront();
+            File.WriteAllText(marker, f.Handle.ToInt64().ToString());
+            t.Start();
+        };
+        Application.Run(f);
+    }
+}`)
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Add-Type -Path $env:GC_SOURCE -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly $env:GC_FIXTURE -OutputType WindowsApplication'],
+    { windowsHide: true, env: { ...process.env, GC_FIXTURE: gameExe, GC_SOURCE: winSource } })
+    copyFileSync(gameExe, blockerExe)
+
+    const gameProc = spawn(gameExe, ['game', join(gameDir, 'game.ready')], { cwd: gameDir, windowsHide: false })
+    let blockerProc: ReturnType<typeof spawn> | undefined
+    try {
+      await vi.waitFor(() => expect(existsSync(join(gameDir, 'game.ready'))).toBe(true), { timeout: 6000 })
+      blockerProc = spawn(blockerExe, ['blocker', join(blockerDir, 'blocker.ready')], { cwd: blockerDir, windowsHide: false })
+      await vi.waitFor(() => expect(existsSync(join(blockerDir, 'blocker.ready'))).toBe(true), { timeout: 6000 })
+
+      // Blocker sits directly at (80,80,800,520) above GameRender -> 100% overlap >= 15% -> occluded: true!
+      const rawOccluded = await powershell('windows-bridge.ps1',
+        { GC_GAME_EXE: gameExe, GC_GAME_WORKDIR: gameDir }, ['game-status'])
+      const statusOccluded = JSON.parse(rawOccluded)
+      expect(statusOccluded).toMatchObject({
+        running: true,
+        windowReady: true,
+        occluded: true,
+      })
+
+      // focus-game raises GameRender above Blocker and clears occlusion!
+      const rawFocused = await powershell('windows-bridge.ps1',
+        { GC_GAME_EXE: gameExe, GC_GAME_WORKDIR: gameDir, GC_TEST_VIRTUAL_MONITOR_RECT: '120,90,1080,690' }, ['focus-game'])
+      const focused = JSON.parse(rawFocused)
+      expect(focused).toMatchObject({
+        running: true,
+        windowReady: true,
+        focused: true,
+        movedToVirtualDisplay: true,
+        occluded: false,
+        virtualDisplayActive: true,
+      })
+    } finally {
+      writeFileSync(join(gameDir, 'quit.txt'), '1')
+      writeFileSync(join(blockerDir, 'quit.txt'), '1')
+      await Promise.allSettled([
+        once(gameProc, 'exit'),
+        blockerProc ? once(blockerProc, 'exit') : Promise.resolve(),
+      ])
+    }
+  }, 25000)
 })

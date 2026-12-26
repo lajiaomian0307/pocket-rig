@@ -4,11 +4,13 @@ import { api, timeText, type BootstrapResponse, type Page, type ShortcutResponse
 import { Heading, Modal } from './ui'
 
 const switchCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\switch-to-single-app.ps1"`
+const elevateCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\relaunch-elevated.ps1"`
 const release = 'https://github.com/ClassicOldSong/Apollo/releases/latest'
 const repairs: Record<string, { title: string; info: string; flag: string }> = {
   install_apollo: { title: '安装 Apollo', info: '从 Apollo 官方发布页下载安装包，安装时勾选 SudoVDA。安装完成后回到此处点击「一键自动初始化串流引擎」即可零网页托管。', flag: '-DownloadInstaller -LaunchInstaller' },
   allow_firewall: { title: '放行防火墙', info: '需要管理员权限。仅为专用网络、本地子网放行 Apollo、管理端口 47990、Companion 和 mDNS。请确认网络可信。', flag: '-AllowFirewall' },
   pin_nvidia_apollo: { title: '配置 NVENC', info: '将备份 sunshine.conf，设置 RTX 3060 Laptop、NVENC、HEVC Main10 与动态虚拟屏参数。应用后可点击右侧「重载引擎」立即生效。', flag: '-ApplyConfig' },
+  sanitize_apollo_devices: { title: '修复虚拟屏 ASCII 设备名', info: '自动备份 sunshine_state.json，并将含中文或超过 13 字符的配对设备名规范化为纯 ASCII（100% 保留原 uuid 与配对证书，手机无需重新扫码）。', flag: '' },
 }
 const labels = { ok: '正常', warn: '提醒', error: '异常' }
 
@@ -118,23 +120,55 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
           })}>复制切换命令</button>
         </div>}
         {runtime === 'stopped' && <button className="primary" disabled={busy} onClick={reloadEngine}>启动内置串流引擎</button>}
+        {runtime !== 'external_service' && (hub.apollo?.elevated === false || hub.apollo?.virtualDisplayApiAvailable === false || Boolean(hub.apollo?.lastVirtualDisplayError)) && <div className="panel">
+          <h3><span className="badge warn">提醒</span> SudoVDA 独立虚拟屏隔离需管理员权限</h3>
+          {hub.apollo?.elevated === false && <p>当前以普通权限运行，Windows 11 会限制显示拓扑切换 API（<code>API is available: false</code>），导致虚拟屏退回克隆物理主屏。以管理员身份运行即可彻底解锁独立虚拟屏隔离。</p>}
+          {hub.apollo?.lastVirtualDisplayError && <p>最近引擎虚拟屏日志告警：<code>{hub.apollo.lastVirtualDisplayError}</code></p>}
+          <code style={{ overflowWrap: 'anywhere' }}>{elevateCommand}</code>
+          <button disabled={busy} onClick={() => run(async () => {
+            try {
+              await navigator.clipboard.writeText(elevateCommand)
+            } catch {
+              const input = document.createElement('textarea')
+              input.value = elevateCommand
+              document.body.append(input)
+              input.select()
+              try {
+                if (!document.execCommand('copy')) throw Error('请手动复制上方命令')
+              } finally { input.remove() }
+            }
+            return '管理员提权重启命令已复制，在 PowerShell 中粘贴运行即可一键提权重启。'
+          })}>复制一键提权重启命令</button>
+        </div>}
+        {(hub.apollo?.nonAsciiDevices?.length ?? 0) > 0 && <div className="panel">
+          <h3><span className="badge warn">需修复</span> 检测到非 ASCII 配对设备名</h3>
+          <p>SudoVDA 虚拟显示器 EDID 仅支持 ≤13 字节纯 ASCII 名称。当前配对记录（{hub.apollo!.nonAsciiDevices!.map(d => `${d.name} → ${d.sanitizedName}`).join('，')}）会导致虚拟屏创建超时。点击下方按钮自动备份并无损修复（保留原证书，手机免重配）。</p>
+          <button className="primary" disabled={busy} onClick={() => run(async () => {
+            const res = await api<{ changed: boolean; reloaded: boolean; migrated: Array<{ from: string; to: string }> }>('/apollo/sanitize-devices', 'POST')
+            await reload()
+            await scan()
+            return res.changed
+              ? `已无损修复 ${res.migrated.length} 台设备名为纯 ASCII` + (res.reloaded ? ' 并自动重载引擎。' : '。')
+              : '所有配对设备名均已符合 ASCII 规范。'
+          })}>一键修复配对设备名（保留证书）</button>
+        </div>}
         <fieldset className="display-mode" disabled={busy}>
-          <legend>电脑屏幕显示模式</legend>
+          <legend>电脑屏幕与虚拟屏隔离模式</legend>
           {([
-            ['virtual_only', '串流时自动熄灭电脑屏（仅后台虚拟屏 · 推荐）'],
-            ['keep_physical', '保留电脑物理屏同时显示'],
+            ['virtual_only', '独享虚拟屏 · 串流时自动熄灭电脑屏（推荐 · 彻底隔离桌面）'],
+            ['keep_physical', '双屏扩展隔离 · 保留电脑物理屏照常用，手机独享虚拟屏玩游戏'],
           ] as const).map(([mode, label]) => <label key={mode}>
             <input type="radio" name="display-mode" value={mode} checked={displayMode === mode}
               onChange={() => {
                 void run(async () => {
                   const res = await api<{ changed: boolean; reloaded: boolean }>('/apollo/display-mode', 'POST', { mode })
                   setDisplayMode(mode)
-                  return res.reloaded ? '显示模式已生效' : res.changed ? '已保存，请重载引擎生效' : '显示模式未变更'
+                  return res.reloaded ? '显示隔离模式已生效' : res.changed ? '已保存，请重载引擎生效' : '显示隔离模式未变更'
                 })
               }}/>
             {label}
           </label>)}
-          <small>切换时将尝试重载引擎，请在串流空闲时操作。断开后自动恢复电脑屏幕。</small>
+          <small>切换时将尝试热重载引擎，请在串流空闲时操作。断开串流后自动恢复电脑物理屏幕。</small>
         </fieldset>
         {managed ? <>
           <span className="badge ok"><ShieldCheck/>已保存串流凭据（DPAPI 加密）</span>
@@ -163,13 +197,18 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
     </div>
     {repair && <Modal title={repair.title} close={() => show('')}>
       <p>{repair.info}</p>
-      <p>也可在项目根目录的 PowerShell 中执行</p>
-      <code>.\scripts\setup-apollo.ps1 {repair.flag}{action === 'allow_firewall' && ' -Port ' + hub.local?.port}</code>
+      {repair.flag && <>
+        <p>也可在项目根目录的 PowerShell 中执行</p>
+        <code>.\scripts\setup-apollo.ps1 {repair.flag}{action === 'allow_firewall' && ' -Port ' + hub.local?.port}</code>
+      </>}
       {action === 'install_apollo' ? <>
         <a className="button primary" href={release} target="_blank" rel="noopener noreferrer"
           onClick={e => { if (window.gameConnector) { e.preventDefault(); void run(() => window.gameConnector!.openExternal(release)) } }}>
           <ExternalLink/>打开官方发布页</a>
-      </> : <button className="primary" disabled={busy} onClick={() => run(async () => {
+      </> : action === 'sanitize_apollo_devices' ? <button className="primary" disabled={busy} onClick={() => run(async () => {
+        await api('/apollo/sanitize-devices', 'POST')
+        show(''); await reload(); await scan(); return '已无损修复配对设备名并刷新体检。'
+      })}>确认修复</button> : <button className="primary" disabled={busy} onClick={() => run(async () => {
         await api('/doctor/fix/' + action, 'POST')
         show(''); await scan(); return '设置已应用，已重新体检。'
       })}>确认执行</button>}

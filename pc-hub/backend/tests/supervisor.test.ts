@@ -74,6 +74,40 @@ it('polls for readiness, sanitizes spawn, restarts only its child and cancels in
   expect(h.supervisor.enginePid).toBeNull()
 })
 
+it('prefers gracefulQuit before child.kill so SudoVDA tears down virtual displays cleanly, falling back to kill after 2.5s', async () => {
+  vi.useFakeTimers()
+  const h1 = harness()
+  let quitCalls = 0
+  const gracefulSupervisor = new ManagedEngineSupervisor({
+    ...h1,
+    gracefulQuit: vi.fn(async () => {
+      quitCalls++
+      setTimeout(() => h1.children.at(-1)?.emit('exit', 0), 400)
+      return true
+    }),
+  })
+  await gracefulSupervisor.start()
+  const stoppingClean = gracefulSupervisor.stop()
+  await vi.advanceTimersByTimeAsync(400)
+  await stoppingClean
+  expect(quitCalls).toBe(1)
+  expect(h1.children[0]!.kill).not.toHaveBeenCalled()
+
+  // Fallback to child.kill() when gracefulQuit is accepted but child hangs past 2.5s
+  const h2 = harness()
+  const hungQuit = vi.fn(async () => true)
+  const fallbackSupervisor = new ManagedEngineSupervisor({ ...h2, gracefulQuit: hungQuit })
+  await fallbackSupervisor.start()
+  const kill2 = vi.mocked(h2.children[0]!.kill)
+  const stoppingHung = fallbackSupervisor.stop()
+  await vi.advanceTimersByTimeAsync(2499)
+  expect(hungQuit).toHaveBeenCalledTimes(1)
+  expect(kill2).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  await stoppingHung
+  expect(kill2).toHaveBeenCalledTimes(1)
+})
+
 it('forces a stuck child through its own handle after three seconds', async () => {
   vi.useFakeTimers()
   const h = harness()
@@ -253,4 +287,6 @@ it.runIf(process.platform === 'win32')('classifies managed and external hosts an
   ])
   const preview = await powershell('switch-to-single-app.ps1', {}, ['-WhatIf', '-Json'])
   expect(JSON.parse(preview)).toMatchObject({ ok: true, whatIf: true, changed: false, backup: null })
+  const elevatePreview = await powershell('relaunch-elevated.ps1', {}, ['-WhatIf', '-Json'])
+  expect(JSON.parse(elevatePreview)).toMatchObject({ ok: true, whatIf: true, launched: false })
 })

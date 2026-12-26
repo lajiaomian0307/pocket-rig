@@ -1,4 +1,5 @@
 import type { Config } from '../config/index.js'
+import { sanitizeApolloStateDevices } from '../apollo/isolation.js'
 import { ajv, ApiError, powershell, schema } from '../core.js'
 
 const validReport = ajv.compile(schema('doctor-report'))
@@ -32,6 +33,11 @@ export class Doctor {
     if (action === 'install_apollo') {
       return { action, applied: false, url: 'https://github.com/ClassicOldSong/Apollo/releases/latest',
         instruction: '请从官方发布页安装 Apollo 和 SudoVDA，再初始化管理员账号。' }
+    }
+    if (action === 'sanitize_apollo_devices') {
+      const res = sanitizeApolloStateDevices(this.cfg.apolloDir)
+      delete this.cached
+      return { action, applied: res.changed, migrated: res.migrated, backup: res.backup }
     }
     if (action !== 'pin_nvidia_apollo' && action !== 'allow_firewall') throw new ApiError(404, 'unknown_action')
     if (this.fixing) throw new ApiError(409, 'fix_in_progress')

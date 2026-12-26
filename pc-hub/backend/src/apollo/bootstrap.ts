@@ -13,6 +13,10 @@ export interface ApolloStatusInfo {
   managedReady: boolean
   hasExistingState: boolean
   binaryPath: string | null
+  elevated: boolean
+  virtualDisplayApiAvailable: boolean | null
+  lastVirtualDisplayError: string | null
+  nonAsciiDevices: Array<import('./isolation.js').NonAsciiDeviceDiag>
 }
 
 export type BootstrapResult =

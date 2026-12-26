@@ -121,4 +121,37 @@ class AutoPairCoordinatorTest {
         assertNull(saved)
         assertTrue(calls.isEmpty())
     }
+
+    @Test fun sanitizesNonAsciiAndLongDeviceNamesForApolloEdidWhilePreservingFriendlyClaimName() {
+        assertEquals("GT8 Pro", sanitizeApolloDeviceName("真我GT8 Pro"))
+        assertEquals("GT8 Pro", sanitizeApolloDeviceName("真我 GT8 Pro"))
+        assertEquals("Realme GT8 Pr", sanitizeApolloDeviceName("Realme GT8 Pro 5G"))
+        assertEquals("RMX5200", sanitizeApolloDeviceName("RMX5200"))
+        assertEquals("GamePhone", sanitizeApolloDeviceName("客厅手机"))
+        assertEquals("GamePhone", sanitizeApolloDeviceName("   ---   "))
+        assertEquals("Realme GT8-Pr", sanitizeApolloDeviceName("Realme   GT8---Pro"))
+
+        var claimedFriendlyName = ""
+        var submittedPinName = ""
+        val unicodeApi = object : PairApi {
+            override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
+                claimedFriendlyName = name
+                return session()
+            }
+            override fun submitPin(session: HostSession, pin: String, name: String) {
+                submittedPinName = name
+            }
+        }
+        val unicodeCoordinator = AutoPairCoordinator(
+            unicodeApi,
+            store,
+            ApolloPairing { _, relay -> relay("1234"); "uuid-gt8" },
+            "真我 GT8 Pro",
+        )
+        val res = unicodeCoordinator.claim(qr, "dev-1", "RMX5200")
+        assertNull(res.warning)
+        assertEquals("真我 GT8 Pro", claimedFriendlyName)
+        assertEquals("GT8 Pro", submittedPinName)
+        assertTrue(submittedPinName.length in 1..13 && submittedPinName.matches(Regex("[A-Za-z0-9 -]+")))
+    }
 }

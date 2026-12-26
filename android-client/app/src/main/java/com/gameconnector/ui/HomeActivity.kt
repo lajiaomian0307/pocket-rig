@@ -73,7 +73,7 @@ class HomeActivity : AppCompatActivity() {
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ConnectorDesign.BG_OBSIDIAN)
-            clipToPadding = false
+            clipToPadding = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
         }

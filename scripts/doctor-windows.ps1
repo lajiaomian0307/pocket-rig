@@ -66,6 +66,63 @@ try {
 } catch { Add-Check drivers '虚拟设备' error '无法查询即插即用设备' }
 
 try {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $extSvc = @($stream.Services | Where-Object { $_.Name -eq 'ApolloService' -and $_.State -eq 'Running' }).Count -gt 0
+    $effectiveElevated = ($admin -or $extSvc)
+    $badNames = @()
+    $statePath = Join-Path $stream.ConfigDir 'sunshine_state.json'
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        try {
+            $stateDoc = (Get-Content -LiteralPath $statePath -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+            $namedList = if ($stateDoc.root -and $stateDoc.root.named_devices) { @($stateDoc.root.named_devices) }
+                         elseif ($stateDoc.named_devices) { @($stateDoc.named_devices) } else { @() }
+            foreach ($nd in $namedList) {
+                if ($nd -and !($nd -is [string]) -and ($nd.PSObject.Properties.Name -contains 'name')) {
+                    $nm = [string]$nd.name
+                    if (!$nm -or $nm.Length -gt 13 -or $nm -notmatch '^[A-Za-z0-9 -]{1,13}$' -or $nm -match '^[ -]|[ -]$|  |--') {
+                        $badNames += $nm
+                    }
+                }
+            }
+        } catch {}
+    }
+    $vdApi = $null
+    $vdErr = $null
+    $logPath = Join-Path $stream.ConfigDir 'sunshine.log'
+    if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+        try {
+            $tailLines = @(Get-Content -LiteralPath $logPath -Tail 400 -Encoding UTF8 -ErrorAction SilentlyContinue)
+            $tailText = $tailLines -join "`n"
+            $idx = $tailText.LastIndexOf('Display mode for client [')
+            $scopeText = if ($idx -ge 0) { $tailText.Substring($idx) } else { $tailText }
+            $apiMatches = [regex]::Matches($scopeText, '(?i)Trying to apply display device settings\.\s*API is available:\s*(true|false)')
+            if ($apiMatches.Count -gt 0) {
+                $vdApi = ($apiMatches[$apiMatches.Count - 1].Groups[1].Value.ToLowerInvariant() -eq 'true')
+            }
+            $errMatches = [regex]::Matches($scopeText, '(?i)(Virtual Display creation failed[^\r\n]*|Failed to create virtual display[^\r\n]*)')
+            if ($errMatches.Count -gt 0) {
+                $vdErr = $errMatches[$errMatches.Count - 1].Groups[1].Value.Trim()
+            } elseif ($vdApi -eq $false) {
+                $vdErr = 'Trying to apply display device settings. API is available: false'
+            }
+        } catch {}
+    }
+    $isoParts = @(
+        "管理员权限=$(if ($effectiveElevated) { '已就绪' } else { '未提权' })",
+        "显示拓扑API=$(if ($null -eq $vdApi) { '待串流验证' } elseif ($vdApi) { '可用' } else { '受限(false)' })"
+    )
+    if ($badNames.Count -gt 0) {
+        Add-Check apollo_isolation '虚拟屏隔离与 EDID 设备名' warn "$($isoParts -join '，')。检测到非 ASCII 或超 13 字符配对名（$($badNames -join '、')），会导致 SudoVDA 虚拟屏创建超时，请一键修复为 ASCII。" sanitize_apollo_devices
+    } elseif (!$effectiveElevated -or $vdErr) {
+        $detail = if ($vdErr) { "最近虚拟屏告警：$vdErr。" } else { '' }
+        Add-Check apollo_isolation '虚拟屏隔离与管理员权限' warn "$($isoParts -join '，')。${detail}非管理员权限下 Windows 会拒绝 SudoVDA 独立虚拟屏拓扑切换，建议通过 relaunch-elevated.ps1 以管理员身份运行 Game Connector。"
+    } else {
+        Add-Check apollo_isolation '虚拟屏隔离与管理员权限' ok "$($isoParts -join '，')，配对设备名符合 13 字节 ASCII EDID 规范"
+    }
+} catch { Add-Check apollo_isolation '虚拟屏隔离与管理员权限' warn '无法检查管理员权限或虚拟屏日志状态' }
+
+try {
     $physical = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up')
     $ips = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object {
         $_.InterfaceIndex -in $physical.ifIndex -and $_.IPAddress -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)'

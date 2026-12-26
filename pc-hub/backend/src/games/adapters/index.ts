@@ -5,9 +5,14 @@ import { ApiError, atomicWrite } from '../../core.js'
 import type { GameEntry } from '../index.js'
 import type { GameStatus } from '../status.js'
 
-export interface StreamRenderTarget { width: number; height: number; fps: number }
+export interface StreamRenderTarget { width: number; height: number; fps: number; borderlessFullscreen?: boolean }
 interface Detection { targetPath: string }
-interface ApplyResult { applied: boolean; reason?: string; adapterId?: string; appliedSettings?: { outputRes: string; fps: number } }
+interface ApplyResult {
+  applied: boolean
+  reason?: string
+  adapterId?: string
+  appliedSettings?: { outputRes: string; fps: number; borderlessFullscreen?: boolean }
+}
 export interface GameConfigAdapter {
   id: string
   displayName: string
@@ -41,12 +46,16 @@ function backup(dir: string, id: string) {
   return data as { adapterId: string; targetPath: string; originalContent: string; originalSha256: string }
 }
 
-export function patchGraphics(source: string, { width, height, fps }: StreamRenderTarget) {
+export function patchGraphics(source: string, { width, height, fps, borderlessFullscreen = true }: StreamRenderTarget) {
   if (![width, height, fps].every(Number.isInteger) || width % 2 || height % 2 ||
       width < 640 || width > 3840 || height < 360 || height > 2160 || fps < 30 || fps > 240)
     throw new ApiError(400, 'invalid_render_target')
   const values = new Map([['output_res', '"' + width + 'x' + height + '"'], ['frame_rate_cap', String(caps[fps] ?? 7)]])
   if (caps[fps] === undefined) values.set('frame_rate_cap_custom', String(fps))
+  if (borderlessFullscreen) {
+    values.set('fullscreen', 'true')
+    values.set('fullscreen_mode', '"borderless"')
+  }
   // This adapter only supports scalar Longshot settings. Avoid editing section-like text in multiline strings.
   if (/^[ \t]*[^#\r\n]+=[ \t]*(?:"{3}|'{3})/m.test(source)) throw Error('Unsupported multiline TOML')
   const lines = source.split(/(?<=\n)/)
@@ -58,8 +67,8 @@ export function patchGraphics(source: string, { width, height, fps }: StreamRend
       section = /^\s*\[\s*"system\/graphics"\s*\]\s*(?:#.*)?\s*$/.test(line)
       if (section && end !== -1) throw new Error('Duplicate graphics section')
     } else if (section) {
-      const key = /^\s*(output_res|frame_rate_cap_custom|frame_rate_cap)\s*=/.exec(line)?.[1]
-      lines[i] = line.replace(/^(\s*(output_res|frame_rate_cap_custom|frame_rate_cap)\s*=\s*)("[^"\r\n]*"|'[^'\r\n]*'|[+-]?\d+)(?=[ \t]*(?:#.*)?(?:\r?\n)?$)/,
+      const key = /^\s*(output_res|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=/.exec(line)?.[1]
+      lines[i] = line.replace(/^(\s*(output_res|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=\s*)("[^"\r\n]*"|'[^'\r\n]*'|[+-]?\d+|true|false)(?=[ \t]*(?:#.*)?(?:\r?\n)?$)/,
         (match, prefix: string, key: string) => {
           if (!values.has(key)) return match
           const value = values.get(key)!
@@ -112,7 +121,15 @@ export class LongshotTomlAdapter implements GameConfigAdapter {
       try { linkSync(tmp, path) } finally { unlinkSync(tmp) }
     }
     atomicWrite(targetPath, patched)
-    return { applied: true, adapterId: this.id, appliedSettings: { outputRes: target.width + 'x' + target.height, fps: target.fps } }
+    return {
+      applied: true,
+      adapterId: this.id,
+      appliedSettings: {
+        outputRes: target.width + 'x' + target.height,
+        fps: target.fps,
+        borderlessFullscreen: target.borderlessFullscreen !== false,
+      },
+    }
   }
 
   async restore(id: string, dir: string) {

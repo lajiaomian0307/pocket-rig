@@ -12,6 +12,7 @@ interface Options {
   bootstrap: () => Promise<void>
   isServiceRunning: Probe
   externalRestart: () => Promise<boolean>
+  gracefulQuit?: () => Promise<boolean>
   spawn?: (file: string, args: string[], options: SpawnOptions) => ChildProcess
   probe?: Probe
   sleep?: Sleep
@@ -146,15 +147,35 @@ export class ManagedEngineSupervisor {
   private async terminate() {
     const child = this.child
     if (!child) return
+    const wasManaged = this.mode === 'managed_child'
     this.mode = 'stopped'
     // Signal only the retained process handle. A loopback listener can change owners.
-    const exited = new Promise<boolean>(resolve => child.once('exit', () => resolve(true)))
+    let isExited = typeof child.exitCode === 'number' || Boolean(child.signalCode)
+    const exited = isExited
+      ? Promise.resolve(true)
+      : new Promise<boolean>(resolve => child.once('exit', () => { isExited = true; resolve(true) }))
     this.terminating = child
-    child.kill()
-    if (!await Promise.race([exited, this.sleep(3000)])) {
-      child.kill('SIGKILL')
-      if (!await Promise.race([exited, this.sleep(1000)])) throw Error('Engine did not exit')
+    try {
+      if (wasManaged && this.options.gracefulQuit && !isExited) {
+        const budget = this.sleep(2500).then(() => false)
+        const quitAccepted = await Promise.race([
+          this.options.gracefulQuit().catch(() => false),
+          exited,
+          budget,
+        ])
+        if (quitAccepted && !isExited) {
+          await Promise.race([exited, budget])
+        }
+      }
+      if (!isExited) {
+        child.kill()
+        if (!await Promise.race([exited, this.sleep(3000)])) {
+          child.kill('SIGKILL')
+          if (!await Promise.race([exited, this.sleep(1000)])) throw Error('Engine did not exit')
+        }
+      }
+    } finally {
+      this.terminating = undefined
     }
-    this.terminating = undefined
   }
 }

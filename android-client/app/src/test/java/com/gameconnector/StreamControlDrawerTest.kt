@@ -10,6 +10,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.gameconnector.companion.CompanionClient
+import com.gameconnector.display.WindowRect
+import com.gameconnector.hud.GameOcclusionBanner
+import com.gameconnector.hud.OcclusionTracker
 import com.gameconnector.hud.PerformanceHud
 import com.gameconnector.hud.StreamControlCallbacks
 import com.gameconnector.hud.StreamControlDrawer
@@ -137,5 +140,71 @@ class StreamControlDrawerTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test fun honestOcclusionStateDebouncesAutoFocusShowsTopBannerAndDrawerFocusButton() {
+        val rect = WindowRect(0.1f, 0.1f, 0.9f, 0.9f, 1728, 1080, 2560, 1600, false)
+        // Never falsely claim "已锁定游戏窗口" when occluded!
+        assertEquals(
+            "游戏窗口被电脑窗口遮挡 · 请点下方置顶",
+            OcclusionTracker.formatScopeHint(isGameOnly = true, rect = rect, cropped = true, occluded = true),
+        )
+        assertEquals(
+            "已锁定游戏窗口 · 1728×1080",
+            OcclusionTracker.formatScopeHint(isGameOnly = true, rect = rect, cropped = true, occluded = false),
+        )
+
+        val tracker = OcclusionTracker(debounceMs = 6_500L)
+        // First occlusion triggers background auto-focus once without immediately nagging banner
+        assertTrue(tracker.onStatus(isGameOnly = true, running = true, occludedNow = true, foregroundNow = false, virtualDisplayNow = false, nowMs = 1_000L))
+        assertFalse(tracker.showBanner)
+        // Still occluded on next poll -> shows honest top pill banner and does NOT re-spam auto-focus
+        assertFalse(tracker.onStatus(isGameOnly = true, running = true, occludedNow = true, foregroundNow = false, virtualDisplayNow = false, nowMs = 2_200L))
+        assertTrue(tracker.showBanner)
+        // Resolved -> hides banner; re-occluded within 6.5s debounce -> shows banner without spamming auto-focus
+        assertFalse(tracker.onStatus(isGameOnly = true, running = true, occludedNow = false, foregroundNow = true, virtualDisplayNow = true, nowMs = 3_000L))
+        assertFalse(tracker.showBanner)
+        assertFalse(tracker.onStatus(isGameOnly = true, running = true, occludedNow = true, foregroundNow = false, virtualDisplayNow = true, nowMs = 5_000L))
+        assertTrue(tracker.showBanner)
+        // After >= 6.5s debounce on a fresh episode -> auto-focus allowed again
+        tracker.onStatus(isGameOnly = true, running = true, occludedNow = false, foregroundNow = true, virtualDisplayNow = true, nowMs = 6_000L)
+        assertTrue(tracker.onStatus(isGameOnly = true, running = true, occludedNow = true, foregroundNow = false, virtualDisplayNow = true, nowMs = 8_000L))
+
+        val controller = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val activity = controller.get()
+        activity.setTheme(R.style.ConnectorTheme)
+        activity.setContentView(View(activity))
+
+        var bannerFocusClicks = 0
+        var drawerFocusClicks = 0
+        val banner = GameOcclusionBanner(activity) { bannerFocusClicks++ }
+        assertEquals(View.GONE, banner.visibility)
+        banner.updateVisibility(true)
+        assertEquals(View.VISIBLE, banner.visibility)
+
+        val root = activity.findViewById<FrameLayout>(android.R.id.content)
+        root.descendants().first { it.contentDescription == OcclusionTracker.BANNER_TEXT }.performClick()
+        assertEquals(1, bannerFocusClicks)
+
+        val drawer = StreamControlDrawer(activity, object : StreamControlCallbacks {
+            override val gameTitle = "Longshot"
+            override fun scopeHint() = OcclusionTracker.formatScopeHint(true, rect, true, true)
+            override fun onFocusGameWindow() { drawerFocusClicks++ }
+            override fun currentScaleMode() = ScaleMode.FIT
+            override fun onSelectScaleMode(mode: ScaleMode) = Unit
+            override fun isHudVisible() = true
+            override fun onToggleHud() = true
+            override fun onEditVirtualGamepad() = Unit
+            override fun onSwitchGamepadTemplate() = Unit
+            override fun onToggleSoftKeyboard() = Unit
+            override fun onDisconnectOnly() = Unit
+            override fun onQuitGameAndDisconnect() = Unit
+        })
+        drawer.open()
+        assertTrue(root.descendants().filterIsInstance<TextView>().any { it.text == "游戏窗口被电脑窗口遮挡 · 请点下方置顶" })
+        assertFalse(root.descendants().filterIsInstance<TextView>().any { it.text.contains("已锁定游戏窗口") })
+        root.descendants().filterIsInstance<TextView>().first { it.text == "拉起游戏到最前" }.performClick()
+        assertEquals(1, drawerFocusClicks)
+        controller.pause().stop().destroy()
     }
 }

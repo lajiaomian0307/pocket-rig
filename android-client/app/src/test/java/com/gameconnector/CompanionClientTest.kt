@@ -122,4 +122,28 @@ class CompanionClientTest {
         respond("""{"error":"apollo_unreachable"}""", 502)
         assertEquals(502, assertThrows(HubFailure::class.java) { api.stopStream(session()) }.code)
     }
+
+    @Test fun parsesV7OcclusionDiagnosticsAndCallsFocusGameWithBearer() {
+        respond(
+            """{"gameId":"game_longshot_01","running":true,"windowReady":true,"stage":"ready","checkedAt":1798270500000,
+               "foregroundMatch":false,"occluded":true,"virtualDisplayActive":true,
+               "windowRect":{"left":0.05,"top":0.05,"right":0.95,"bottom":0.95,"clientWidth":1728,"clientHeight":1080,"monitorWidth":2560,"monitorHeight":1600,"fullscreen":false}}"""
+        )
+        val occludedStatus = api.gameStatus(session(), "game_longshot_01")
+        assertEquals(false, occludedStatus.foregroundMatch)
+        assertEquals(true, occludedStatus.occluded)
+        assertEquals(true, occludedStatus.virtualDisplayActive)
+        assertEquals(1728, occludedStatus.windowRect?.clientWidth)
+        val statusReq = server.takeRequest()
+        assertEquals("/api/v1/games/game_longshot_01/status", statusReq.path)
+
+        respond("""{"focused":true,"movedToVirtualDisplay":true,"foregroundMatch":true,"occluded":false,"virtualDisplayActive":true}""")
+        assertTrue(api.focusGame(session(), "game_longshot_01"))
+        val focusReq = server.takeRequest()
+        assertEquals("POST", focusReq.method)
+        assertEquals("/api/v1/games/game_longshot_01/focus", focusReq.path)
+        assertEquals("Bearer $secret", focusReq.getHeader("Authorization"))
+        assertEquals("{}", focusReq.body.readUtf8())
+        assertThrows(IllegalArgumentException::class.java) { api.focusGame(session(), "../evil") }
+    }
 }

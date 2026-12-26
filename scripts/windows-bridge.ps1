@@ -1,11 +1,15 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('service-running','hide-tray','shortcut','icon','credential','save-credential','game-status','apply-nvenc','set-display-mode','close-game')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','close-game')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 switch ($Operation) {
     'service-running' {
         $service = Get-Service -Name ApolloService -ErrorAction SilentlyContinue
         [bool]($service -and $service.Status -ne 'Stopped')
+    }
+    'is-elevated' {
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        [bool]$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     }
     'save-credential' {
         if (![Console]::IsInputRedirected) { throw 'Expected a private input pipe.' }
@@ -72,7 +76,7 @@ switch ($Operation) {
         $res = Update-ApolloNvencConfig -ConfigDir ([IO.Path]::GetFullPath($cfgDir)) -AdapterName $nv.Name
         @{ applied=$true; changed=[bool]$res.changed } | ConvertTo-Json -Compress
     }
-    { $_ -in 'game-status','close-game' } {
+    { $_ -in 'game-status','focus-game','close-game' } {
         $exeRaw = $env:GC_GAME_EXE
         $dirRaw = $env:GC_GAME_WORKDIR
         if (!$exeRaw -or !$dirRaw) { throw 'Missing game probe paths.' }
@@ -178,6 +182,7 @@ public sealed class GcWin32GameProbe {
 
     public readonly Dictionary<uint, long> Managed = new Dictionary<uint, long>();
     private readonly HashSet<uint> visibleCandidates = new HashSet<uint>();
+    private readonly Dictionary<uint, int> candidateTier = new Dictionary<uint, int>();
 
     // A PID alone is never sufficient authority. Accept a previously observed
     // child only if its creation time still matches and it remains in this game directory.
@@ -191,12 +196,28 @@ public sealed class GcWin32GameProbe {
         return instances.ToArray();
     }
 
+    private static int ClassifyExeTier(string img, string targetExe) {
+        if (String.IsNullOrEmpty(img)) return 1;
+        string name = System.IO.Path.GetFileName(img) ?? "";
+        string lower = name.ToLowerInvariant();
+        if (lower.Contains("crashpad") || lower.Contains("crashhandler") || lower.Contains("unitycrash")
+                || lower.EndsWith("helper.exe") || lower.Contains("cefprocess")) {
+            return 0;
+        }
+        bool isRoot = string.Equals(img, targetExe, StringComparison.OrdinalIgnoreCase);
+        if (lower.Contains("launcher")) {
+            return 1;
+        }
+        return isRoot ? 2 : 3;
+    }
+
     public GcWin32GameProbe(string targetExe, string workDir, string observed) {
         string workTrim = workDir.TrimEnd('\\', '/');
         string prefix = workTrim + "\\";
         var prior = new HashSet<string>((observed ?? "").Split(','));
         var parents = new Dictionary<uint, uint>();
         var allParents = new Dictionary<uint, uint>();
+        var allPaths = new Dictionary<uint, string>();
         var started = new Dictionary<uint, long>();
         IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snap == IntPtr.Zero || snap == new IntPtr(-1)) throw new InvalidOperationException("Snapshot unavailable");
@@ -209,11 +230,13 @@ public sealed class GcWin32GameProbe {
                 allParents[pid] = entry.th32ParentProcessID;
                 string img = GetProcessPath(pid);
                 if (String.IsNullOrEmpty(img)) continue;
+                allPaths[pid] = img;
                 bool root = string.Equals(img, targetExe, StringComparison.OrdinalIgnoreCase);
                 bool inside = workTrim.Length > 3 && img.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
                 if (!root && !inside) continue;
                 // Directory-only matches are useful for V2 launcher detection, never for closing.
                 visibleCandidates.Add(pid);
+                candidateTier[pid] = ClassifyExeTier(img, targetExe);
                 try {
                     using (var process = System.Diagnostics.Process.GetProcessById((int)pid)) {
                         long created = process.StartTime.ToFileTimeUtc();
@@ -233,8 +256,12 @@ public sealed class GcWin32GameProbe {
             added = false;
             // Preserve V2 window detection for renderers installed outside the working directory.
             foreach (var edge in allParents) {
-                if (edge.Value != 0 && visibleCandidates.Contains(edge.Value) && visibleCandidates.Add(edge.Key))
+                if (edge.Value != 0 && visibleCandidates.Contains(edge.Value) && visibleCandidates.Add(edge.Key)) {
+                    string childPath;
+                    allPaths.TryGetValue(edge.Key, out childPath);
+                    candidateTier[edge.Key] = ClassifyExeTier(childPath, targetExe);
                     added = true;
+                }
             }
             foreach (var pair in parents) {
                 long parentTime;
@@ -251,50 +278,377 @@ public sealed class GcWin32GameProbe {
     private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO { public int size; public RECT monitor, work; public uint flags; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEXW {
+        public int size;
+        public RECT monitor;
+        public RECT work;
+        public uint flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAY_DEVICEW {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
+    }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll", ExactSpelling=true)] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll", EntryPoint="GetMonitorInfoW", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern bool GetMonitorInfoExW(IntPtr monitor, ref MONITORINFOEXW info);
+    [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern bool EnumDisplayDevicesW(string lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("dwmapi.dll", EntryPoint="DwmGetWindowAttribute")]
+    private static extern int DwmGetWindowRect(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_CAPTION = 0x00C00000;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_LAYERED = 0x00080000;
+    private const uint LWA_ALPHA = 0x00000002;
+    private const uint GW_HWNDPREV = 3;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    private const int DWMWA_CLOAKED = 14;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const byte VK_MENU = 0x12;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
     public Dictionary<string,object> WindowRect;
     public IntPtr BestHwnd;
-    public void FocusBest() {
-        if (BestHwnd == IntPtr.Zero) return;
-        uint fgPid; uint fgTid = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
+    public IntPtr IconicHwnd;
+    public bool ForegroundMatch;
+    public bool Occluded;
+    public bool VirtualDisplayActive;
+    private IntPtr virtualMonitorHandle;
+    private RECT virtualMonitorRect;
+    private RECT virtualWorkRect;
+
+    private static bool IsCloaked(IntPtr hWnd) {
+        try {
+            int cloaked = 0;
+            return DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0;
+        } catch {
+            return false;
+        }
+    }
+
+    private static bool IsZeroOpacityLayered(IntPtr hWnd, int exStyle) {
+        if ((exStyle & WS_EX_LAYERED) == 0) return false;
+        uint crKey;
+        byte alpha;
+        uint flags;
+        if (GetLayeredWindowAttributes(hWnd, out crKey, out alpha, out flags)) {
+            if ((flags & LWA_ALPHA) != 0 && alpha < 16) return true;
+        }
+        return false;
+    }
+
+    private static bool HasVirtualDisplayMarker(string value) {
+        if (String.IsNullOrEmpty(value)) return false;
+        string upper = value.ToUpperInvariant();
+        return upper.Contains("SUDOMAKER") || upper.Contains("SUDOVDA")
+            || upper.Contains("MONITOR\\SMK") || upper.Contains("#SMK")
+            || upper.Contains("VIRTUAL DISPLAY") || upper.Contains("IDDSAMPLEDRIVER")
+            || upper.Contains("MTTVDD");
+    }
+
+    private static bool IsVirtualDisplayName(string deviceName) {
+        if (String.IsNullOrEmpty(deviceName)) return false;
+        uint idx = 0;
+        DISPLAY_DEVICEW adapter = new DISPLAY_DEVICEW();
+        adapter.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICEW));
+        while (EnumDisplayDevicesW(null, idx++, ref adapter, 0)) {
+            if (string.Equals(adapter.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase)) {
+                if (HasVirtualDisplayMarker(adapter.DeviceString) || HasVirtualDisplayMarker(adapter.DeviceID)) {
+                    return true;
+                }
+                break;
+            }
+            adapter = new DISPLAY_DEVICEW();
+            adapter.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICEW));
+        }
+        for (uint m = 0; m < 8; m++) {
+            DISPLAY_DEVICEW mon = new DISPLAY_DEVICEW();
+            mon.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICEW));
+            if (!EnumDisplayDevicesW(deviceName, m, ref mon, 0)) break;
+            if (HasVirtualDisplayMarker(mon.DeviceString) || HasVirtualDisplayMarker(mon.DeviceID)) return true;
+            DISPLAY_DEVICEW monIf = new DISPLAY_DEVICEW();
+            monIf.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICEW));
+            if (EnumDisplayDevicesW(deviceName, m, ref monIf, 1)) {
+                if (HasVirtualDisplayMarker(monIf.DeviceString) || HasVirtualDisplayMarker(monIf.DeviceID)) return true;
+            }
+        }
+        return false;
+    }
+
+    private void DetectVirtualDisplay() {
+        VirtualDisplayActive = false;
+        virtualMonitorHandle = IntPtr.Zero;
+        virtualMonitorRect = new RECT();
+        virtualWorkRect = new RECT();
+        string testRect = Environment.GetEnvironmentVariable("GC_TEST_VIRTUAL_MONITOR_RECT");
+        if (!String.IsNullOrEmpty(testRect)) {
+            string[] parts = testRect.Split(',');
+            int l, t, r, b;
+            if (parts.Length == 4 && int.TryParse(parts[0], out l) && int.TryParse(parts[1], out t)
+                    && int.TryParse(parts[2], out r) && int.TryParse(parts[3], out b) && r > l && b > t) {
+                VirtualDisplayActive = true;
+                virtualMonitorHandle = new IntPtr(-999);
+                virtualMonitorRect = new RECT { Left = l, Top = t, Right = r, Bottom = b };
+                virtualWorkRect = virtualMonitorRect;
+                return;
+            }
+        }
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr hMon, IntPtr hdc, ref RECT clip, IntPtr data) {
+            MONITORINFOEXW info = new MONITORINFOEXW();
+            info.size = Marshal.SizeOf(typeof(MONITORINFOEXW));
+            if (GetMonitorInfoExW(hMon, ref info) && IsVirtualDisplayName(info.szDevice)) {
+                VirtualDisplayActive = true;
+                virtualMonitorHandle = hMon;
+                virtualMonitorRect = info.monitor;
+                virtualWorkRect = info.work;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    private static long ComputeUnionArea(List<RECT> rects) {
+        if (rects == null || rects.Count == 0) return 0;
+        var xsList = new List<int>(rects.Count * 2);
+        for (int i = 0; i < rects.Count; i++) {
+            xsList.Add(rects[i].Left);
+            xsList.Add(rects[i].Right);
+        }
+        xsList.Sort();
+        long area = 0;
+        for (int i = 0; i < xsList.Count - 1; i++) {
+            int x0 = xsList[i];
+            int x1 = xsList[i + 1];
+            if (x1 <= x0) continue;
+            var ys = new List<POINT>();
+            for (int j = 0; j < rects.Count; j++) {
+                RECT r = rects[j];
+                if (r.Left <= x0 && r.Right >= x1 && r.Bottom > r.Top) {
+                    ys.Add(new POINT { X = r.Top, Y = r.Bottom });
+                }
+            }
+            if (ys.Count == 0) continue;
+            ys.Sort(delegate(POINT a, POINT b) {
+                int cmp = a.X.CompareTo(b.X);
+                return cmp != 0 ? cmp : a.Y.CompareTo(b.Y);
+            });
+            int curTop = ys[0].X;
+            int curBot = ys[0].Y;
+            long coveredY = 0;
+            for (int k = 1; k < ys.Count; k++) {
+                if (ys[k].X <= curBot) {
+                    if (ys[k].Y > curBot) curBot = ys[k].Y;
+                } else {
+                    coveredY += (curBot - curTop);
+                    curTop = ys[k].X;
+                    curBot = ys[k].Y;
+                }
+            }
+            coveredY += (curBot - curTop);
+            area += (long)(x1 - x0) * coveredY;
+        }
+        return area;
+    }
+
+    private void EvaluateOcclusion(RECT bestClientScreen) {
+        IntPtr fg = GetForegroundWindow();
+        uint fgPid = 0;
+        if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
+        ForegroundMatch = (fg != IntPtr.Zero) && (fg == BestHwnd || visibleCandidates.Contains(fgPid));
+
+        int cw = bestClientScreen.Right - bestClientScreen.Left;
+        int ch = bestClientScreen.Bottom - bestClientScreen.Top;
+        long totalArea = (long)cw * (long)ch;
+        if (totalArea <= 0 || BestHwnd == IntPtr.Zero) {
+            Occluded = false;
+            return;
+        }
+
+        var occluding = new List<RECT>();
+        IntPtr cur = GetWindow(BestHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard++ < 512) {
+            IntPtr next = GetWindow(cur, GW_HWNDPREV);
+            if (IsWindowVisible(cur) && !IsIconic(cur) && !IsCloaked(cur)) {
+                int exStyle = GetWindowLongW(cur, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TRANSPARENT) == 0 && !IsZeroOpacityLayered(cur, exStyle)) {
+                    uint pid = 0;
+                    GetWindowThreadProcessId(cur, out pid);
+                    if (!visibleCandidates.Contains(pid)) {
+                        RECT r;
+                        bool hasRect = false;
+                        try {
+                            hasRect = DwmGetWindowRect(cur, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) == 0;
+                        } catch {
+                            r = new RECT();
+                        }
+                        if (!hasRect) hasRect = GetWindowRect(cur, out r);
+                        if (hasRect) {
+                            int il = Math.Max(bestClientScreen.Left, r.Left);
+                            int it = Math.Max(bestClientScreen.Top, r.Top);
+                            int ir = Math.Min(bestClientScreen.Right, r.Right);
+                            int ib = Math.Min(bestClientScreen.Bottom, r.Bottom);
+                            if (ir > il && ib > it) {
+                                occluding.Add(new RECT { Left = il, Top = it, Right = ir, Bottom = ib });
+                            }
+                        }
+                    }
+                }
+            }
+            cur = next;
+        }
+
+        long unionArea = ComputeUnionArea(occluding);
+        Occluded = ((double)unionArea / (double)totalArea) >= 0.15;
+    }
+
+    public Dictionary<string, object> FocusBest() {
+        bool movedToVirtual = false;
+        IntPtr target = BestHwnd != IntPtr.Zero ? BestHwnd : IconicHwnd;
+        if (target == IntPtr.Zero) {
+            return new Dictionary<string, object> {
+                {"focused", false}, {"movedToVirtualDisplay", false}
+            };
+        }
+
+        if (IsIconic(target)) {
+            ShowWindow(target, 9);
+            System.Threading.Thread.Sleep(35);
+            Check(640, 360);
+            if (BestHwnd != IntPtr.Zero) target = BestHwnd;
+        }
+
+        if (VirtualDisplayActive && virtualMonitorHandle != IntPtr.Zero) {
+            IntPtr currentMon = MonitorFromWindow(target, 2);
+            if (currentMon != virtualMonitorHandle) {
+                RECT winRect;
+                if (GetWindowRect(target, out winRect)) {
+                    int winW = Math.Max(320, winRect.Right - winRect.Left);
+                    int winH = Math.Max(200, winRect.Bottom - winRect.Top);
+                    int style = GetWindowLongW(target, GWL_STYLE);
+                    bool borderless = (style & WS_CAPTION) == 0;
+                    RECT dest = borderless ? virtualMonitorRect : virtualWorkRect;
+                    int destW = dest.Right - dest.Left;
+                    int destH = dest.Bottom - dest.Top;
+                    if (destW > 0 && destH > 0) {
+                        int newW = borderless ? destW : Math.Min(winW, destW);
+                        int newH = borderless ? destH : Math.Min(winH, destH);
+                        int newX = dest.Left + (destW - newW) / 2;
+                        int newY = dest.Top + (destH - newH) / 2;
+                        if (SetWindowPos(target, IntPtr.Zero, newX, newY, newW, newH, SWP_NOZORDER | SWP_SHOWWINDOW)) {
+                            movedToVirtual = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        SetWindowPos(target, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(target, new IntPtr(-2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+
+        uint fgPid;
+        uint fgTid = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
         uint curTid = GetCurrentThreadId();
-        uint tgtTid = GetWindowThreadProcessId(BestHwnd, out fgPid);
+        uint tgtTid = GetWindowThreadProcessId(target, out fgPid);
         bool attachedFg = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
         bool attachedTgt = tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid && AttachThreadInput(curTid, tgtTid, true);
+        bool needAlt = GetForegroundWindow() != target;
+        if (needAlt) keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
         try {
-            if (IsIconic(BestHwnd)) ShowWindow(BestHwnd, 9);
-            BringWindowToTop(BestHwnd);
-            SetForegroundWindow(BestHwnd);
+            if (IsIconic(target)) ShowWindow(target, 9);
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
         } finally {
+            if (needAlt) keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
             if (attachedTgt) AttachThreadInput(curTid, tgtTid, false);
             if (attachedFg) AttachThreadInput(curTid, fgTid, false);
         }
+        try { SwitchToThisWindow(target, true); } catch { }
+
+        System.Threading.Thread.Sleep(30);
+        Check(640, 360);
+        bool focused = BestHwnd != IntPtr.Zero && (ForegroundMatch || !Occluded);
+        return new Dictionary<string, object> {
+            {"focused", focused},
+            {"movedToVirtualDisplay", movedToVirtual}
+        };
     }
+
     public bool[] Check(int minWidth, int minHeight) {
         try {
             if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
         } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
         long largest = 0;
+        int bestTier = -1;
+        int bestIconicTier = -1;
         WindowRect = null;
         BestHwnd = IntPtr.Zero;
+        IconicHwnd = IntPtr.Zero;
+        ForegroundMatch = false;
+        Occluded = false;
+        VirtualDisplayActive = false;
         if (visibleCandidates.Count == 0) return new bool[] { false, false };
+        DetectVirtualDisplay();
         bool ready = false;
+        RECT bestClientScreen = new RECT();
         EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
             uint pid;
             GetWindowThreadProcessId(hWnd, out pid);
             if (!visibleCandidates.Contains(pid)) return true;
-            if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+            if (!IsWindowVisible(hWnd) || IsCloaked(hWnd)) return true;
+            int exStyle = GetWindowLongW(hWnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0 || IsZeroOpacityLayered(hWnd, exStyle)) return true;
+            int tier = 1;
+            candidateTier.TryGetValue(pid, out tier);
+            if (tier <= 0) return true;
+            if (IsIconic(hWnd)) {
+                if (tier > bestIconicTier) {
+                    bestIconicTier = tier;
+                    IconicHwnd = hWnd;
+                }
+                return true;
+            }
             RECT rect;
             if (!GetWindowRect(hWnd, out rect)) return true;
             int w = rect.Right - rect.Left;
@@ -305,7 +659,9 @@ public sealed class GcWin32GameProbe {
             if (!GetClientRect(hWnd, out client) || !ClientToScreen(hWnd, ref origin)) return true;
             int cw = client.Right - client.Left, ch = client.Bottom - client.Top;
             if (cw >= 480 && ch >= 270) ready = true;
-            if (cw < 320 || ch < 200 || (long)cw * ch <= largest) return true;
+            long area = (long)cw * (long)ch;
+            if (cw < 320 || ch < 200) return true;
+            if (tier < bestTier || (tier == bestTier && area <= largest)) return true;
             MONITORINFO info = new MONITORINFO();
             info.size = Marshal.SizeOf(typeof(MONITORINFO));
             if (!GetMonitorInfoW(MonitorFromWindow(hWnd, 2), ref info)) return true;
@@ -315,8 +671,10 @@ public sealed class GcWin32GameProbe {
             double l = Math.Max(0, x / mw), t = Math.Max(0, y / mh);
             double r = Math.Min(1, (x + cw) / mw), b = Math.Min(1, (y + ch) / mh);
             if (r <= l || b <= t) return true;
-            largest = (long)cw * ch;
+            bestTier = tier;
+            largest = area;
             BestHwnd = hWnd;
+            bestClientScreen = new RECT { Left = origin.X, Top = origin.Y, Right = origin.X + cw, Bottom = origin.Y + ch };
             WindowRect = new Dictionary<string,object> {
                 {"left",l}, {"top",t}, {"right",r}, {"bottom",b},
                 {"clientWidth",cw}, {"clientHeight",ch}, {"monitorWidth",mw}, {"monitorHeight",mh},
@@ -325,6 +683,13 @@ public sealed class GcWin32GameProbe {
             return true;
         }, IntPtr.Zero);
 
+        if (BestHwnd != IntPtr.Zero) {
+            EvaluateOcclusion(bestClientScreen);
+        } else if (IconicHwnd != IntPtr.Zero) {
+            ForegroundMatch = false;
+            Occluded = true;
+        }
+
         return new bool[] { true, ready };
     }
 }
@@ -332,7 +697,7 @@ public sealed class GcWin32GameProbe {
 
         if (!('GcWin32GameProbe' -as [type])) {
             $cacheRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'GameConnector\cache' } else { $null }
-            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v6.1.dll' } else { $null }
+            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v7.0.dll' } else { $null }
             $loaded = $false
             if ($dllPath -and (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
                 try { Add-Type -LiteralPath $dllPath; $loaded = [bool]('GcWin32GameProbe' -as [type]) } catch {}
@@ -392,9 +757,36 @@ public sealed class GcWin32GameProbe {
             break
         }
         $state = $probe.Check(640, 360)
-        if ($env:GC_FOCUS_GAME -eq '1' -and $probe.BestHwnd -ne [IntPtr]::Zero) {
-            try { $probe.FocusBest() } catch {}
+        if ($Operation -eq 'focus-game') {
+            $focusRes = $probe.FocusBest()
+            $stateAfter = @([bool]($probe.BestHwnd -ne [IntPtr]::Zero -or $probe.IconicHwnd -ne [IntPtr]::Zero -or $state[0]), [bool]($probe.WindowRect -ne $null -or $state[1]))
+            @{
+                running               = $stateAfter[0]
+                windowReady           = $stateAfter[1]
+                focused               = [bool]$focusRes['focused']
+                movedToVirtualDisplay = [bool]$focusRes['movedToVirtualDisplay']
+                foregroundMatch       = [bool]$probe.ForegroundMatch
+                occluded              = [bool]$probe.Occluded
+                virtualDisplayActive  = [bool]$probe.VirtualDisplayActive
+                windowRect            = $probe.WindowRect
+                observed              = $probe.Observed()
+            } | ConvertTo-Json -Compress
+            break
         }
-        @{ running=[bool]$state[0]; windowReady=[bool]$state[1]; windowRect=$probe.WindowRect; observed=$probe.Observed() } | ConvertTo-Json -Compress
+        if ($env:GC_FOCUS_GAME -eq '1' -and ($probe.BestHwnd -ne [IntPtr]::Zero -or $probe.IconicHwnd -ne [IntPtr]::Zero)) {
+            try { $null = $probe.FocusBest() } catch {}
+        }
+        $payload = [ordered]@{
+            running     = [bool]$state[0]
+            windowReady = [bool]($probe.WindowRect -ne $null -or $state[1])
+            windowRect  = $probe.WindowRect
+            observed    = $probe.Observed()
+        }
+        if ($state[0]) {
+            $payload['foregroundMatch']      = [bool]$probe.ForegroundMatch
+            $payload['occluded']             = [bool]$probe.Occluded
+            $payload['virtualDisplayActive'] = [bool]$probe.VirtualDisplayActive
+        }
+        $payload | ConvertTo-Json -Compress
     }
 }

@@ -31,6 +31,10 @@ export interface Apollo {
   managedReady?: boolean
   hasExistingState?: boolean
   binaryPath?: string | null
+  elevated?: boolean
+  virtualDisplayApiAvailable?: boolean | null
+  lastVirtualDisplayError?: string | null
+  nonAsciiDevices?: Array<{ name: string; sanitizedName: string }>
 }
 export interface BootstrapResponse {
   mode: 'managed' | 'external_auth_needed'
@@ -78,6 +82,7 @@ const errors: Record<string,string> = {
   save_in_progress: '正在保存或初始化引擎凭据，请稍候再试。',
   shortcut_failed: '无法生成桌面快捷方式，请检查桌面目录权限与构建状态。',
   invalid_apollo_apps: 'Apollo 应用列表格式异常，未覆盖原文件。',
+  invalid_apollo_state: 'Apollo 配对状态文件格式异常，已保护原文件未做修改。',
   apollo_apps_changed: 'Apollo 应用列表已变化，请重新同步。',
   invalid_layout: '布局格式不符合要求，请检查控件和坐标。',
   layout_conflict: '布局已由其他设备更新，请重新选择布局后再试。',

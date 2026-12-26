@@ -38,7 +38,10 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     private val artemis = ArtemisBridge(app)
     private val name = runCatching { Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
         ?.takeIf { it.isNotBlank() }?.take(90) ?: Build.MODEL
-    private val pairing = AutoPairCoordinator(api, sessions, artemis, name)
+    private val apolloName = sanitizeApolloDeviceName(name).let {
+        if (it == "GamePhone") sanitizeApolloDeviceName(Build.MODEL) else it
+    }
+    private val pairing = AutoPairCoordinator(api, sessions, artemis, name, apolloName)
     val device = DeviceCapabilities.detect(app)
     private val state = MutableStateFlow(HomeState(performance = StreamPerformanceConfig.read(app)))
     val ui = state.asStateFlow()

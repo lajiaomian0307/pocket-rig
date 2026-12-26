@@ -61,6 +61,23 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
     expect(html.includes('同开同关')).toBe(runtimeMode === 'managed_child')
   }
   expect(managedHtml).toContain('重载引擎')
+  expect(managedHtml).toContain('独享虚拟屏 · 串流时自动熄灭电脑屏')
+  expect(managedHtml).toContain('双屏扩展隔离 · 保留电脑物理屏照常用')
+
+  const nonElevatedHtml = renderToStaticMarkup(<Diagnostics {...makePage({
+    credentialsConfigured: true,
+    configDir: 'E:\\Apollo\\config',
+    runtimeMode: 'managed_child',
+    elevated: false,
+    virtualDisplayApiAvailable: false,
+    lastVirtualDisplayError: 'Trying to apply display device settings. API is available: false',
+    nonAsciiDevices: [{ name: '真我GT8 Pro', sanitizedName: 'GT8 Pro' }],
+  })}/>)
+  expect(nonElevatedHtml).toContain('SudoVDA 独立虚拟屏隔离需管理员权限')
+  expect(nonElevatedHtml).toContain('relaunch-elevated.ps1')
+  expect(nonElevatedHtml).toContain('检测到非 ASCII 配对设备名')
+  expect(nonElevatedHtml).toContain('真我GT8 Pro → GT8 Pro')
+  expect(nonElevatedHtml).toContain('一键修复配对设备名（保留证书）')
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
   expect(aboutHtml).toContain('生成桌面快捷方式')

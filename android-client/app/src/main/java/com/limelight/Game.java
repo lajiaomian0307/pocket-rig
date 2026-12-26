@@ -30,11 +30,14 @@ import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.gameconnector.companion.CompanionClient;
 import com.gameconnector.companion.DeviceCredentialStore;
+import com.gameconnector.companion.GameWindowStatus;
 import com.gameconnector.companion.HostSession;
 import com.gameconnector.display.DisplayRefreshLocker;
 import com.gameconnector.display.StreamProfile;
 import com.gameconnector.hud.GameLaunchSplashOverlay;
+import com.gameconnector.hud.GameOcclusionBanner;
 import com.gameconnector.hud.HudVisibility;
+import com.gameconnector.hud.OcclusionTracker;
 import com.gameconnector.hud.PerformanceHud;
 import com.gameconnector.hud.StreamControlCallbacks;
 import com.gameconnector.hud.StreamControlDrawer;
@@ -805,22 +808,35 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 connectorPad = new GamepadSession(this, connectorHud, margins -> {
                     if (connectorDrawer != null) connectorDrawer.updateSafeArea(margins);
                     if (connectorSplash != null) connectorSplash.updateSafeArea(margins);
+                    if (occlusionBanner != null) occlusionBanner.updateSafeArea(margins);
                     return kotlin.Unit.INSTANCE;
                 });
             }
+            occlusionBanner = new GameOcclusionBanner(this, () -> {
+                if (exitMonitor != null) exitMonitor.requestFocusGame();
+            });
             connectorDrawer = new StreamControlDrawer(this, new StreamControlCallbacks() {
                 @Override public StreamViewScope scope() { return viewScope; }
                 @Override public void selectScope(StreamViewScope value) {
                     viewScope = value;
                     value.save(getSharedPreferences("gc.stream.input", MODE_PRIVATE));
+                    occlusionTracker.onScopeChanged(isGameOnly());
                     applyViewport();
+                    refreshOcclusionBanner();
+                    if (value == StreamViewScope.GAME_ONLY && exitMonitor != null) {
+                        exitMonitor.requestFocusGame();
+                    }
                 }
                 @Override public String scopeHint() {
-                    if (!isGameOnly()) return "当前显示完整电脑画面";
-                    if (gameWindow == null) return "等待游戏窗口 · 暂时显示完整电脑画面";
-                    if (gameWindow.getCoversMonitor()) return "游戏已全屏 · 自动贴合";
-                    if (viewport == null || !viewport.getCropped()) return "窗口过小 · 暂时显示完整电脑画面";
-                    return "已锁定游戏窗口 · " + gameWindow.getClientWidth() + "×" + gameWindow.getClientHeight();
+                    return OcclusionTracker.formatScopeHint(
+                            isGameOnly(),
+                            gameWindow,
+                            viewport != null && viewport.getCropped(),
+                            occlusionTracker.getOccluded()
+                    );
+                }
+                @Override public void onFocusGameWindow() {
+                    if (exitMonitor != null) exitMonitor.requestFocusGame();
                 }
                 @Override public String getGameTitle() { return gcTitle; }
                 @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
@@ -869,6 +885,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         clearConnectorButtons();
                     }
                     refreshConnectorHandle();
+                    refreshOcclusionBanner();
                 }
             });
             connectorHud.bindControlCenter(() -> {
@@ -891,8 +908,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         splashBlocking = blocking;
                         if (connectorPad != null) connectorPad.setSplashBlocking(blocking);
                         refreshConnectorHandle();
+                        refreshOcclusionBanner();
                         if (!blocking && exitMonitor != null && connectorSplash != null) {
                             exitMonitor.start(connectorSplash.getGate().getHasObservedRunning());
+                            if (isGameOnly() && occlusionTracker.getOccluded()) {
+                                exitMonitor.requestFocusGame();
+                            }
                         }
                         return kotlin.Unit.INSTANCE;
                     }
@@ -4243,6 +4264,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private StreamViewScope viewScope = StreamViewScope.GAME_ONLY;
     private WindowRect gameWindow;
     private GameViewportController viewport;
+    private final OcclusionTracker occlusionTracker = new OcclusionTracker();
+    private GameOcclusionBanner occlusionBanner;
 
     public boolean isGameOnly() { return viewScope == StreamViewScope.GAME_ONLY; }
 
@@ -4250,6 +4273,38 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         if (rect == null ? gameWindow == null : rect.similar(gameWindow)) return;
         gameWindow = rect;
         if (isGameOnly()) applyViewport();
+    }
+
+    public void updateGameWindowStatus(GameWindowStatus status) {
+        if (status == null) return;
+        updateGameWindow(status.getWindowRect());
+        boolean shouldAutoFocus = !splashBlocking && occlusionTracker.onStatus(
+                isGameOnly(),
+                status.getRunning(),
+                status.getOccluded(),
+                status.getForegroundMatch(),
+                status.getVirtualDisplayActive(),
+                android.os.SystemClock.elapsedRealtime()
+        );
+        if (shouldAutoFocus && exitMonitor != null) {
+            exitMonitor.requestFocusGame();
+        }
+        if (connectorDrawer != null && connectorDrawer.isOpen()) {
+            connectorDrawer.refreshScope();
+        }
+        refreshOcclusionBanner();
+    }
+
+    private void refreshOcclusionBanner() {
+        if (occlusionBanner == null) return;
+        boolean visible = connectorStream
+                && !exiting
+                && !splashBlocking
+                && isGameOnly()
+                && occlusionTracker.getShowBanner()
+                && (connectorDrawer == null || !connectorDrawer.isOpen())
+                && (connectorPad == null || !connectorPad.getEditing());
+        occlusionBanner.updateVisibility(visible);
     }
 
     private void applyViewport() {

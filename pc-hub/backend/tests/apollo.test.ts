@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { apolloClient } from '../src/apollo/client.js'
 import { syncApps } from '../src/apollo/apps.js'
+import { sanitizeApolloDeviceName, sanitizeApolloStateDevices } from '../src/apollo/isolation.js'
 import { Games } from '../src/games/index.js'
-import { base, fixture, temp } from './fixture.js'
+import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
 
 describe('Apollo sync ownership and backups', () => {
   it('preserves Desktop, unknown keys, foreign markers and backup bytes, skips no-op resync', async () => {
@@ -214,6 +215,10 @@ describe('V2 managed Apollo client: restart, closeApp, bootstrap and auto-reload
       managedReady: true,
       hasExistingState: false,
       binaryPath: fakeBinary, runtimeMode: 'stopped', enginePid: null,
+      elevated: false,
+      virtualDisplayApiAvailable: null,
+      lastVirtualDisplayError: null,
+      nonAsciiDevices: [],
     })
   })
 
@@ -234,5 +239,150 @@ describe('V2 managed Apollo client: restart, closeApp, bootstrap and auto-reload
     expect(second.statusCode).toBe(200)
     expect(second.json()).toEqual({ changed: false, managed: 1, reloaded: false })
     expect(restart).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('V7 ASCII EDID sanitizer, virtual display log health and lossless state migration', () => {
+  it('sanitizes arbitrary device names into 1..13 pure ASCII descriptors', () => {
+    expect(sanitizeApolloDeviceName('真我GT8 Pro')).toBe('GT8 Pro')
+    expect(sanitizeApolloDeviceName('真我 GT8 Pro')).toBe('GT8 Pro')
+    expect(sanitizeApolloDeviceName('Realme GT8 Pro 5G')).toBe('Realme GT8 Pr')
+    expect(sanitizeApolloDeviceName('RMX5200')).toBe('RMX5200')
+    expect(sanitizeApolloDeviceName('客厅手机')).toBe('GamePhone')
+    expect(sanitizeApolloDeviceName('   ---   ')).toBe('GamePhone')
+    expect(sanitizeApolloDeviceName('Realme   GT8---Pro')).toBe('Realme GT8-Pr')
+    for (const sample of ['真我GT8 Pro', '客厅手机', 'A'.repeat(40), '---Phone---', '']) {
+      const out = sanitizeApolloDeviceName(sample)
+      expect(out).toMatch(/^[A-Za-z0-9 -]{1,13}$/)
+      expect(out).not.toMatch(/^[ -]|[ -]$/)
+    }
+  })
+
+  it('reports elevation, latest sunshine.log virtual display health and migrates sunshine_state.json preserving uuid and cert', async () => {
+    const restart = vi.fn().mockResolvedValue(true)
+    const { app, cfg } = fixture({
+      isElevated: () => false,
+      apollo: { pin: async () => false, restart },
+    })
+    writeFileSync(join(cfg.dataDir, 'apollo.dpapi'), 'encrypted')
+
+    const originalState = '\uFEFF' + JSON.stringify({
+      username: 'gc_core_abcd1234',
+      password: 'hashed-password',
+      salt: 'random-salt',
+      root: {
+        uniqueid: 'host-uid-1',
+        named_devices: [
+          {
+            name: '真我GT8 Pro',
+            uuid: 'uuid-phone-1',
+            cert: '-----BEGIN CERTIFICATE-----\nCERT1\n-----END CERTIFICATE-----',
+            perm: 16777215,
+            always_use_virtual_display: true,
+          },
+          {
+            name: '客厅手机',
+            uuid: 'uuid-phone-2',
+            cert: 'CERT2',
+          },
+          {
+            name: '卧室手机',
+            uuid: 'uuid-phone-3',
+            cert: 'CERT3',
+          },
+          {
+            name: 'RMX5200',
+            uuid: 'uuid-phone-4',
+            cert: 'CERT4',
+          },
+        ],
+      },
+    }, null, 4)
+    const statePath = join(cfg.apolloDir, 'sunshine_state.json')
+    writeFileSync(statePath, originalState)
+
+    writeFileSync(join(cfg.apolloDir, 'sunshine.log'), [
+      '[2026-12-26 22:31:53.059]: Info: Display mode for client [真我GT8 Pro] requested to [1920x1080x144]',
+      '[2026-12-26 22:31:54.480]: Warning: Virtual Display creation failed, or cannot get created display name in time!',
+      '[2026-12-26 22:31:54.481]: Info: Trying to apply display device settings. API is available: false',
+    ].join('\r\n'))
+
+    const statusBefore = (await app.inject(base + '/apollo/status')).json()
+    expect(statusBefore).toMatchObject({
+      elevated: false,
+      virtualDisplayApiAvailable: false,
+      lastVirtualDisplayError: 'Virtual Display creation failed, or cannot get created display name in time!',
+      nonAsciiDevices: [
+        { name: '真我GT8 Pro', sanitizedName: 'GT8 Pro' },
+        { name: '客厅手机', sanitizedName: 'GamePhone' },
+        { name: '卧室手机', sanitizedName: 'GamePhone-2' },
+      ],
+    })
+    expect(JSON.stringify(statusBefore)).not.toContain('CERT1')
+    expect(JSON.stringify(statusBefore)).not.toContain('hashed-password')
+
+    // Paired LAN devices cannot invoke local migration endpoint
+    const headers = await pair(app)
+    expect((await app.inject({ method: 'POST', url: base + '/apollo/sanitize-devices', remoteAddress, headers })).statusCode).toBe(403)
+    expect((await app.inject({ method: 'POST', url: base + '/apollo/sanitize-devices', payload: { extra: 1 } })).statusCode).toBe(400)
+
+    const migrateRes = await app.inject({ method: 'POST', url: base + '/apollo/sanitize-devices' })
+    expect(migrateRes.statusCode).toBe(200)
+    const body = migrateRes.json()
+    expect(body).toMatchObject({
+      changed: true,
+      reloaded: true,
+      migrated: [
+        { from: '真我GT8 Pro', to: 'GT8 Pro' },
+        { from: '客厅手机', to: 'GamePhone' },
+        { from: '卧室手机', to: 'GamePhone-2' },
+      ],
+    })
+    expect(body.backup).toMatch(/^sunshine_state\.json\..+\.bak$/)
+    expect(readFileSync(join(cfg.apolloDir, body.backup), 'utf8')).toBe(originalState)
+
+    const updatedRaw = readFileSync(statePath, 'utf8')
+    expect(updatedRaw.startsWith('\uFEFF')).toBe(true)
+    const updatedDoc = JSON.parse(updatedRaw.slice(1))
+    expect(updatedDoc.username).toBe('gc_core_abcd1234')
+    expect(updatedDoc.password).toBe('hashed-password')
+    expect(updatedDoc.salt).toBe('random-salt')
+    expect(updatedDoc.root.named_devices).toEqual([
+      {
+        name: 'GT8 Pro',
+        uuid: 'uuid-phone-1',
+        cert: '-----BEGIN CERTIFICATE-----\nCERT1\n-----END CERTIFICATE-----',
+        perm: 16777215,
+        always_use_virtual_display: true,
+      },
+      { name: 'GamePhone', uuid: 'uuid-phone-2', cert: 'CERT2' },
+      { name: 'GamePhone-2', uuid: 'uuid-phone-3', cert: 'CERT3' },
+      { name: 'RMX5200', uuid: 'uuid-phone-4', cert: 'CERT4' },
+    ])
+
+    // Second run is a clean no-op
+    expect((await app.inject({ method: 'POST', url: base + '/apollo/sanitize-devices' })).json()).toEqual({
+      changed: false, backup: null, migrated: [], reloaded: false,
+    })
+    expect(restart).toHaveBeenCalledTimes(1)
+
+    // Subsequent healthy stream session in sunshine.log clears error state
+    writeFileSync(join(cfg.apolloDir, 'sunshine.log'), [
+      '[2026-12-26 22:31:53.059]: Info: Display mode for client [bad] requested to [1920x1080x144]',
+      '[2026-12-26 22:31:54.480]: Warning: Virtual Display creation failed, or cannot get created display name in time!',
+      '[2026-12-26 22:40:00.000]: Info: Display mode for client [GT8 Pro] requested to [1920x1080x144]',
+      '[2026-12-26 22:40:00.250]: Info: Trying to apply display device settings. API is available: true',
+    ].join('\r\n'))
+    expect((await app.inject(base + '/apollo/status')).json()).toMatchObject({
+      virtualDisplayApiAvailable: true,
+      lastVirtualDisplayError: null,
+      nonAsciiDevices: [],
+    })
+
+    // Malformed state fails closed without altering original bytes
+    const malformedDir = temp()
+    writeFileSync(join(malformedDir, 'sunshine_state.json'), '{broken')
+    expect(() => sanitizeApolloStateDevices(malformedDir)).toThrow('invalid_apollo_state')
+    expect(readFileSync(join(malformedDir, 'sunshine_state.json'), 'utf8')).toBe('{broken')
   })
 })
