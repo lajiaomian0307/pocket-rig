@@ -5,6 +5,7 @@ param(
     [ValidateRange(1,65535)][int]$Port=19527,
     [string]$ConfigDir=$env:GC_APOLLO_CONFIG_DIR,
     [string]$DataDir=$env:GC_DATA_DIR,
+    [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
     [string]$HighPerformanceExe
 )
 $ErrorActionPreference = 'Stop'
@@ -44,39 +45,15 @@ if (!$stream.Apollo.Count) {
     }
 } else { Write-Output "Apollo 已安装于 $($stream.Apollo -join ', ')" }
 
-$patch = [ordered]@{
-    adapter_name='NVIDIA GeForce RTX 3060 Laptop GPU'
-    encoder='nvenc'
-    hevc_mode='3'
-    av1_mode='1'
-    dd_configuration_option='ensure_primary'
-    dd_resolution_option='auto'
-    dd_refresh_rate_option='auto'
-    dd_config_revert_on_disconnect='enabled'
-}
+$patch = Get-ApolloNvencSettings -DisplayMode $DisplayMode
 Write-Output "推荐配置（$conf），虚拟屏由每款游戏的 virtual-display 开启。"
 $lines = @($patch.Keys | ForEach-Object { "$_ = $($patch[$_])" })
 Write-Output $lines
 if ($ApplyConfig -and $PSCmdlet.ShouldProcess($conf,'备份并更新 Apollo 配置')) {
     if (!$ConfigDir -and !$stream.Apollo.Count) { throw 'Install Apollo first, or specify the Apollo -ConfigDir explicitly.' }
-    if (!(Test-Path -LiteralPath $stream.ConfigDir -PathType Container)) { throw 'Initialize Apollo before patching.' }
-    $exists = Test-Path -LiteralPath $conf -PathType Leaf
-    $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
-    $keep = @($before -split '\r?\n' | Where-Object { !($_ -match '^\s*([\w-]+)\s*=' -and $patch.Contains($Matches[1])) })
-    $after = ((($keep -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine).TrimStart([char[]]"`r`n") + ($lines -join [Environment]::NewLine)) + [Environment]::NewLine
-    if ($before -cne $after) {
-        $temp = "$conf.$([guid]::NewGuid()).tmp"
-        try {
-            [IO.File]::WriteAllText($temp,$after,(New-Object Text.UTF8Encoding($false)))
-            if ($exists) {
-                $backup = "$conf.$(Get-Date -Format yyyyMMdd-HHmmss-fffffff).bak"
-                if ([IO.File]::ReadAllText($conf) -cne $before) { throw 'Configuration changed during update.' }
-                [IO.File]::Replace($temp,$conf,$backup)
-                Write-Output "原配置已备份至 $backup"
-            } else { [IO.File]::Move($temp,$conf) }
-            Write-Output '请在串流空闲时重启 Apollo 生效。'
-        } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp } }
-    }
+    $update = Update-ApolloNvencConfig -ConfigDir $stream.ConfigDir -DisplayMode $DisplayMode
+    if ($update.backup) { Write-Output "原配置已备份至 $($update.backup)" }
+    if ($update.changed) { Write-Output '请在串流空闲时重启 Apollo 生效。' }
 }
 if ($SaveCredential -and $PSCmdlet.ShouldProcess($DataDir,'保存当前 Windows 用户专属的 Apollo 凭据')) {
     $credential=Get-Credential -Message 'Apollo administrator (Windows DPAPI)'

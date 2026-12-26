@@ -29,6 +29,8 @@ class LaunchReadinessGate(
 ) {
     var decodedFrames: Int = 0
         private set
+    var hasObservedRunning = false
+        private set
     var pcRunning: Boolean = false
         private set
     var pcWindowReady: Boolean = false
@@ -52,6 +54,7 @@ class LaunchReadinessGate(
 
     fun onPcStatus(running: Boolean, windowReady: Boolean, elapsedMs: Long): GateDecision {
         pcRunning = running || windowReady
+        if (pcRunning) hasObservedRunning = true
         pcWindowReady = windowReady
         return evaluate(elapsedMs)
     }

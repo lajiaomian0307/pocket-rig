@@ -52,27 +52,48 @@ function Save-ApolloCredential {
     } finally { [Array]::Clear($bytes,0,$bytes.Length) }
 }
 
+function Get-ApolloNvencSettings {
+    param(
+        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
+        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
+    )
+    return [ordered]@{
+        adapter_name=$AdapterName
+        encoder='nvenc'
+        hevc_mode='3'
+        av1_mode='1'
+        dd_configuration_option=$(if ($DisplayMode -eq 'virtual_only') { 'ensure_only_display' } else { 'ensure_primary' })
+        dd_resolution_option='auto'
+        dd_refresh_rate_option='auto'
+        dd_config_revert_on_disconnect='enabled'
+    }
+}
+
 function Update-ApolloNvencConfig {
     param(
         [Parameter(Mandatory)][string]$ConfigDir,
+        [switch]$DisplayOnly,
+        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
     )
     if ($ConfigDir -notmatch '^[a-zA-Z]:\\') { throw 'ConfigDir must be an absolute local path.' }
     if (!(Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw 'Apollo config directory does not exist.' }
     $conf = Join-Path $ConfigDir 'sunshine.conf'
-    $patch = [ordered]@{
-        adapter_name=$AdapterName
-        encoder='nvenc'
-        hevc_mode='3'
-        av1_mode='1'
-        dd_configuration_option='ensure_primary'
-        dd_resolution_option='auto'
-        dd_refresh_rate_option='auto'
-        dd_config_revert_on_disconnect='enabled'
+    $patch = Get-ApolloNvencSettings -DisplayMode $DisplayMode -AdapterName $AdapterName
+    if ($DisplayOnly) {
+        $patch = [ordered]@{ dd_configuration_option=$patch.dd_configuration_option; dd_config_revert_on_disconnect='enabled' }
     }
     $lines = @($patch.Keys | ForEach-Object { "$_ = $($patch[$_])" })
     $exists = Test-Path -LiteralPath $conf -PathType Leaf
     $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
+    if ($DisplayOnly) {
+        $unchanged = $true
+        foreach ($key in $patch.Keys) {
+            $entries = [regex]::Matches($before, "(?im)^[ \t]*$key[ \t]*=[ \t]*([^\s#]+)")
+            if ($entries.Count -ne 1 -or $entries[0].Groups[1].Value -cne $patch[$key]) { $unchanged = $false }
+        }
+        if ($unchanged) { return [pscustomobject]@{ changed=$false; backup=$null } }
+    }
     $keep = @($before -split '\r?\n' | Where-Object { !($_ -match '^\s*([\w-]+)\s*=' -and $patch.Contains($Matches[1])) })
     $after = ((($keep -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine).TrimStart([char[]]"`r`n") + ($lines -join [Environment]::NewLine)) + [Environment]::NewLine
     if ($before -ceq $after) { return [pscustomobject]@{ changed=$false; backup=$null } }

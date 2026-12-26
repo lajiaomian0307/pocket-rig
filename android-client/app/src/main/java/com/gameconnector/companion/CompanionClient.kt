@@ -53,7 +53,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
         val timeoutMs = when {
             path == "health" || path.endsWith("/status") -> 2500L
-            path == "stream/stop" -> 4500L
+            path == "stream/stop" -> 3000L
             else -> null
         }
         val client = if (timeoutMs != null) http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else http
@@ -142,14 +142,16 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         with(it.asJsonObject) { Check(string("id"), string("status"), string("summary")) }
     }
 
-    fun stopStream(s: HostSession): Boolean {
-        val response = request(s.ip, s.port, "stream/stop", s.deviceToken, JsonObject(), "POST")
+    @JvmOverloads fun stopStream(s: HostSession, gameId: String? = null): Boolean {
+        val body = JsonObject().apply { gameId?.let { addProperty("gameId", id(it)) } }
+        val response = request(s.ip, s.port, "stream/stop", s.deviceToken, body, "POST")
         return JsonParser.parseString(response.decodeToString()).asJsonObject.flag("stopped")
     }
 
     fun gameStatus(s: HostSession, gameId: String): GameWindowStatus {
         val cleanId = id(gameId)
         val obj = get(s, "games/$cleanId/status").asJsonObject
+        require(obj.get("probeFailed")?.asBoolean != true && obj.string("gameId") == cleanId)
         val stage = obj.string("stage")
         require(stage in setOf("idle", "launching", "ready"))
         val checked = obj.get("checkedAt")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L

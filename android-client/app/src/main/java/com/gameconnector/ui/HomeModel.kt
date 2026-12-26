@@ -9,8 +9,8 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gameconnector.companion.*
-import com.gameconnector.display.DisplayAspectMode
-import com.gameconnector.display.QualityPreset
+import com.gameconnector.display.DeviceCapabilities
+import com.gameconnector.display.StreamPerformanceConfig
 import com.gameconnector.gamepad.LayoutRepository
 import com.gameconnector.gamepad.LayoutTemplates
 import com.gameconnector.gamepad.SyncStatus
@@ -26,10 +26,8 @@ data class HomeState(
     val host: HostSession? = null,
     val connected: Boolean = false,
     val games: List<LibraryGame> = emptyList(),
-    val presets: List<QualityPreset> = QualityPreset.defaults,
+    val performance: StreamPerformanceConfig,
     val checks: List<Check> = emptyList(),
-    val selected: String,
-    val aspectMode: DisplayAspectMode = DisplayAspectMode.DEFAULT,
     val progress: String = "",
     val notice: String = ""
 )
@@ -41,15 +39,8 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     private val name = runCatching { Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
         ?.takeIf { it.isNotBlank() }?.take(90) ?: Build.MODEL
     private val pairing = AutoPairCoordinator(api, sessions, artemis, name)
-    private val prefs = app.getSharedPreferences("gc.quality", 0)
-    val gt8 = QualityPreset.isGt8(name, Build.MODEL, Build.DEVICE, Build.PRODUCT)
-    private val default = if (gt8) QualityPreset.defaults.first() else QualityPreset.defaults.last()
-    private val state = MutableStateFlow(
-        HomeState(
-            selected = prefs.getString("preset", null) ?: default.id,
-            aspectMode = DisplayAspectMode.read(app),
-        )
-    )
+    val device = DeviceCapabilities.detect(app)
+    private val state = MutableStateFlow(HomeState(performance = StreamPerformanceConfig.read(app)))
     val ui = state.asStateFlow()
     private val launches = Channel<Intent>(Channel.BUFFERED)
     val intents = launches.receiveAsFlow()
@@ -124,27 +115,20 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         state.update {
             HomeState(
                 host = host,
-                selected = it.selected,
-                aspectMode = it.aspectMode,
+                performance = it.performance,
                 progress = "正在读取游戏库…",
             )
         }
         checkIdentity(host)
         val games = api.games(host)
         state.update { it.copy(connected = true, games = games, notice = warning.orEmpty()) }
-        val presets = runCatching { api.presets(host) }.getOrDefault(QualityPreset.defaults)
         val checks = runCatching { api.doctor(host) }.getOrDefault(emptyList())
-        state.update { it.copy(presets = presets, checks = checks) }
+        state.update { it.copy(checks = checks) }
     }
 
-    fun select(preset: QualityPreset) {
-        prefs.edit().putString("preset", preset.id).apply()
-        state.update { it.copy(selected = preset.id) }
-    }
-
-    fun selectAspect(mode: DisplayAspectMode) {
-        DisplayAspectMode.save(app, mode)
-        state.update { it.copy(aspectMode = mode) }
+    fun configure(config: StreamPerformanceConfig) {
+        config.save(app)
+        state.update { it.copy(performance = config) }
     }
 
     suspend fun templates() = withContext(Dispatchers.IO) { LayoutTemplates.read(app).all }
@@ -170,8 +154,8 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         val host = requireNotNull(snapshot.host)
         checkIdentity(host)
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
-        val quality = snapshot.presets.firstOrNull { it.id == snapshot.selected } ?: default
-        launches.send(artemis.stream(host, current, quality, snapshot.aspectMode))
+        val quality = snapshot.performance.resolve(device)
+        launches.send(artemis.stream(host, current, quality, snapshot.performance.aspect))
     }
 
     suspend fun loadIcon(session: HostSession, game: LibraryGame): Bitmap? = withContext(Dispatchers.IO) {

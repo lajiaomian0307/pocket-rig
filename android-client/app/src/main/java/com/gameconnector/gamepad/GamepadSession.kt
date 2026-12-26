@@ -18,6 +18,8 @@ class GamepadSession(
     private val onSafeAreaChanged: ((Margins) -> Unit)? = null,
 ) {
     val output = GamepadOutput()
+    val mouse = GamepadMouseController(output, { game.showMouseHint(it) }, { game.toggleKeyboard() })
+    init { output.mouse = mouse }
     private val content = game.findViewById<FrameLayout>(android.R.id.content)
     private val pad = GamepadView(game, output)
     private var editor: LayoutEditorOverlay? = null

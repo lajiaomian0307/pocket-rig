@@ -1,5 +1,5 @@
 import Fastify from 'fastify'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   bootstrapCore,
@@ -28,6 +28,7 @@ interface Dependencies {
   apollo?: ApolloClient
   apolloRoots?: string[]
   bootstrapExec?: BootstrapExec
+  closeGame?: (game: GameEntry) => Promise<boolean>
   gameStatus?: (game: GameEntry) => Promise<GameStatus>
   createShortcut?: () => Promise<{ shortcutPath: string; created: boolean }>
   doctor?: Pick<Doctor, 'report' | 'fix'>
@@ -44,6 +45,9 @@ function object(properties: object, required = Object.keys(properties)) {
   return { type: 'object', additionalProperties: false, required, properties }
 }
 const gameParams = object({ gameId: id })
+const isStop = ajv.compile<{ gameId?: string }>(object({ gameId: id }, []))
+const isDisplay = ajv.compile<{ mode: 'virtual_only' | 'keep_physical' }>(
+  object({ mode: { enum: ['virtual_only', 'keep_physical'] } }))
 const isEmptyBody = ajv.compile<Record<string, never>>(object({}))
 const isClaim = ajv.compile<Claim>(object({
   pairToken: { type: 'string', maxLength: 128 }, deviceId: text, deviceName: text, model: text,
@@ -84,7 +88,9 @@ export function buildApp(deps: Dependencies = {}) {
   const pairing = new Pairing(cfg, now, ips)
   const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
   const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
-  const statusChecker = deps.gameStatus ?? createGameStatusChecker(now)
+  const probe = createGameStatusChecker(now)
+  const statusChecker = deps.gameStatus ?? probe
+  const closeGame = deps.closeGame ?? probe.closeGame
   const layouts = new Layouts(cfg.dataDir, id => games.list().find(g => g.id === id)?.defaultLayoutId)
   const doctor = deps.doctor ?? new Doctor(cfg)
   const mdns = discovery(cfg, pairing.hostId, ips)
@@ -196,11 +202,33 @@ export function buildApp(deps: Dependencies = {}) {
         throw new ApiError(502, 'apollo_unreachable')
       }
     })
+    api.get('/apollo/display-mode', local, async () => {
+      const file = join(cfg.apolloDir, 'sunshine.conf')
+      const content = existsSync(file) ? readFileSync(file, 'utf8') : ''
+      const rawValue = /^[ \t]*dd_configuration_option[ \t]*=[ \t]*([^\s#]+)/im.exec(content)?.[1] ?? null
+      return { mode: rawValue === 'ensure_only_display' ? 'virtual_only' : 'keep_physical', rawValue }
+    })
+    api.post('/apollo/display-mode', local, async req => {
+      assertNoParams(undefined, req.query)
+      if (!isDisplay(req.body)) throw new ApiError(400, 'invalid_display_mode')
+      const { mode } = req.body
+      const result = await powershell('windows-bridge.ps1',
+        { GC_APOLLO_CONFIG_DIR: cfg.apolloDir, GC_DISPLAY_MODE: mode }, ['set-display-mode'])
+      const changed = JSON.parse(result).changed === true
+      const reloaded = changed && existsSync(credentialFile) && apollo.restart
+        ? await apollo.restart().catch(() => false) : false
+      return { mode, changed, reloaded }
+    })
     api.post('/stream/stop', shared, async req => {
-      assertNoParams(req.body, req.query)
+      assertNoParams(undefined, req.query)
+      const body = req.body === undefined ? {} : req.body
+      if (!isStop(body)) throw new ApiError(400, 'unexpected_parameters')
+      const game = body.gameId && games.list().find(entry => entry.id === body.gameId)
+      if (body.gameId && !game) throw new ApiError(404, 'unknown_game')
       if (!apollo.closeApp) throw new ApiError(502, 'apollo_unreachable')
       try {
-        return { stopped: await apollo.closeApp() }
+        const stopped = await apollo.closeApp()
+        return { stopped, gameClosed: game ? await closeGame(game).catch(() => false) : false }
       } catch {
         throw new ApiError(502, 'apollo_unreachable')
       }

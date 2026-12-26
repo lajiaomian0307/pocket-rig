@@ -10,6 +10,7 @@ export interface GameStatus {
   running: boolean
   windowReady: boolean
   stage: GameStage
+  probeFailed?: boolean
   checkedAt: number
 }
 
@@ -24,38 +25,60 @@ export function createGameStatusChecker(
 ) {
   const inflight = new Map<string, Promise<GameStatus>>()
 
-  return async function checkGameStatus(game: GameEntry): Promise<GameStatus> {
+  // Never accept process identifiers from HTTP. Only the bridge can establish
+  // that an instance descended from the registered launcher before Apollo closed it.
+  const observed = new Map<string, string>()
+  function target(game: GameEntry) {
     const exe = localPath(game.executable)
     const cwd = localPath(game.workingDir)
     if (!/\.exe$/i.test(exe) || /^(cmd|powershell|pwsh|mshta|wscript|cscript|rundll32)\.exe$/i.test(basename(exe))) {
       throw new ApiError(400, 'invalid_game_target')
     }
-    const existing = inflight.get(game.id)
+    const key = JSON.stringify([game.id, exe, cwd])
+    return { key, env: { GC_GAME_EXE: exe, GC_GAME_WORKDIR: cwd, GC_GAME_OBSERVED: observed.get(key) ?? '' } }
+  }
+
+  async function closeGame(game: GameEntry) {
+    if (process.platform !== 'win32') return false
+    const { env } = target(game)
+    const result = await run('windows-bridge.ps1', env, ['close-game'], undefined, AbortSignal.timeout(4000))
+    return JSON.parse(result).closed === true
+  }
+
+  async function checkGameStatus(game: GameEntry): Promise<GameStatus> {
+    const { key, env } = target(game)
+    const existing = inflight.get(key)
     if (existing) return existing
 
     const task = (async (): Promise<GameStatus> => {
       try {
         const raw = await run(
           'windows-bridge.ps1',
-          { GC_GAME_EXE: exe, GC_GAME_WORKDIR: cwd },
+          env,
           ['game-status'],
           undefined,
           AbortSignal.timeout(timeoutMs),
         )
-        const parsed = JSON.parse(raw) as { running?: unknown; windowReady?: unknown }
+        const parsed = JSON.parse(raw) as { running?: unknown; windowReady?: unknown; observed?: unknown }
+        if (typeof parsed.running !== 'boolean') throw Error('Invalid probe')
         const running = parsed.running === true
+        if (running && Array.isArray(parsed.observed) && parsed.observed.length) {
+          const instances = parsed.observed.filter(id => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id))
+          observed.set(key, instances.slice(0, 128).join(','))
+        } else if (!running) observed.delete(key)
         const windowReady = running && parsed.windowReady === true
         const stage: GameStage = !running ? 'idle' : windowReady ? 'ready' : 'launching'
         return { gameId: game.id, running, windowReady, stage, checkedAt: now() }
       } catch {
         // Bound single probe within 1.5s without failing or stalling concurrent callers.
-        return { gameId: game.id, running: false, windowReady: false, stage: 'idle', checkedAt: now() }
+        return { gameId: game.id, probeFailed: true, running: false, windowReady: false, stage: 'idle', checkedAt: now() }
       }
     })().finally(() => {
-      inflight.delete(game.id)
+      inflight.delete(key)
     })
 
-    inflight.set(game.id, task)
+    inflight.set(key, task)
     return task
   }
+  return Object.assign(checkGameStatus, { closeGame })
 }

@@ -71,19 +71,20 @@ class HomeTest {
         assertEquals(initialTop + 108, scroll.paddingTop)
         assertEquals(initialBottom + 48, scroll.paddingBottom)
 
-        // Select 2K 120Hz preset and 16:9 original aspect mode, then recreate to verify persistence
-        root.descendants().filterIsInstance<TextView>()
-            .first { it.text.contains("2K 满血原画") }
-            .let { (it.parent.parent as View).performClick() }
-        root.descendants().first { it.contentDescription == DisplayAspectMode.RATIO_16_9.title }.performClick()
+        assertFalse(root.descendants().filterIsInstance<TextView>().any { it.text.contains("2K 满血原画") })
+        root.descendants().filterIsInstance<TextView>().first { it.text.startsWith("调节") }.performClick()
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        fun click(title: String) = dialog.window!!.decorView.descendants().filterIsInstance<TextView>()
+            .first { it.text == title }.performClick()
+        click("自定义")
+        click(DisplayAspectMode.RATIO_16_9.shortTitle)
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
-
         assertEquals(DisplayAspectMode.RATIO_16_9, DisplayAspectMode.read(activity))
-        assertEquals("gt8_pro_native", activity.getSharedPreferences("gc.quality", 0).getString("preset", null))
-
+        assertFalse(com.gameconnector.display.StreamPerformanceConfig.read(activity).autoMax)
         controller.recreate()
         val recreatedRoot = controller.get().findViewById<ViewGroup>(android.R.id.content)
-        assertTrue(recreatedRoot.descendants().first { it.contentDescription == DisplayAspectMode.RATIO_16_9.title }.isSelected)
+        assertTrue(recreatedRoot.descendants().filterIsInstance<TextView>().any { it.text.contains("16:9 适配") })
         controller.pause().stop().destroy()
     }
 

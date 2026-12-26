@@ -52,6 +52,10 @@ public class NvConnection {
     private final boolean isMonkey;
     private volatile com.gameconnector.gamepad.GamepadOutput connectorOutput;
 
+    public boolean hasConnectorOutput() {
+        return connectorOutput != null;
+    }
+
     public void setConnectorOutput(com.gameconnector.gamepad.GamepadOutput output) {
         connectorOutput = output;
     }

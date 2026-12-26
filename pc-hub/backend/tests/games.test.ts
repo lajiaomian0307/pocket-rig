@@ -1,3 +1,5 @@
+import { copyFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -6,17 +8,22 @@ import { Games } from '../src/games/index.js'
 import { parseSource, readShortcut, selectSource } from '../src/games/windows.js'
 import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
 
-const path = 'D:\\Games\\Longshot'
-const shortcut = join(path, 'Longshot.lnk')
 describe('Windows import', () => {
-  it.runIf(process.platform === 'win32' && existsSync(shortcut))('reads actual Longshot shortcut, caches PNG and serves it to the paired device', async () => {
+  it.runIf(process.platform === 'win32')('reads isolated shortcut, caches PNG and serves it to the paired device', async () => {
+    const path = temp()
+    const shortcut = join(path, 'Longshot.lnk')
+    const target = join(path, 'LongshotLauncher.exe')
+    copyFileSync(join(process.env.SystemRoot!, 'System32', 'notepad.exe'), target)
+    execFileSync('powershell.exe', ['-NoProfile', '-Command',
+      '$l=(New-Object -ComObject WScript.Shell).CreateShortcut($env:GC_LINK); $l.TargetPath=$env:GC_TARGET; $l.WorkingDirectory=$env:GC_DIR; $l.Arguments="--play isolated"; $l.Save()'],
+    { windowsHide: true, env: { ...process.env, GC_LINK: shortcut, GC_TARGET: target, GC_DIR: path } })
     const { app, cfg } = fixture()
     const before = readFileSync(shortcut)
     expect(selectSource(path)).toBe(shortcut)
     const link = await readShortcut(shortcut)
     expect(link.TargetPath).toBe(join(path, 'LongshotLauncher.exe'))
     expect(link.WorkingDirectory).toBe(path)
-    expect(link.Arguments).toMatch(/^--play D:\\Games\\Longshot\\Longshot\\data\\versions\\\S+ --profile D:\\Games\\Longshot\\Longshot\\data\\profiles\\default --launcher-home D:\\Games\\Longshot\\Longshot\\data$/)
+    expect(link.Arguments).toBe('--play isolated')
     const start = await app.inject({ method: 'POST', url: base + '/games/import', payload: { path } })
     expect(start.statusCode).toBe(200)
     const game = start.json()

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
 import { api, timeText, type BootstrapResponse, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
@@ -55,6 +55,16 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
     })
   }
 
+  const [displayMode, setDisplayMode] = useState('')
+  useEffect(() => {
+    if (busy) return
+    let active = true
+    api<{ mode: string; rawValue: string | null }>('/apollo/display-mode')
+      .then(res => { if (active) setDisplayMode(res.rawValue ? res.mode : '') })
+      .catch(() => { if (active) setResult('无法读取显示配置') })
+    return () => { active = false }
+  }, [hub, busy])
+
   function reloadEngine() {
     setResult('')
     void run(async () => {
@@ -85,6 +95,24 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       </section>
       <section className="panel bind">
         <h2><ShieldCheck className={managed ? 'accent' : ''}/>内置串流引擎状态</h2>
+        <fieldset className="display-mode" disabled={busy}>
+          <legend>电脑屏幕显示模式</legend>
+          {([
+            ['virtual_only', '串流时自动熄灭电脑屏（仅后台虚拟屏 · 推荐）'],
+            ['keep_physical', '保留电脑物理屏同时显示'],
+          ] as const).map(([mode, label]) => <label key={mode}>
+            <input type="radio" name="display-mode" value={mode} checked={displayMode === mode}
+              onChange={() => {
+                void run(async () => {
+                  const res = await api<{ changed: boolean; reloaded: boolean }>('/apollo/display-mode', 'POST', { mode })
+                  setDisplayMode(mode)
+                  return res.reloaded ? '显示模式已生效' : res.changed ? '已保存，请重载引擎生效' : '显示模式未变更'
+                })
+              }}/>
+            {label}
+          </label>)}
+          <small>切换时将尝试重载引擎，请在串流空闲时操作。断开后自动恢复电脑屏幕。</small>
+        </fieldset>
         {managed ? <>
           <span className="badge ok"><ShieldCheck/>✓ 串流引擎已一体化托管（自动配对 · 自动重载）</span>
           <p>手机扫码后自动完成底层证书配对；导入或编辑游戏同步时自动热重载引擎，全程无需打开 47990 网页。</p>

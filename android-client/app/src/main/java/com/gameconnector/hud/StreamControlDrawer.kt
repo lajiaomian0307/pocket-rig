@@ -36,6 +36,11 @@ interface StreamControlCallbacks {
     fun onSwitchGamepadTemplate()
     fun onToggleSoftKeyboard()
     fun onSelectMouseMode()
+    fun isTouchMouse(): Boolean = false
+    fun isPadMouse(): Boolean = false
+    fun togglePadMouse() {}
+    fun autoExit(): Boolean = true
+    fun toggleAutoExit() {}
     fun onDisconnectOnly()
     fun onQuitGameAndDisconnect()
     fun onDrawerVisibilityChanged(open: Boolean) {}
@@ -59,6 +64,8 @@ class StreamControlDrawer(
     private val telemetryPrimary: TextView
     private val telemetrySecondary: TextView
     private val scaleButtons = linkedMapOf<ScaleMode, LinearLayout>()
+    private lateinit var mouseBadge: TextView
+    private lateinit var exitBadge: TextView
     private lateinit var hudStatusBadge: TextView
     private var safeMargins = SafeAreaInsetsHelper.Margins(0, 0, 0, 0)
 
@@ -241,6 +248,15 @@ class StreamControlDrawer(
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         drawerCard.addView(row2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
+        drawerCard.addView(buildToolTile(R.drawable.ic_gc_gamepad, "手柄鼠标模式", "", { mouseBadge = it }) {
+            close(true)
+            callbacks.togglePadMouse()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        drawerCard.addView(buildToolTile(R.drawable.ic_gc_settings, "游戏退出后自动返回首页", "", { exitBadge = it }) {
+            callbacks.toggleAutoExit()
+            refreshModes()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
         // 4. Prominent Session Exit Area
         drawerCard.addView(sectionLabel("会话与退出"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
@@ -348,7 +364,7 @@ class StreamControlDrawer(
         val themed = ContextThemeWrapper(context, R.style.ConnectorTheme)
         MaterialAlertDialogBuilder(themed)
             .setTitle("键盘与鼠标控制")
-            .setItems(arrayOf("呼出系统软键盘（输入文字）", "切换触控鼠标模式（点击启动器弹窗）")) { _, which ->
+            .setItems(arrayOf("呼出系统软键盘（输入文字）", if (callbacks.isTouchMouse()) "关闭触控鼠标 · 恢复游戏隔离" else "开启触控鼠标 · 直点电脑画面")) { _, which ->
                 close(immediate = true)
                 if (which == 0) callbacks.onToggleSoftKeyboard()
                 else callbacks.onSelectMouseMode()
@@ -416,7 +432,13 @@ class StreamControlDrawer(
         hudStatusBadge.setTextColor(if (visibleNow) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED)
     }
 
+    private fun refreshModes() {
+        mouseBadge.text = if (callbacks.isPadMouse()) "手柄鼠标模式" else "游戏模式"
+        exitBadge.text = if (callbacks.autoExit()) "已开启" else "已关闭"
+    }
+
     fun open() {
+        refreshModes()
         if (isOpen) return
         isOpen = true
         refreshScaleSelection()

@@ -61,10 +61,7 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var nearbyText: TextView
     private lateinit var libraryCountBadge: TextView
     private lateinit var librarySection: LinearLayout
-    private lateinit var deckPresetsArea: LinearLayout
-    private lateinit var aspectSegmentsArea: LinearLayout
-    private lateinit var aspectDescText: TextView
-
+    private lateinit var summary: TextView
     private var pulseAnimator: ValueAnimator? = null
     private var previous: HomeState? = null
     private val iconJobs = mutableListOf<Job>()
@@ -245,47 +242,74 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildDisplayControlDeck(): LinearLayout {
-        return column().apply {
-            background = ConnectorDesign.cardDrawable(
-                this@HomeActivity,
-                ConnectorDesign.BG_SURFACE,
-                ConnectorDesign.BORDER_SUBTLE,
-                20
-            )
-            val pad = dp(16)
-            setPadding(pad, pad, pad, pad)
-
-            // Deck Header
-            addView(row().apply {
-                addView(label("画质与画面比例", 17.5f, ConnectorDesign.TEXT_PRIMARY, true), flex())
-                if (model.gt8) {
-                    addView(TextView(this@HomeActivity).apply {
-                        text = "真我 GT8 Pro 专属调校"
-                        textSize = 11.5f
-                        setTextColor(ConnectorDesign.EMERALD)
-                        setTypeface(typeface, Typeface.BOLD)
-                        setPadding(dp(10), dp(4), dp(10), dp(4))
-                        background = ConnectorDesign.pillDrawable(this@HomeActivity, ConnectorDesign.EMERALD_SOFT, 0x441CE8A5)
-                    })
-                }
+    private fun buildDisplayControlDeck() = row().apply {
+        background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 20)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        addView(column().apply {
+            addView(label("性能与画面", 12f, ConnectorDesign.TEXT_MUTED).apply {
+                val icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_hud)?.mutate()
+                icon?.setBounds(0, 0, dp(14), dp(14))
+                icon?.setTint(ConnectorDesign.EMERALD)
+                compoundDrawablePadding = dp(6)
+                setCompoundDrawablesRelative(icon, null, null, null)
             })
+            summary = label("", 13f, ConnectorDesign.TEXT_PRIMARY, true).apply { maxLines = 1 }
+            addView(summary, spaced(3))
+        }, flex())
+        addView(label("调节  ›", 14f, ConnectorDesign.EMERALD, true).apply {
+            setPadding(dp(8), dp(10), dp(4), dp(10))
+            setOnClickListener { showPerformanceSettings() }
+        })
+        installPressScale()
+        setOnClickListener { showPerformanceSettings() }
+    }
 
-            addView(label("画质档位", 12.5f, ConnectorDesign.TEXT_MUTED, true), spaced(14))
-            deckPresetsArea = column()
-            addView(deckPresetsArea, spaced(8))
-
-            addView(label("画面比例（串流中亦可按返回键实时切换）", 12.5f, ConnectorDesign.TEXT_MUTED, true), spaced(16))
-            aspectSegmentsArea = row().apply {
-                background = ConnectorDesign.cardDrawable(this@HomeActivity, 0xCC090E1A.toInt(), ConnectorDesign.BORDER_SUBTLE, 15)
-                val inner = dp(4)
-                setPadding(inner, inner, inner, inner)
+    private fun showPerformanceSettings() {
+        var draft = model.ui.value.performance
+        val device = model.device
+        val panel = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
+        fun renderOptions() {
+            panel.removeAllViews()
+            val quality = draft.resolve(device)
+            panel.addView(label("${device.nativeWidth} × ${device.nativeHeight}  ·  ${quality.bitrateMbps} Mbps", 13f, ConnectorDesign.TEXT_MUTED))
+            fun choices(title: String, labels: List<String>, current: Int, choose: (Int) -> Unit) {
+                panel.addView(label(title, 14f, ConnectorDesign.TEXT_PRIMARY, true), spaced(16))
+                labels.indices.chunked(3).forEach { group ->
+                    val bar = row()
+                    group.forEachIndexed { index, i ->
+                        val selected = current == i
+                        bar.addView(label(labels[i], 12f, if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY, true).apply {
+                            gravity = Gravity.CENTER
+                            minHeight = dp(48)
+                            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED,
+                                if (selected) ConnectorDesign.EMERALD else ConnectorDesign.BORDER_SUBTLE, 12)
+                            setOnClickListener { choose(i); renderOptions() }
+                        }, flex(index > 0))
+                    }
+                    panel.addView(bar, spaced(8))
+                }
             }
-            addView(aspectSegmentsArea, spaced(8))
-
-            aspectDescText = label("", 12.5f, ConnectorDesign.TEXT_MUTED, false)
-            addView(aspectDescText, spaced(9))
+            choices("性能模式", listOf("自动满血", "自定义"), if (draft.autoMax) 0 else 1) {
+                draft = draft.copy(autoMax = it == 0)
+            }
+            if (!draft.autoMax) {
+                choices("清晰度", device.heights.map {
+                    when (it) { 900 -> "流畅 900p"; 1080 -> "高清 1080p"; else -> "满血原画 ${it}p" }
+                }, device.heights.indexOf(quality.height)) { draft = draft.copy(height = device.heights[it]) }
+                choices("帧率上限", device.supportedRefreshRates.map { "${it}Hz" },
+                    device.supportedRefreshRates.indexOf(quality.fps)) { draft = draft.copy(fps = device.supportedRefreshRates[it]) }
+            }
+            choices("画面比例", DisplayAspectMode.entries.map { it.shortTitle }, draft.aspect.ordinal) {
+                draft = draft.copy(aspect = DisplayAspectMode.entries[it])
+            }
         }
+        renderOptions()
+        dialog()
+            .setTitle("显示与性能设置")
+            .setBackground(ConnectorDesign.cardDrawable(this, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 24))
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("取消", null)
+            .setPositiveButton("应用") { _, _ -> model.configure(draft) }.show()
     }
 
     private fun openScanner() {
@@ -334,19 +358,14 @@ class HomeActivity : AppCompatActivity() {
         renderHeaderStatus(state, busy)
         renderBanners(state, busy)
 
-        val activePreset = state.presets.firstOrNull { it.id == state.selected } ?: state.presets.first()
-        if (previous?.presets != state.presets || previous?.selected != state.selected) {
-            renderQualityPresets(state)
-        }
-        if (previous?.aspectMode != state.aspectMode || previous?.selected != state.selected || previous?.presets != state.presets) {
-            renderAspectSelector(state, activePreset)
-        }
+        val activePreset = state.performance.resolve(model.device)
+        val mode = if (state.performance.autoMax) "自动满血" else "${activePreset.height}p"
+        summary.text = "$mode · ${activePreset.fps}Hz · ${state.performance.aspect.shortTitle}"
         if (
             previous?.games != state.games ||
             previous?.host != state.host ||
             previous?.connected != state.connected ||
-            previous?.selected != state.selected ||
-            previous?.aspectMode != state.aspectMode
+            previous?.performance != state.performance
         ) {
             renderGamesGallery(state, activePreset)
         }
@@ -432,104 +451,6 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderQualityPresets(state: HomeState) {
-        deckPresetsArea.removeAllViews()
-        val container = if (wide) row() else deckPresetsArea
-        if (wide) deckPresetsArea.addView(container)
-
-        state.presets.forEachIndexed { i, preset ->
-            val chosen = preset.id == state.selected
-            val tile = column().apply {
-                background = ConnectorDesign.cardDrawable(
-                    this@HomeActivity,
-                    fillColor = if (chosen) ConnectorDesign.BG_SURFACE_ACTIVE else ConnectorDesign.BG_SURFACE_ELEVATED,
-                    strokeColor = if (chosen) ConnectorDesign.BORDER_EMERALD else ConnectorDesign.BORDER_SUBTLE,
-                    radiusDp = 15
-                )
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                isSelected = chosen
-                isFocusable = true
-
-                val titleRow = row()
-                if (chosen) {
-                    titleRow.addView(ImageView(this@HomeActivity).apply {
-                        setImageResource(R.drawable.ic_gc_check)
-                        setColorFilter(ConnectorDesign.EMERALD)
-                    }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
-                }
-                val badgeSuffix = if (i == 0) " · 竞技推荐" else ""
-                titleRow.addView(
-                    label(
-                        preset.name + badgeSuffix,
-                        14.5f,
-                        if (chosen) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY,
-                        true
-                    ),
-                    flex()
-                )
-                addView(titleRow)
-
-                val hdrLabel = if (preset.hdr) " · HDR10" else ""
-                addView(
-                    label("${preset.fps} FPS  ·  ${preset.bitrateMbps} Mbps  ·  HEVC$hdrLabel", 12.5f, ConnectorDesign.TEXT_MUTED, false),
-                    spaced(4)
-                )
-                installPressScale()
-                setOnClickListener { model.select(preset) }
-            }
-            if (wide) {
-                container.addView(tile, flex(i > 0))
-            } else {
-                container.addView(tile, spaced(if (i > 0) 8 else 0))
-            }
-        }
-    }
-
-    private fun renderAspectSelector(state: HomeState, activePreset: QualityPreset) {
-        aspectSegmentsArea.removeAllViews()
-        val modes = listOf(
-            DisplayAspectMode.RATIO_16_9 to R.drawable.ic_gc_aspect_16_9,
-            DisplayAspectMode.FULL_STRETCH to R.drawable.ic_gc_aspect_stretch,
-            DisplayAspectMode.NATIVE_WIDE to R.drawable.ic_gc_aspect_wide,
-        )
-        modes.forEachIndexed { idx, (mode, iconRes) ->
-            val selected = state.aspectMode == mode
-            val tab = column().apply {
-                gravity = Gravity.CENTER
-                contentDescription = mode.title
-                isSelected = selected
-                isClickable = true
-                isFocusable = true
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                if (selected) {
-                    background = ConnectorDesign.cardDrawable(
-                        this@HomeActivity,
-                        ConnectorDesign.BG_SURFACE_ACTIVE,
-                        ConnectorDesign.BORDER_EMERALD,
-                        12
-                    )
-                }
-                addView(ImageView(this@HomeActivity).apply {
-                    setImageResource(iconRes)
-                    setColorFilter(if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED)
-                }, LinearLayout.LayoutParams(dp(19), dp(19)))
-                addView(
-                    label(
-                        mode.shortTitle,
-                        12.5f,
-                        if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY,
-                        true
-                    ).apply { gravity = Gravity.CENTER },
-                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
-                )
-                installPressScale()
-                setOnClickListener { model.selectAspect(mode) }
-            }
-            aspectSegmentsArea.addView(tab, flex(idx > 0))
-        }
-        aspectDescText.text = state.aspectMode.describeFor(activePreset)
-    }
-
     private fun renderGamesGallery(state: HomeState, activePreset: QualityPreset) {
         iconJobs.forEach { it.cancel() }
         iconJobs.clear()
@@ -564,7 +485,7 @@ class HomeActivity : AppCompatActivity() {
 
         // Featured Hero Showcase Card for the primary game
         val heroGame = state.games.first()
-        librarySection.addView(buildHeroGameCard(session, heroGame, activePreset, state.aspectMode))
+        librarySection.addView(buildHeroGameCard(session, heroGame, activePreset, state.performance.aspect))
 
         // Adaptive grid for remaining games
         val rest = state.games.drop(1)

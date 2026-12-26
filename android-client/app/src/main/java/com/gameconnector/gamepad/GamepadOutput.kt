@@ -18,6 +18,20 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
     MoonBridge.sendMultiControllerInput(player, mask, frame.buttons, frame.lt.toByte(), frame.rt.toByte(),
         axis(frame.left.x), axis(frame.left.y), axis(frame.right.x), axis(frame.right.y))
 }) {
+    var mouse: GamepadMouseController? = null
+
+    @Synchronized fun mouseMode(value: Boolean) {
+        if (mouse == null || mouse?.active == value) return
+        if (value) {
+            send(0, activeMask, PadFrame.ZERO)
+            for (index in 1..15) if (activeMask.toInt() and (1 shl index) != 0)
+                send(index.toShort(), activeMask, PadFrame.ZERO)
+        }
+        sent = PadFrame.ZERO
+        mouse?.setMode(value)
+        if (!enabled) mouse?.pause()
+    }
+
     private var enabled = false
     private var physical = PadFrame.ZERO
     private var virtual = PadFrame.ZERO
@@ -39,7 +53,7 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
     }
 
     @Synchronized fun passThrough(mask: Short): Boolean {
-        if (!enabled || mode != InputMode.PHYSICAL_ACTIVE) return false
+        if (mouse != null || !enabled || mode != InputMode.PHYSICAL_ACTIVE) return false
         activeMask = mask
         return true
     }
@@ -49,6 +63,9 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
             reset()
             for (index in 1..15) if (activeMask.toInt() and (1 shl index) != 0)
                 send(index.toShort(), activeMask, PadFrame.ZERO)
+        }
+        if (enabled != value) {
+            if (value) mouse?.resume() else mouse?.pause()
         }
         enabled = value
     }
@@ -71,8 +88,9 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
         activeMask = (mask.toInt() or 1).toShort()
         val frame = PadFrame(buttons, lt.toInt() and 255, rt.toInt() and 255,
             Point(lx / 32767.0, ly / 32767.0), Point(rx / 32767.0, ry / 32767.0))
-        if (player.toInt() != 0) send(player, activeMask, frame)
-        else {
+        if (player.toInt() != 0) {
+            if (mouse?.active != true) send(player, activeMask, frame)
+        } else {
             physical = frame
             emit()
         }
@@ -83,6 +101,11 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
             physical == PadFrame.ZERO -> virtual
             virtual == PadFrame.ZERO -> physical
             else -> physical.merged(virtual)
+        }
+        if (mouse?.accept(merged) == true) {
+            if (sent != PadFrame.ZERO) send(0, activeMask, PadFrame.ZERO)
+            sent = PadFrame.ZERO
+            return
         }
         if (force || sent != merged || previousMask != activeMask) {
             send(0, activeMask, merged)

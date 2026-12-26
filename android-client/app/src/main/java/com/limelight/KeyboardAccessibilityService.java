@@ -26,6 +26,7 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         //主要解决系统自带快捷键在pc端无法使用问题 home键 scancode=172 code- 3
         if (Game.instance != null && Game.instance.connected && !BLACKLIST_KEYS.contains(keyCode)) {
 
+            if (Game.instance.consumeConnectorBack(event)) return true;
             if (action == KeyEvent.ACTION_DOWN) {
                 //fix 小米平板esc键按钮映射错误 KEYCODE_BACK=4
                 if(event.getScanCode()==1){

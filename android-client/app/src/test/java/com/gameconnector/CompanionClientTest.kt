@@ -95,6 +95,12 @@ class CompanionClientTest {
         assertEquals("/api/v1/games/game_longshot_01/status", statusReq.path)
         assertEquals("Bearer $secret", statusReq.getHeader("Authorization"))
 
+        respond("""{"stopped":true,"gameClosed":true}""")
+        assertTrue(api.stopStream(session(), "game_longshot_01"))
+        assertEquals("""{"gameId":"game_longshot_01"}""", server.takeRequest().body.readUtf8())
+        assertThrows(IllegalArgumentException::class.java) { api.stopStream(session(), "../evil") }
+        respond("""{"gameId":"game_longshot_01","stage":"idle","probeFailed":true,"running":false,"windowReady":false}""")
+        assertThrows(IllegalArgumentException::class.java) { api.gameStatus(session(), "game_longshot_01") }
         assertThrows(IllegalArgumentException::class.java) { api.gameStatus(session(), "../evil") }
         respond("""{"error":"apollo_unreachable"}""", 502)
         assertEquals(502, assertThrows(HubFailure::class.java) { api.stopStream(session()) }.code)

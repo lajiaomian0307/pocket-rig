@@ -369,7 +369,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
         connectorStream = StreamProfile.apply(getIntent(), prefConfig);
-        if (connectorStream) prefConfig.onscreenController = false;
+        if (connectorStream) {
+            prefConfig.onscreenController = false;
+            prefConfig.mouseEmulation = false;
+            prefConfig.enableBackMenu = false;
+            getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+                @Override public void handleOnBackPressed() { localBack(); }
+            });
+        }
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
         if (prefConfig.fullScreen) {
@@ -781,6 +788,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             connectorHud = new PerformanceHud(this, true);
             decoderRenderer.setPerformanceHud(connectorHud);
             if (gcHostId != null && gcGameId != null) {
+                exitMonitor = new com.gameconnector.hud.ExitMonitor(this, gcHostId, gcGameId);
                 connectorPad = new GamepadSession(this, connectorHud, margins -> {
                     if (connectorDrawer != null) connectorDrawer.updateSafeArea(margins);
                     if (connectorSplash != null) connectorSplash.updateSafeArea(margins);
@@ -811,14 +819,26 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     toggleKeyboard();
                 }
                 @Override public void onSelectMouseMode() {
-                    selectMouseMode(Game.this);
+                    touchMouse = !touchMouse;
+                    applyMouseMode(touchMouse ? 1 : 4);
+                }
+                @Override public boolean isTouchMouse() { return touchMouse; }
+                @Override public boolean isPadMouse() {
+                    return connectorPad != null && connectorPad.getMouse().getActive();
+                }
+                @Override public void togglePadMouse() {
+                    if (connectorPad != null) connectorPad.getOutput().mouseMode(!isPadMouse());
+                }
+                @Override public boolean autoExit() { return exitMonitor != null && exitMonitor.getEnabled(); }
+                @Override public void toggleAutoExit() {
+                    if (exitMonitor != null) exitMonitor.setEnabled(!autoExit());
                 }
                 @Override public void onDisconnectOnly() {
                     stopConnection();
                     finish();
                 }
                 @Override public void onQuitGameAndDisconnect() {
-                    quitConnectorGameAndDisconnect(gcHostId);
+                    quitConnectorGameAndDisconnect(gcHostId, gcGameId);
                 }
                 @Override public void onDrawerVisibilityChanged(boolean open) {
                     if (connectorPad != null) connectorPad.setDrawerOpen(open);
@@ -842,6 +862,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     vDisplay,
                     blocking -> {
                         if (connectorPad != null) connectorPad.setSplashBlocking(blocking);
+                        if (!blocking && exitMonitor != null && connectorSplash != null) {
+                            exitMonitor.start(connectorSplash.getGate().getHasObservedRunning());
+                        }
                         return kotlin.Unit.INSTANCE;
                     }
             );
@@ -932,7 +955,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
             // Initialize touch contexts based on preferences
             // The mouse mode preference is also read in PreferenceConfiguration to set the boolean flags
-            initMouseMode();
+            if (connectorStream) applyMouseMode(4); else initMouseMode();
         }
 
         if (!connectorStream && prefConfig.onscreenController) {
@@ -2172,6 +2195,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        if (consumeConnectorBack(event)) return true;
         if (connectorPad != null && connectorPad.getEditing()) return true;
         if (connectorDrawer != null && connectorDrawer.isOpen()) return true;
         // Pass-through virtual navigation keys
@@ -2265,14 +2289,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
-        if (connectorPad != null && connectorPad.getEditing()) {
-            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) connectorPad.back();
-            return true;
-        }
-        if (connectorDrawer != null && connectorDrawer.isOpen()) {
-            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) connectorDrawer.close(false);
-            return true;
-        }
+        if (consumeConnectorBack(event)) return true;
+        if (connectorPad != null && connectorPad.getEditing()) return true;
+        if (connectorDrawer != null && connectorDrawer.isOpen()) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2345,6 +2364,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public boolean handleKeyMultiple(KeyEvent event) {
+        if (consumeConnectorBack(event)) return true;
         // We can receive keys from a software keyboard that don't correspond to any existing
         // KEYCODE value. Android will give those to us as an ACTION_MULTIPLE KeyEvent.
         //
@@ -2908,6 +2928,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
     public boolean handleMotionEvent(View view, MotionEvent event) {
+        if (exiting || blockTouch(connectorStream, touchMouse, event)) return true;
         if (connectorPad != null && connectorPad.getEditing()) return true;
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
@@ -3592,6 +3613,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        if (exitMonitor != null) exitMonitor.stop();
         if (connectorPad != null) connectorPad.connection(false);
         if (connecting || connected) {
             connecting = connected = false;
@@ -3707,6 +3729,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
+        if (connectorStream) runOnUiThread(() -> {
+            if (exitMonitor != null) exitMonitor.stop();
+            if (connectorPad != null) connectorPad.connection(false);
+        });
+        if (exiting) return;
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
@@ -3715,6 +3742,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (exiting) return;
                 // Let the display go to sleep now
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -4156,32 +4184,98 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         streamContainer.invalidate();
     }
 
-    private void quitConnectorGameAndDisconnect(final String hostId) {
+    private com.gameconnector.hud.ExitMonitor exitMonitor;
+    private volatile boolean exiting;
+    private boolean touchMouse;
+    private android.widget.TextView mouseHint;
+
+    public void showMouseHint(boolean active) {
+        if (isFinishing() || isDestroyed() || exiting) return;
+        if (mouseHint == null) {
+            mouseHint = new android.widget.TextView(this);
+            mouseHint.setText("手柄鼠标模式 · 左摇杆移动 · A左键 · B右键 · 按返回退出");
+            mouseHint.setTextColor(0xff1ce8a5);
+            mouseHint.setTextSize(11);
+            mouseHint.setSingleLine();
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xc0111a2b);
+            bg.setCornerRadius(80);
+            mouseHint.setBackground(bg);
+            mouseHint.setPadding(26, 10, 26, 10);
+            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                    -2, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+            lp.topMargin = (int)(12 * getResources().getDisplayMetrics().density);
+            addContentView(mouseHint, lp);
+        }
+        mouseHint.setVisibility(active ? View.VISIBLE : View.GONE);
+        android.widget.Toast.makeText(this, active ? "手柄鼠标模式" : "游戏模式", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    public static boolean blockTouch(boolean connector, boolean mouse, MotionEvent event) {
+        return connector && !mouse && (event.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)
+                || event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER);
+    }
+
+    public static boolean localBackKey(boolean connector, KeyEvent event) {
+        return connector && event.getKeyCode() == KeyEvent.KEYCODE_BACK &&
+                !event.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
+    }
+
+    boolean consumeConnectorBack(KeyEvent event) {
+        if (exiting) return true;
+        if (!localBackKey(connectorStream, event)) return false;
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) localBack();
+        return true;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return consumeConnectorBack(event) || super.dispatchKeyEvent(event);
+    }
+
+    private void localBack() {
+        if (exiting) return;
+        if (connectorPad != null && connectorPad.getEditing()) connectorPad.back();
+        else if (connectorDrawer != null && connectorDrawer.isOpen()) connectorDrawer.close(false);
+        else if (connectorPad != null && connectorPad.getMouse().getActive()) connectorPad.getOutput().mouseMode(false);
+        else if (connectorDrawer != null) connectorDrawer.open();
+    }
+
+    public void quitConnectorGameAndDisconnect(final String hostId, final String gameId) {
+        if (exiting || isFinishing() || isDestroyed()) return;
+        exiting = true;
+        if (exitMonitor != null) exitMonitor.stop();
+        if (connectorPad != null) connectorPad.connection(false);
+        android.widget.TextView curtain = new android.widget.TextView(this);
+        curtain.setBackgroundColor(0xff070b14);
+        curtain.setTextColor(0xff1ce8a5);
+        curtain.setText("正在安全退出游戏并恢复电脑屏幕…");
+        curtain.setGravity(android.view.Gravity.CENTER);
+        curtain.setClickable(true);
+        addContentView(curtain, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        final Runnable done = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            stopConnection();
+            finish();
+        };
+        curtain.postDelayed(done, 3000);
         final Context appCtx = getApplicationContext();
         new Thread(() -> {
             try {
                 HostSession session = new DeviceCredentialStore(appCtx).read();
-                if (session != null && (hostId == null || hostId.equals(session.getHostId()))) {
-                    new CompanionClient().stopStream(session);
+                if (session != null && session.getHostId().equals(hostId)) {
+                    new CompanionClient().stopStream(session, gameId);
                 }
             } catch (Exception ignored) {
-                // Never block returning to the mobile library if the host network drops.
+                // The local disconnect still completes offline.
+            } finally {
+                runOnUiThread(done);
             }
-        }).start();
-        stopConnection();
-        finish();
+        }, "ConnectorStop").start();
     }
 
     @Override
     public void onBackPressed() {
-        if (connectorPad != null && connectorPad.getEditing()) {
-            connectorPad.back();
-            return;
-        }
-        if (connectorStream && connectorDrawer != null) {
-            connectorDrawer.handleBackPressed();
-            return;
-        }
+        if (connectorStream) { localBack(); return; }
         if(prefConfig.enableBackMenu){
             showGameMenu(null);
             return;
