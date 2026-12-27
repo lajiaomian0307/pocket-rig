@@ -365,6 +365,23 @@ public static class GcDisplay {
         return Read();
     }
 
+    public static object RestoreSinglePhysical() {
+        var view = new View();
+        if (view.v == null) return view.Report();
+        if (view.p == null) {
+            Restore();
+            view = new View();
+        }
+        Require(view.p != null);
+        var paths = new [] { ChooseModes(view.p.path) };
+        const uint supplied = 0x20, allowChanges = 0x400, validate = 0x40, apply = 0x80;
+        Check(SetDisplayConfig(1, paths, 0, null, supplied | allowChanges | validate));
+        var live = new View();
+        Require(live.p != null && live.p.path.target.Same(view.p.path.target));
+        Check(SetDisplayConfig(1, paths, 0, null, supplied | allowChanges | apply));
+        return Read();
+    }
+
     static string WindowMonitor(IntPtr hwnd) {
         var monitor = new Monitor { size = Marshal.SizeOf(typeof(Monitor)) };
         Require(GetMonitorInfo(MonitorFromWindow(hwnd, 0), ref monitor));

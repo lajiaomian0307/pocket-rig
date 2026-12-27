@@ -37,8 +37,8 @@ it.runIf(process.platform === 'win32')('splits a projected clone through the lap
     virtualDisplayWidth: 2560, virtualDisplayHeight: 1440, virtualDisplayHz: 144,
     physicalRect: { left: 2560, top: 0, right: 5120, bottom: 1600 } }
   expect(run('projected')).toMatchObject(expected)
-  expect(existsSync(join(cache, 'GcDisplay.v8.1.dll'))).toBe(true)
-  expect(readdirSync(cache)).toEqual(['GcDisplay.v8.1.dll'])
+  expect(existsSync(join(cache, 'GcDisplay.v9.dll'))).toBe(true)
+  expect(readdirSync(cache)).toEqual(['GcDisplay.v9.dll'])
   unlinkSync(cs) // A fresh process must be able to load the warm cache without csc.
   expect(run('virtual')).toMatchObject(expected)
   expect(run('native')).toMatchObject(expected)
@@ -55,3 +55,12 @@ it.runIf(process.platform === 'win32')('falls back to an in-memory bridge when t
   expect(run('projected', 'display-topology').topology).toBe('cloned')
   expect(existsSync(cache)).toBe(false)
 })
+
+it.runIf(process.platform === 'win32')('validates and applies only the physical path during emergency restore', () => {
+  const { run } = isolatedBridge()
+  expect(run('single-restore', 'restore-single-physical')).toMatchObject({
+    topology: 'single_physical', physicalActive: true, virtualActive: false,
+    physicalRect: { left: 0, top: 0, right: 2560, bottom: 1600 },
+  })
+  expect(() => run('single-denied', 'restore-single-physical')).toThrow(/Display\s+API failed/)
+}, 20000)

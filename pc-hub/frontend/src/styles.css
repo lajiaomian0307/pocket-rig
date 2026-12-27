@@ -76,6 +76,15 @@ header strong { font-size: 1.07rem; min-width: 0 }
 .signals>*+* { border-left: 1px solid #455d77 }
 .signals>*:last-child { padding-right: 0 }
 .signals a:hover, a.badge:hover { color: var(--mint) }
+.telemetry-strip {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .55rem 1rem;
+  padding: .65rem var(--pad); border-bottom: 1px solid var(--border); flex: none;
+  background: linear-gradient(100deg,#0e202f,#0d1829); font-size: .83rem;
+}
+.telemetry-metric,.telemetry-display { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem .7rem }
+.telemetry-metric>svg { color: var(--mint) }
+.telemetry-values { color: var(--muted); font-variant-numeric: tabular-nums }
+.telemetry-display .compact { white-space: nowrap }
 main { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #2a415d transparent }
 .content { margin: auto; max-width: 2050px; padding: 0 var(--pad) 2.75rem }
 .heading { padding-block: 2.1rem }
@@ -90,6 +99,22 @@ main { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #2a415d transpar
 .discovery h2+div { color: #c3dae5 }
 .discovery .primary { margin-top: 2.1rem; font-size: 1.12rem }
 .library { min-height: 75vh }
+.library-search { display: flex; align-items: center; gap: .65rem; margin-bottom: 1.2rem; color: var(--muted) }
+.library-search input { width: min(100%,26rem); margin: 0 }
+.scan-results { max-height: min(42vh,27rem); overflow-y: auto; overscroll-behavior: contain }
+.scan-result {
+  display: flex; align-items: center; justify-content: space-between; gap: .7rem;
+  padding: .75rem .1rem; border-bottom: 1px solid var(--border);
+}
+.scan-result label { flex: 1; min-width: 0; margin: 0 }
+.scan-result label span { min-width: 0 }
+.scan-result small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.discovery-actions { flex-wrap: wrap }
+.encoding-choices { display: flex; flex-wrap: wrap; gap: .5rem }
+.encoding-choices label { border: 1px solid var(--border); border-radius: .55rem; padding: .45rem .65rem }
+.encoding-choices label:has(:checked) { background: #12362f; border-color: #318c76; color: var(--mint) }
+.autostart-card { display: grid; gap: .65rem }
+.autostart-card code { overflow-wrap: anywhere }
 .game-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap: 1.2rem }
 .panel { min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.55rem }
 .game { display: flex; flex-direction: column; gap: 1.4rem; justify-content: space-between }

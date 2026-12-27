@@ -1,5 +1,5 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','close-game','display-topology','ensure-extended-display','restore-physical-primary','relocate-game-to-virtual')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','scan-shortcuts','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','set-encoding-profile','close-game','display-topology','ensure-extended-display','restore-physical-primary','restore-single-physical','relocate-game-to-virtual')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 function Import-DisplayBridge {
@@ -8,7 +8,7 @@ function Import-DisplayBridge {
     if ($env:LOCALAPPDATA) {
         $cacheRoot = Join-Path $env:LOCALAPPDATA 'GameConnector\cache'
         # Bump the DLL version whenever windows-display.cs changes.
-        $dllPath = Join-Path $cacheRoot 'GcDisplay.v8.1.dll'
+        $dllPath = Join-Path $cacheRoot 'GcDisplay.v9.dll'
         $tmpDll = $null
         try {
             if (!(Test-Path -LiteralPath $dllPath -PathType Leaf)) {
@@ -51,6 +51,25 @@ switch ($Operation) {
     'restore-physical-primary' {
         Import-DisplayBridge
         [GcDisplay]::Restore() | ConvertTo-Json -Depth 4 -Compress
+    }
+    'restore-single-physical' {
+        Import-DisplayBridge
+        [GcDisplay]::RestoreSinglePhysical() | ConvertTo-Json -Depth 4 -Compress
+    }
+    'scan-shortcuts' {
+        [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
+        $paths = [Console]::In.ReadToEnd() | ConvertFrom-Json
+        if ($paths.Count -gt 200) { throw 'Too many shortcuts.' }
+        $shell = New-Object -ComObject WScript.Shell
+        $found = @(foreach ($path in $paths) {
+            if ($path -isnot [string] -or $path -notmatch '^[a-z]:[\\/].+\.lnk$' -or $path.Substring(2) -match '[:\x00-\x1f]') { continue }
+            try {
+                if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                $link = $shell.CreateShortcut($path)
+                @{ path=$path; executable=$link.TargetPath; workingDir=$link.WorkingDirectory }
+            } catch { }
+        })
+        ConvertTo-Json -InputObject $found -Compress
     }
     'service-running' {
         $service = Get-Service -Name ApolloService -ErrorAction SilentlyContinue
@@ -99,7 +118,7 @@ switch ($Operation) {
         try { [Text.Encoding]::UTF8.GetString($bytes) }
         finally { [Array]::Clear($bytes,0,$bytes.Length) }
     }
-    { $_ -in 'hide-tray','apply-nvenc','set-display-mode' } {
+    { $_ -in 'hide-tray','apply-nvenc','set-display-mode','set-encoding-profile' } {
         $cfgDir = $env:GC_APOLLO_CONFIG_DIR
         if (!$cfgDir -or $cfgDir -notmatch '^[a-zA-Z]:[\\/]' -or $cfgDir -match '[\x00-\x1f"<>|*]') {
             throw 'Invalid Apollo config directory.'
@@ -113,6 +132,12 @@ switch ($Operation) {
             if ($env:GC_DISPLAY_MODE -cnotin 'virtual_only','keep_physical') { throw 'Invalid display mode.' }
             . "$PSScriptRoot\windows-common.ps1"
             Update-ApolloNvencConfig -ConfigDir $cfgDir -DisplayOnly -DisplayMode $env:GC_DISPLAY_MODE | ConvertTo-Json -Compress
+            break
+        }
+        if ($Operation -eq 'set-encoding-profile') {
+            if ($env:GC_ENCODING_PROFILE -cnotin 'ultra_low_latency','balanced_2k144','cinema_hq') { throw 'Invalid encoding profile.' }
+            . "$PSScriptRoot\windows-common.ps1"
+            Update-ApolloNvencConfig -ConfigDir ([IO.Path]::GetFullPath($cfgDir)) -EncodingProfile $env:GC_ENCODING_PROFILE | ConvertTo-Json -Compress
             break
         }
         $nv = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass = 'Display'" -ErrorAction SilentlyContinue |

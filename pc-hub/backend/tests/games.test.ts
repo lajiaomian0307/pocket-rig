@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ajv, schema } from '../src/core.js'
+import { ajv, powershell, schema } from '../src/core.js'
 import { Games } from '../src/games/index.js'
 import { parseSource, readShortcut, selectSource } from '../src/games/windows.js'
 import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
@@ -24,6 +24,8 @@ describe('Windows import', () => {
     expect(link.TargetPath).toBe(join(path, 'LongshotLauncher.exe'))
     expect(link.WorkingDirectory).toBe(path)
     expect(link.Arguments).toBe('--play isolated')
+    const scan = JSON.parse(await powershell('windows-bridge.ps1', {}, ['scan-shortcuts'], JSON.stringify([shortcut])))
+    expect(scan).toEqual([{ path: shortcut, executable: target, workingDir: path }])
     const start = await app.inject({ method: 'POST', url: base + '/games/import', payload: { path } })
     expect(start.statusCode).toBe(200)
     const game = start.json()

@@ -4,6 +4,9 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { ApiError, atomicWrite } from '../../core.js'
 import type { GameEntry } from '../index.js'
 import type { GameStatus } from '../status.js'
+import { UnrealIniAdapter } from './unreal.js'
+
+export { UnrealIniAdapter }
 
 export interface StreamRenderTarget { width: number; height: number; fps: number; borderlessFullscreen?: boolean }
 interface Detection { targetPath: string }
@@ -150,7 +153,7 @@ export class LongshotTomlAdapter implements GameConfigAdapter {
 export class GameConfigAdapterRegistry {
   private readonly dir: string
   constructor(dataDir: string, private games: () => GameEntry[], private status: (game: GameEntry) => Promise<GameStatus>,
-              private adapters: GameConfigAdapter[] = [new LongshotTomlAdapter()]) {
+              private adapters: GameConfigAdapter[] = [new LongshotTomlAdapter(), new UnrealIniAdapter()]) {
     this.dir = join(dataDir, basename(dataDir) === 'runtime' ? '' : 'runtime', 'config-backups')
   }
 
@@ -180,7 +183,7 @@ export class GameConfigAdapterRegistry {
   async restoreForGame(id: string) {
     if (!this.pending(id)) return { restored: false }
     const game = this.games().find(g => g.id === id)
-    const saved = backup(this.dir, id)
+    const saved = JSON.parse(readFileSync(file(this.dir, id), 'utf8'))
     const adapter = this.adapters.find(a => a.id === saved.adapterId)
     if (!game || !adapter || adapter.detect(game)?.targetPath !== saved.targetPath) throw Error('Backup mismatch')
     return adapter.restore(id, this.dir)

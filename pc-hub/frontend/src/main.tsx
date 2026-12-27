@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { Cpu, Gamepad2, Monitor, Activity, Settings, Smartphone, Gamepad, X, LoaderCircle } from 'lucide-react'
-import { api, type Hub, type Page, type Device, type Doctor, type Health } from './api'
+import { api, type Hub, type Page, type Device, type Doctor, type Health, type HostTelemetry } from './api'
+import { TelemetryStrip } from './ui'
 import { Library } from './Library'
 import { Pair } from './Pair'
 import { Diagnostics, About } from './Diagnostics'
@@ -24,6 +25,7 @@ function App() {
   const [online, setOnline] = useState<boolean>()
   const [message, notify] = useState('')
   const [failure, setFailure] = useState(false)
+  const [telemetry, setTelemetry] = useState<HostTelemetry>()
   const lock = useRef(false)
   const revision = useRef(0)
   const tab = tabs.find(t => t.id === route) ?? tabs[0]!
@@ -93,6 +95,19 @@ function App() {
     const timer = setTimeout(() => notify(''), failure ? 9000 : 4500)
     return () => clearTimeout(timer)
   }, [message, failure])
+  useEffect(() => {
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function poll() {
+      try {
+        const state = await api<HostTelemetry>('/host/telemetry')
+        if (active) setTelemetry(state)
+      } catch { if (active) setTelemetry(undefined) }
+      finally { if (active) timer = setTimeout(poll, 2200) }
+    }
+    void poll()
+    return () => { active = false; clearTimeout(timer) }
+  }, [])
 
   const gpu = hub.doctor?.checks.find(c => c.id === 'gpu_nvenc')
   const mode = hub.apollo?.runtimeMode
@@ -118,6 +133,11 @@ function App() {
           <a href="#pair"><Smartphone/>已配对 {hub.devices.length} 台</a>
         </div>
       </header>
+      <TelemetryStrip telemetry={telemetry} busy={busy} restore={() => void run(async () => {
+        await api('/display/restore', 'POST')
+        setTelemetry(previous => previous && { ...previous, display: { topology: 'single_physical' } })
+        return '已恢复电脑单屏显示。'
+      })}/>
       <main><div className="content">
         <tab.view hub={hub} run={run} reload={reload} scan={scan} busy={busy} scanning={scanning}/>
       </div></main>

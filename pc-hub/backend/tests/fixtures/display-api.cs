@@ -1,6 +1,6 @@
 // Inlined into GcDisplay in place of all native declarations by windows-display.test.ts.
     static readonly string scenario = Environment.GetEnvironmentVariable("GC_MOCK_SCENARIO");
-    static bool split, validated, tested;
+    static bool split, validated, tested, single;
     static int settling, rejected;
     static DevMode panel = new DevMode { width=2560, height=1600, hz=165 };
     static DevMode monitor = new DevMode { x=2560, width=1920, height=1080, hz=60 };
@@ -14,6 +14,11 @@
             target=new Endpoint { adapter=luid, id=target } };
     }
     static int QueryDisplayConfig(uint flags, ref uint n, Path[] paths, ref uint m, Mode[] modes, IntPtr ptr) {
+        if (single && flags != 1) {
+            n = 1;
+            paths[0] = Route(16611, 0, 4357, 1);
+            return 0;
+        }
         bool extended = split && settling-- <= 0;
         bool idd = extended && scenario == "native";
         paths[0] = Route(16611, extended && scenario != "virtual" && !idd ? 1u : 0u, 4357, 1);
@@ -35,6 +40,17 @@
         return 0;
     }
     static int SetDisplayConfig(uint count, Path[] paths, uint m, Mode[] modes, uint flags) {
+        if (count == 1) {
+            Require(paths[0].target.id == 4357 && paths[0].flags == 1 && m == 0 && modes == null);
+            if (flags == 0x460) {
+                if (scenario == "single-denied") return 1610;
+                validated = true;
+            } else {
+                Require(flags == 0x4a0 && validated);
+                single = true;
+            }
+            return 0;
+        }
         if (count == 0) {
             Require(rejected > 0 && paths == null && m == 0 && modes == null && (flags == 0x44 || flags == 0x84));
             if (scenario == "rejected") return 1610;

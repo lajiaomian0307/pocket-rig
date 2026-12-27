@@ -4,6 +4,25 @@ export interface Game {
   id: string; name: string; sourcePath: string; iconUrl: string | null; executable: string
   args: string; workingDir: string; launchMode: 'cmd' | 'detached'; apolloAppName: string
   defaultLayoutId: string; useVirtualDisplay: boolean; apolloManaged: boolean
+  lastPlayedAt?: number; playCount?: number
+}
+export type EncodingProfile = 'ultra_low_latency' | 'balanced_2k144' | 'cinema_hq'
+export interface HostTelemetry {
+  gpu: { name: string; utilPercent: number; tempC: number; vramUsedMb: number; vramTotalMb: number } | null
+  cpuLoadPercent: number | null
+  memory: { usedMb: number; totalMb: number }
+  display: { topology: 'single_physical' | 'extended' | 'cloned' | 'virtual_only' | 'unknown'
+    virtualDisplayWidth?: number; virtualDisplayHeight?: number; virtualDisplayHz?: number }
+  activeGame: { id: string; name: string } | null
+  encodingProfile: EncodingProfile | null
+}
+export interface GameCandidate {
+  source: 'steam' | 'epic' | 'shortcut' | 'longshot'
+  name: string; path: string; executable: string; workingDir: string; alreadyImported: boolean
+}
+export interface BatchImport {
+  imported: Game[]; failures: Array<{ path: string; error: string }>
+  sync?: SyncApolloResponse; syncError?: string
 }
 export interface Device { deviceName: string; deviceId: string; model: string; pairedAt: number }
 export interface Preset {
@@ -98,6 +117,8 @@ const errors: Record<string,string> = {
   firewall_requires_admin: '防火墙设置需要管理员权限，请使用窗口中的 PowerShell 命令。',
   check_apollo_install_and_permissions: '请确认已安装并初始化 Apollo，且当前用户可以写入配置目录。',
   doctor_unavailable: '体检暂不可用，请检查 Windows PowerShell。',
+  display_restore_failed: '无法确认电脑单屏已恢复，请检查物理屏幕连接和管理员权限。',
+  encoding_profile_failed: '无法写入编码预设，请检查 Apollo 配置目录和写入权限。',
 }
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api/v1' + path, {

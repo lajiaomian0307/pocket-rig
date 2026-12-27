@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { ajv, ApiError, atomicWrite, root, schema, Table } from '../core.js'
 import { extractIcon, localPath, parseSource, selectSource } from './windows.js'
 import { syncApps } from '../apollo/apps.js'
+import type { GameCandidate } from './scanner.js'
 
 export interface GameEntry {
   id: string
@@ -22,6 +23,8 @@ export interface GameEntry {
   defaultLayoutId: string
   createdAt: number
   updatedAt: number
+  lastPlayedAt?: number
+  playCount?: number
 }
 
 export type Edit = Partial<Pick<GameEntry, 'name' | 'args' | 'workingDir' | 'launchMode' |
@@ -46,12 +49,17 @@ export class Games {
     return readFileSync(this.iconFile(id))
   }
 
-  async import(input: string) {
+  async import(input: string, discovered?: GameCandidate) {
     const path = selectSource(input)
-    const find = (rows: GameEntry[]) => rows.find(g => g.sourcePath.toLowerCase() === path.toLowerCase())
+    const find = (rows: GameEntry[], executable = discovered?.executable) => rows.find(g =>
+      g.sourcePath.toLowerCase() === path.toLowerCase() ||
+      Boolean(executable && g.executable.toLowerCase() === executable.toLowerCase()))
     const existing = find(this.list())
     if (existing) return existing
     const { iconLocation, ...parsed } = await parseSource(path)
+    if (discovered && (parsed.executable.toLowerCase() !== localPath(discovered.executable).toLowerCase() ||
+        parsed.workingDir.toLowerCase() !== localPath(discovered.workingDir).toLowerCase()))
+      throw new ApiError(409, 'discovered_target_changed')
     if (!statSync(parsed.executable, { throwIfNoEntry: false })?.isFile()) throw new ApiError(404, 'missing_executable')
     let png: Buffer | undefined
     for (const candidate of new Set([iconLocation, parsed.executable])) {
@@ -59,10 +67,11 @@ export class Games {
       try { png = await this.icon(localPath(candidate)); break } catch { /* optional cover */ }
     }
     const rows = this.list()
-    const concurrent = find(rows)
+    const concurrent = find(rows, discovered ? parsed.executable : undefined)
     if (concurrent) return concurrent
     const id = 'game_' + randomUUID()
     const now = Date.now()
+    if (discovered) parsed.name = discovered.name.trim().slice(0, 256)
     const game: GameEntry = {
       ...parsed, id, createdAt: now, updatedAt: now, adaptGameConfig: true, apolloManaged: true, apolloAppName: parsed.name,
       launchMode: 'detached', useVirtualDisplay: true, iconPath: null,
@@ -76,6 +85,15 @@ export class Games {
     }
     this.table.write([...rows, game])
     return game
+  }
+
+  recordPlay(id: string, timestamp: number) {
+    const rows = this.list()
+    const game = rows.find(row => row.id === id)
+    if (!game) throw new ApiError(404, 'unknown_game')
+    game.lastPlayedAt = Math.max(game.lastPlayedAt ?? 0, timestamp)
+    game.playCount = (game.playCount ?? 0) + 1
+    this.table.write(rows)
   }
 
   edit(id: string, patch: Edit) {

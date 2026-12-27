@@ -64,8 +64,22 @@ function Save-ApolloCredential {
 function Get-ApolloNvencSettings {
     param(
         [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
-        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
+        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU',
+        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq')][string]$EncodingProfile
     )
+    if ($EncodingProfile) {
+        $preset = switch ($EncodingProfile) {
+            'ultra_low_latency' { '1' }
+            'balanced_2k144' { '2' }
+            'cinema_hq' { '4' }
+        }
+        return [ordered]@{
+            encoder='nvenc'; hevc_mode='3'; nvenc_preset=$preset
+            nvenc_twopass=$(if ($preset -eq '1') { 'disabled' } else { 'quarter_res' })
+            nvenc_spatial_aq=$(if ($preset -eq '4') { 'enabled' } else { 'disabled' })
+            fec_percentage='20'; min_threads='2'
+        }
+    }
     return [ordered]@{
         adapter_name=$AdapterName
         encoder='nvenc'
@@ -84,7 +98,8 @@ function Update-ApolloNvencConfig {
         [switch]$DisplayOnly,
         [switch]$TrayOnly,
         [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
-        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
+        [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU',
+        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq')][string]$EncodingProfile
     )
     if ($ConfigDir -notmatch '^[a-zA-Z]:\\') { throw 'ConfigDir must be an absolute local path.' }
     if (!(Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw 'Apollo config directory does not exist.' }
@@ -94,28 +109,68 @@ function Update-ApolloNvencConfig {
         $patch = [ordered]@{ dd_configuration_option=$patch.dd_configuration_option; dd_config_revert_on_disconnect='enabled' }
     }
     if ($TrayOnly) { $patch = [ordered]@{} }
-    if (!$DisplayOnly) {
+    if (!$DisplayOnly -and !$EncodingProfile) {
         $patch['hide_tray_controls']='enabled'
         $patch['system_tray']='disabled'
     }
+    if ($EncodingProfile) { $patch = Get-ApolloNvencSettings -EncodingProfile $EncodingProfile }
+    # Serialize writers even when the bridge and a setup script run concurrently.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(
+            [IO.Path]::GetFullPath($conf).ToLowerInvariant()))).Replace('-', '')
+    } finally { $sha.Dispose() }
+    $lock = New-Object Threading.Mutex($false, "GameConnector.Nvenc.$key")
+    $acquired = $false
+    try {
+        try { $acquired = $lock.WaitOne(5000) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (!$acquired) { throw 'Apollo configuration is busy.' }
+        Write-ApolloNvencConfig -Conf $conf -Patch $patch -ProfileOnly:([bool]$EncodingProfile) -SkipIfEqual:($DisplayOnly -or $TrayOnly -or [bool]$EncodingProfile)
+    } finally {
+        if ($acquired) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
+}
+
+function Write-ApolloNvencConfig {
+    param([string]$Conf, [System.Collections.Specialized.OrderedDictionary]$Patch, [switch]$ProfileOnly, [switch]$SkipIfEqual)
     $lines = @($patch.Keys | ForEach-Object { "$_ = $($patch[$_])" })
     $exists = Test-Path -LiteralPath $conf -PathType Leaf
-    $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
-    if ($DisplayOnly -or $TrayOnly) {
+    $encoding = New-Object Text.UTF8Encoding($false)
+    if ($ProfileOnly -and $exists) {
+        $bytes = [IO.File]::ReadAllBytes($conf)
+        $hasPreamble = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        $encoding = New-Object Text.UTF8Encoding($hasPreamble,$true)
+        $offset = if ($hasPreamble) { 3 } else { 0 }
+        $before = $encoding.GetString($bytes,$offset,$bytes.Length - $offset)
+        if ($before.Contains([char]0)) { throw 'Expected a UTF-8 Apollo configuration.' }
+    } else {
+        $before = if ($exists) { [IO.File]::ReadAllText($conf) } else { '' }
+    }
+    if ($SkipIfEqual) {
         $unchanged = $true
         foreach ($key in $patch.Keys) {
-            $entries = [regex]::Matches($before, "(?im)^[ \t]*$key[ \t]*=[ \t]*([^\s#]+)")
+            $entries = [regex]::Matches($before, "(?im)^[ \t]*$key[ \t]*=[ \t]*([^\s#]*)")
             if ($entries.Count -ne 1 -or $entries[0].Groups[1].Value -cne $patch[$key]) { $unchanged = $false }
         }
         if ($unchanged) { return [pscustomobject]@{ changed=$false; backup=$null } }
     }
-    $keep = @($before -split '\r?\n' | Where-Object { !($_ -match '^\s*([\w-]+)\s*=' -and $patch.Contains($Matches[1])) })
-    $after = ((($keep -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine).TrimStart([char[]]"`r`n") + ($lines -join [Environment]::NewLine)) + [Environment]::NewLine
+    if ($ProfileOnly) {
+        $nl = if ($before.Contains("`r`n") -or !$before.Contains("`n")) { "`r`n" } else { "`n" }
+        $keys = $patch.Keys -join '|'
+        $after = [regex]::Replace($before, "(?im)^[ \t]*(?:$keys)[ \t]*=[^\r\n]*(?:\r?\n|\z)", '')
+        if ($after -and !$after.EndsWith("`n")) { $after += $nl }
+        $after += ($lines -join $nl) + $nl
+    } else {
+        $keep = @($before -split '\r?\n' | Where-Object { !($_ -match '^\s*([\w-]+)\s*=' -and $patch.Contains($Matches[1])) })
+        $after = ((($keep -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine).TrimStart([char[]]"`r`n") + ($lines -join [Environment]::NewLine)) + [Environment]::NewLine
+    }
     if ($before -ceq $after) { return [pscustomobject]@{ changed=$false; backup=$null } }
     $temp = "$conf.$([guid]::NewGuid()).tmp"
     $backup = $null
     try {
-        [IO.File]::WriteAllText($temp,$after,(New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($temp,$after,$encoding)
         if ($exists) {
             $backup = "$conf.$(Get-Date -Format yyyyMMdd-HHmmss-fffffff).bak"
             if ([IO.File]::ReadAllText($conf) -cne $before) { throw 'Configuration changed during update.' }

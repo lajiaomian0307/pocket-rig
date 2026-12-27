@@ -63,6 +63,24 @@ export class ExtendedDisplayGuard {
     return this.reading ??= this.probe().finally(() => { this.reading = undefined })
   }
 
+  restoreSinglePhysical() {
+    const previous = this.session
+    clearTimeout(previous?.timer)
+    this.session = undefined
+    return this.serial(async () => {
+      this.restorePending ||= previous?.dirty === true
+      try {
+        const topology = await this.call('restore-single-physical')
+        if (topology.topology === 'single_physical' && topology.physicalActive === true &&
+            topology.virtualActive === false) {
+          this.restorePending = false
+          return { ok: true, topology: 'single_physical' }
+        }
+      } catch { /* Expose a stable error to both the tray and the web UI. */ }
+      throw new ApiError(502, 'display_restore_failed')
+    })
+  }
+
   private async probe(): Promise<DisplayTopology> {
     try {
       const data = await this.call('display-topology', {}, 4000)

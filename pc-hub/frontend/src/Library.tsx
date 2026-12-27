@@ -1,7 +1,9 @@
 import { useEffect, useState, useRef, type DragEvent } from 'react'
-import { ArrowRight, File, Folder, FolderPlus, Gamepad2, Monitor, Pencil, Play, Plus, RefreshCw, ScanLine, Trash2 } from 'lucide-react'
-import { api, hasLongshot, longshot, syncApolloMessage, type Game, type Page, type SyncApolloResponse } from './api'
+import { ArrowRight, File, Folder, FolderPlus, Gamepad2, Monitor, Pencil, Play, Plus, RefreshCw, ScanLine, Search, Trash2 } from 'lucide-react'
+import { api, hasLongshot, longshot, syncApolloMessage, timeText, type BatchImport, type Game, type GameCandidate, type Page, type SyncApolloResponse } from './api'
 import { Heading, Modal } from './ui'
+
+const sources = { steam: 'Steam', epic: 'Epic', shortcut: '快捷方式', longshot: 'Longshot' }
 
 export function Library({ hub, run, busy, reload }: Page) {
   const [add, setAdd] = useState(false)
@@ -12,9 +14,16 @@ export function Library({ hub, run, busy, reload }: Page) {
   const [sync, setSync] = useState(false)
   const [launch, setLaunch] = useState<Game>()
   const [hint, setHint] = useState('')
-  const desktop = window.gameConnector
+  const [query, setQuery] = useState('')
+  const [candidates, setCandidates] = useState<GameCandidate[]>()
+  const [picked, setPicked] = useState<string[]>([])
+  const [syncDiscovery, setSyncDiscovery] = useState(false)
+  const [discoveryErrors, setDiscoveryErrors] = useState<Record<string, string>>({})
+  const desktop = typeof window === 'undefined' ? undefined : window.gameConnector
   const templates = hub.layouts.filter(l => !l.updatedAt)
   const found = hub.local?.longshot && !hasLongshot(hub.games)
+  const filtered = hub.games.filter(game => game.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))
   const importGame = (input: string) => run(async () => {
     const game = await api<Game>('/games/import', 'POST', { path: input.trim().replace(/^"|"$/g, '') })
     setAdd(false)
@@ -61,13 +70,36 @@ export function Library({ hub, run, busy, reload }: Page) {
     } catch { setHint('无法打开选择器，请手动输入路径。') }
   }
   const openAdd = () => { setHint(''); setAdd(true) }
+  const discover = () => run(async () => {
+    const games = await api<GameCandidate[]>('/games/discover')
+    setPicked(games.filter(game => !game.alreadyImported).map(game => game.path))
+    setDiscoveryErrors({})
+    setSyncDiscovery(false)
+    setCandidates(games)
+  })
+  const importFound = (paths: string[]) => run(async () => {
+    const result = await api<BatchImport>('/games/import-batch', 'POST', { paths, syncApollo: syncDiscovery })
+    const failed = new Set(result.failures.map(entry => entry.path))
+    const completed = new Set(paths.filter(path => !failed.has(path)))
+    setCandidates(previous => previous?.map(game => completed.has(game.path) ? { ...game, alreadyImported: true } : game))
+    setPicked(previous => previous.filter(path => !completed.has(path)))
+    setDiscoveryErrors(Object.fromEntries(result.failures.map(entry => [entry.path, entry.error])))
+    await reload()
+    return '已导入 ' + result.imported.length + ' 款游戏' + (failed.size ? '，' + failed.size + ' 款导入失败。' : '。') +
+      (result.sync ? ' ' + syncApolloMessage(result.sync) : result.syncError ? ' Apollo 同步失败，可从游戏库重试。' : '')
+  })
   return <div className={drag ? 'dragging library' : 'library'}
     onDragOver={e => { e.preventDefault(); setDrag(true) }} onDragLeave={e => {
       if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false)
     }} onDrop={drop}>
     <Heading title="游戏库" count={hub.games.length + ' 款游戏'}>
-      <button className="primary" onClick={openAdd}><Plus/>添加游戏</button>
+      <div className="flex flex-wrap gap-2">
+        <button disabled={busy} onClick={discover}><ScanLine/>扫描本机游戏 (Steam/Epic/快捷方式)</button>
+        <button className="primary" onClick={openAdd}><Plus/>添加游戏</button>
+      </div>
     </Heading>
+    <div className="library-search"><Search/><input type="search" aria-label="搜索游戏" placeholder="搜索游戏"
+      value={query} onChange={event => setQuery(event.target.value)}/></div>
     {found && <section className="discovery">
       <div className="flex items-center gap-3"><ScanLine className="accent"/>发现本机游戏</div>
       <h2>Longshot</h2>
@@ -75,7 +107,7 @@ export function Library({ hub, run, busy, reload }: Page) {
       <button className="primary" disabled={busy} onClick={() => importGame(longshot)}><ArrowRight/>一键导入 Longshot</button>
     </section>}
     <div className="game-grid">
-      {hub.games.map(game => <article key={game.id} className="panel game">
+      {filtered.map(game => <article key={game.id} className="panel game">
         <div className="flex items-center gap-4">
           <div className="art">{game.iconUrl ? <img alt="" src={game.iconUrl}/> : <Gamepad2/>}</div>
           <div className="flex-1 min-w-0"><h2>{game.name}</h2>
@@ -87,6 +119,9 @@ export function Library({ hub, run, busy, reload }: Page) {
         <div className="flex flex-wrap gap-2">
           <span className={'badge ' + (game.useVirtualDisplay ? 'ok' : '')}><Monitor/>{game.useVirtualDisplay ? '虚拟屏' : '物理屏'}</span>
           <a href="#layouts" className="badge"><Gamepad2/>{templates.find(t => t.layoutId === game.defaultLayoutId)?.name ?? game.defaultLayoutId}</a>
+          {game.lastPlayedAt !== undefined && <span className="badge ok" title={timeText(game.lastPlayedAt)}>
+            最近游玩{game.playCount ? ' · ' + game.playCount + ' 次' : ''}</span>}
+          {game.configAdapter?.supported && <span className="badge">{game.configAdapter.label}</span>}
         </div>
         <div className="flex gap-2 flex-wrap">
           <button disabled={busy} title="将游戏库内所有托管游戏同步至串流引擎并自动重载" onClick={() => run(async () => {
@@ -96,10 +131,35 @@ export function Library({ hub, run, busy, reload }: Page) {
           <button className="primary flex-1" onClick={() => setLaunch(game)}><Play/>本地试跑</button>
         </div>
       </article>)}
-      <button className="dropzone" onClick={openAdd}><FolderPlus/>
+      {!query.trim() && <button className="dropzone" onClick={openAdd}><FolderPlus/>
         <span>拖放快捷方式、程序或游戏文件夹到这里</span><small>.lnk / .exe</small>
-      </button>
+      </button>}
     </div>
+    {query.trim() && !filtered.length && <p>没有匹配的游戏。</p>}
+
+    {candidates && <Modal title="扫描本机游戏" close={() => { if (!busy) setCandidates(undefined) }}>
+      {!candidates.length && <p>未找到可导入的游戏。</p>}
+      <div className="scan-results">
+        {candidates.map(game => <div className="scan-result" key={game.path}>
+          <label className="toggle">
+            <input type="checkbox" aria-label={'选择 ' + game.name} disabled={busy || game.alreadyImported}
+              checked={picked.includes(game.path)} onChange={event => {
+                const checked = event.target.checked
+                setPicked(previous => checked ? [...previous, game.path] : previous.filter(path => path !== game.path))
+              }}/>
+            <span><strong>{game.name}</strong><small title={game.path}>{sources[game.source]} · {game.path}</small>
+              {discoveryErrors[game.path] && <small role="status">导入失败，请检查游戏路径后重试。</small>}</span>
+          </label>
+          {game.alreadyImported ? <span className="badge">已导入</span> :
+            <button disabled={busy} onClick={() => importFound([game.path])}>导入</button>}
+        </div>)}
+      </div>
+      {candidates.some(game => !game.alreadyImported) && <div className="actions discovery-actions">
+        <label className="toggle"><input type="checkbox" disabled={busy} checked={syncDiscovery}
+          onChange={event => setSyncDiscovery(event.target.checked)}/>同时同步到 Apollo</label>
+        <button className="primary" disabled={busy || !picked.length} onClick={() => importFound(picked)}>导入所选 ({picked.length})</button>
+      </div>}
+    </Modal>}
 
     {add && <Modal title="添加游戏" close={() => setAdd(false)}>
       {desktop && <div className="flex flex-wrap gap-3">

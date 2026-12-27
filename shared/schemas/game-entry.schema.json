@@ -96,6 +96,14 @@
     "updatedAt": {
       "type": "integer",
       "minimum": 0
+    },
+    "lastPlayedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "playCount": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

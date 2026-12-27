@@ -30,6 +30,7 @@ async function smoke() {
     const [code] = await once(child, 'close')
     assert.equal(code, 0)
     assert.match(log, /GC_SMOKE_READY window tray preload sandbox health hidden pair backend=\d+/)
+    assert.match(log, /GC_SMOKE_WAVE1 telemetry restore library search discovery batch NVENC autostart tray/)
     assert.match(log, /GC_SMOKE_STOPPED backend=true/)
     const pid = Number(log.match(/backend=(\d+)/)[1])
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })

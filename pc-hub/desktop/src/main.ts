@@ -3,6 +3,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { allowedExternal, allowedPage } from './policy'
+import { smokeWave1 } from './smoke-wave1'
 
 const smoke = process.argv.includes('--gc-smoke')
 const iconPath = join(__dirname, '../tray.png')
@@ -37,7 +38,8 @@ function startBackend() {
   return new Promise<void>((resolve, reject) => {
     const child = fork(file, [], {
       execPath: process.execPath, windowsHide: true,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', GC_PORT: String(port), GC_HOST: host },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', GC_PORT: String(port), GC_HOST: host,
+        ...(smoke && process.env.GC_DATA_DIR ? { LOCALAPPDATA: process.env.GC_DATA_DIR } : {}) },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     backend = child
@@ -76,6 +78,27 @@ function present(pair = false) {
   if (pair) void main.loadURL(origin + '/#pair')
   if (main.isMinimized()) main.restore()
   if (!smoke) { main.show(); main.focus() }
+}
+
+let trayBusy = false
+async function runTrayAction(action: 'display/restore' | 'apollo/restart') {
+  if (smoke || quitting || trayBusy || !backend?.connected) return
+  trayBusy = true
+  const restore = action === 'display/restore'
+  try {
+    const res = await fetch(origin + '/api/v1/' + action, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+    })
+    if (!res.ok) throw Error('request failed')
+    const status = await res.json() as { ok?: boolean; restarted?: boolean }
+    if (!(restore ? status.ok : status.restarted)) throw Error('action failed')
+    if (!quitting) tray?.displayBalloon({ title: 'Game Connector',
+      content: restore ? '已恢复电脑单屏显示。' : '串流引擎已重启。' })
+  } catch {
+    if (!quitting) dialog.showErrorBox('Game Connector', restore
+      ? '无法恢复电脑单屏显示。请确认显示器已连接，并检查管理员权限。'
+      : '无法重启串流引擎。请在环境体检中检查引擎状态。')
+  } finally { trayBusy = false }
 }
 
 function authorized(event: IpcMainInvokeEvent) {
@@ -129,11 +152,15 @@ async function boot() {
   installIPC()
   tray = new Tray(icon.resize({ width: 32, height: 32 }))
   tray.setToolTip('Game Connector')
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const trayMenu = Menu.buildFromTemplate([
     { label: '打开主界面', click: () => present() },
     { label: '扫码配对', click: () => present(true) },
+    { type: 'separator' },
+    { label: '恢复电脑单屏显示', click: () => void runTrayAction('display/restore') },
+    { label: '重启串流引擎', click: () => void runTrayAction('apollo/restart') },
     { type: 'separator' }, { label: '退出', click: () => app.quit() },
-  ]))
+  ])
+  tray.setContextMenu(trayMenu)
   tray.on('click', () => present())
   await main.loadURL(origin + '/')
   if (smoke) {
@@ -145,6 +172,12 @@ async function boot() {
         && typeof window.require === 'undefined' && typeof window.process === 'undefined'
     })()`)
     if (!ready || tray.isDestroyed()) throw Error('窗口或托盘初始化失败。')
+    const labels = trayMenu.items.filter(item => item.type !== 'separator').map(item => item.label)
+    if (labels.join('/') !== '打开主界面/扫码配对/恢复电脑单屏显示/重启串流引擎/退出') {
+      throw Error('托盘快捷操作缺失。')
+    }
+    await contents.executeJavaScript('(' + smokeWave1.toString() + ')()')
+    console.log('GC_SMOKE_WAVE1 telemetry restore library search discovery batch NVENC autostart tray')
     main.close()
     if (main.isDestroyed() || main.isVisible()) throw Error('关闭至托盘失败。')
     await main.loadURL(origin + '/#pair')

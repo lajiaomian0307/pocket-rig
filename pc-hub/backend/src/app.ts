@@ -17,6 +17,7 @@ import {
   sanitizeApolloStateDevices,
 } from './apollo/isolation.js'
 import { ManagedEngineSupervisor } from './apollo/supervisor.js'
+import { encodingProfiles, readEncodingProfile, type EncodingProfile } from './apollo/encoding.js'
 import { config, type Config } from './config/index.js'
 import { ajv, ApiError, powershell } from './core.js'
 import { installUI } from './ui.js'
@@ -26,12 +27,17 @@ import { discovery, lanIPs } from './discovery/index.js'
 import { Doctor } from './doctor/index.js'
 import { GameConfigAdapterRegistry, type StreamRenderTarget } from './games/adapters/index.js'
 import { Games, type Edit, type GameEntry } from './games/index.js'
+import { createGameScanner, markImported, type GameCandidate } from './games/scanner.js'
+import { Telemetry } from './telemetry/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
 import { Pairing, type Claim } from './pairing/index.js'
 
 interface Dependencies {
   displayRunner?: typeof powershell
+  encodingRunner?: typeof powershell
+  gameScanner?: ReturnType<typeof createGameScanner>
+  gpuProbe?: (signal: AbortSignal) => Promise<string>
   cfg?: Config
   now?: () => number
   ips?: () => string[]
@@ -77,6 +83,10 @@ const isPin = ajv.compile<{ pin: string; deviceName: string }>(object({
   pin: { type: 'string', pattern: '^[0-9]{4}$' }, deviceName: text,
 }))
 const isImport = ajv.compile<{ path: string }>(object({ path }))
+const isBatch = ajv.compile<{ paths: string[]; syncApollo?: boolean }>(object({
+  paths: { type: 'array', minItems: 1, maxItems: 300, uniqueItems: true, items: path }, syncApollo: bool,
+}, ['paths']))
+const isEncoding = ajv.compile<{ profile: EncodingProfile }>(object({ profile: { enum: encodingProfiles } }))
 const isCredentials = ajv.compile<{ username: string; password: string }>(
   object({ username: text, password: { type: 'string', minLength: 1, maxLength: 4096 } }))
 const isEdit = ajv.compile<Edit>({
@@ -112,7 +122,36 @@ export function buildApp(deps: Dependencies = {}) {
   const probe = createGameStatusChecker(now)
   const statusChecker = deps.gameStatus ?? probe
   const adapters = new GameConfigAdapterRegistry(cfg.dataDir, () => games.list(), statusChecker)
-  const display = new ExtendedDisplayGuard(deps.displayRunner, statusChecker, id => adapters.restoreForGame(id))
+  let active: { id: string; expires: number } | undefined
+  const clearActive = (id?: string) => {
+    if (!id || active?.id === id) {
+      active = undefined
+      telemetry.invalidate()
+    }
+  }
+  const display = new ExtendedDisplayGuard(deps.displayRunner, statusChecker, id => {
+    clearActive(id)
+    return adapters.restoreForGame(id)
+  })
+  const telemetry = new Telemetry({
+    display: () => display.read(), profile: () => readEncodingProfile(cfg.apolloDir), now,
+    ...(deps.gpuProbe ? { gpu: deps.gpuProbe } : {}),
+    activeGame: () => {
+      const game = active && active.expires >= now() && games.list().find(g => g.id === active?.id)
+      return game ? { id: game.id, name: game.name } : null
+    },
+  })
+  const scanner = deps.gameScanner ?? createGameScanner()
+  let scanPending: Promise<GameCandidate[]> | undefined
+  let discoveryCache: { rows: GameCandidate[]; expires: number } | undefined
+  function discover(force = false) {
+    if (!force && discoveryCache && discoveryCache.expires >= now())
+      return Promise.resolve(markImported(discoveryCache.rows, games.list()))
+    return scanPending ??= scanner(games.list()).then(rows => {
+      discoveryCache = { rows, expires: now() + 300_000 }
+      return markImported(rows, games.list())
+    }).finally(() => { scanPending = undefined })
+  }
   function displayMode() {
     const file = join(cfg.apolloDir, 'sunshine.conf')
     const content = existsSync(file) ? readFileSync(file, 'utf8') : ''
@@ -156,6 +195,7 @@ export function buildApp(deps: Dependencies = {}) {
     },
   })
   const canReload = () => cfg.managedEngine || existsSync(credentialFile)
+  let encodingUpdate: Promise<unknown> = Promise.resolve()
   let verifiedState: boolean | undefined
 
   app.setErrorHandler((err, _req, reply) => {
@@ -184,6 +224,8 @@ export function buildApp(deps: Dependencies = {}) {
     api.get('/health', open, async () => ({
       status: 'ok', hostId: pairing.hostId, hostName: cfg.hostName, version: '0.1.0',
     }))
+    api.get('/network/ping', shared, async () => ({ ok: true, serverTimeMs: now() }))
+    api.get('/host/telemetry', shared, async () => telemetry.read())
     api.post('/pair/session', local, async () => pairing.create())
     api.post('/pair/claim', open, async req => {
       if (!isClaim(req.body)) throw new ApiError(400, 'invalid_claim')
@@ -290,7 +332,31 @@ export function buildApp(deps: Dependencies = {}) {
       }
     })
     api.get('/apollo/display-mode', local, async () => displayMode())
+    api.get('/apollo/encoding-profile', local, async () => ({ profile: readEncodingProfile(cfg.apolloDir) }))
+    api.post('/apollo/encoding-profile', local, async req => {
+      assertNoParams(undefined, req.query)
+      if (!isEncoding(req.body)) throw new ApiError(400, 'invalid_encoding_profile')
+      const { profile } = req.body
+      const update = encodingUpdate.then(async () => {
+        let changed: boolean
+        try {
+          const raw = await (deps.encodingRunner ?? powershell)('windows-bridge.ps1',
+            { GC_APOLLO_CONFIG_DIR: cfg.apolloDir, GC_ENCODING_PROFILE: profile }, ['set-encoding-profile'])
+          changed = JSON.parse(raw).changed === true
+        } catch { throw new ApiError(502, 'encoding_profile_failed') }
+        if (changed) telemetry.invalidate()
+        const reloaded = changed && await supervisor.restart(true).catch(() => false)
+        return { profile, changed, reloaded }
+      })
+      encodingUpdate = update.catch(() => undefined)
+      return update
+    })
     api.get('/display/topology', shared, async () => display.read())
+    api.post('/display/restore', local, async req => {
+      assertNoParams(req.body, req.query)
+      try { return await display.restoreSinglePhysical() }
+      finally { telemetry.invalidate() }
+    })
     api.post('/display/ensure-isolated', shared, async req => {
       assertNoParams(undefined, req.query)
       const body = req.body === undefined ? {} : req.body
@@ -318,7 +384,11 @@ export function buildApp(deps: Dependencies = {}) {
       const game = games.list().find(g => g.id === gameId)
       if (!game) throw new ApiError(404, 'unknown_game')
       await display.start(game, target, displayMode().mode === 'keep_physical')
-      return { ok: true, ...await adapters.prepareForStream(game, target) }
+      const result = await adapters.prepareForStream(game, target)
+      games.recordPlay(game.id, now())
+      active = { id: game.id, expires: now() + 60_000 }
+      telemetry.invalidate()
+      return { ok: true, ...result }
     })
     api.post<GameRequest>('/games/:gameId/restore-config', { ...perGame, ...local }, async req => {
       assertNoParams(req.body, req.query)
@@ -332,6 +402,7 @@ export function buildApp(deps: Dependencies = {}) {
       const game = body.gameId && games.list().find(entry => entry.id === body.gameId)
       if (body.gameId && !game) throw new ApiError(404, 'unknown_game')
       await display.stop()
+      clearActive(body.gameId)
       if (!apollo.closeApp) throw new ApiError(502, 'apollo_unreachable')
       try {
         const stopped = await apollo.closeApp()
@@ -357,18 +428,57 @@ export function buildApp(deps: Dependencies = {}) {
         throw new ApiError(500, 'shortcut_failed')
       }
     })
+    api.get('/desktop/autostart', local, async req => {
+      assertNoParams(req.body, req.query)
+      try {
+        const result = JSON.parse(await powershell('setup-autostart.ps1', {}, ['-Status', '-Json'],
+          undefined, AbortSignal.timeout(4000)))
+        if (result.ok === true && typeof result.installed === 'boolean') {
+          return { installed: result.installed, state: result.state, runLevel: result.runLevel }
+        }
+      } catch { /* Unavailable Task Scheduler is reflected as an unavailable status. */ }
+      throw new ApiError(502, 'autostart_status_unavailable')
+    })
 
     api.get('/doctor', shared, async () => doctor.report())
     api.post('/doctor/refresh', local, async () => doctor.report(true))
     api.post<{ Params: { actionId: string } }>('/doctor/fix/:actionId', local, async req =>
       doctor.fix(req.params.actionId))
 
-    api.get('/games', shared, async () => games.list().map(game => ({
+    api.get('/games', shared, async () => games.list().sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0)).map(game => ({
       adaptGameConfig: true, ...game, configAdapter: adapters.detectForGame(game), iconUrl: game.iconPath ? '/api/v1/games/' + game.id + '/icon' : null,
     })))
     api.post('/games/import', local, async req => {
       if (!isImport(req.body)) throw new ApiError(400, 'invalid_import')
       return games.import(req.body.path)
+    })
+    api.get('/games/discover', local, async req => {
+      assertNoParams(req.body, req.query)
+      return discover(true)
+    })
+    api.post('/games/import-batch', local, async req => {
+      assertNoParams(undefined, req.query)
+      if (!isBatch(req.body)) throw new ApiError(400, 'invalid_batch_import')
+      const { paths, syncApollo } = req.body
+      const candidates = new Map((await discover()).map(game => [game.path.toLowerCase(), game]))
+      const imported: GameEntry[] = []
+      const failures: Array<{ path: string; error: string }> = []
+      for (const input of paths) {
+        const candidate = candidates.get(input.toLowerCase())
+        if (!candidate) { failures.push({ path: input, error: 'unknown_candidate' }); continue }
+        try { imported.push(await games.import(candidate.path, candidate)) }
+        catch (error) {
+          failures.push({ path: input, error: error instanceof ApiError ? error.message : 'import_failed' })
+        }
+      }
+      if (!syncApollo || !imported.length) return { imported, failures }
+      try {
+        const result = games.sync()
+        const reloaded = result.changed && canReload() && await supervisor.restart().catch(() => false)
+        return { imported, failures, sync: { ...result, reloaded } }
+      } catch {
+        return { imported, failures, syncError: 'apollo_sync_failed' }
+      }
     })
     api.patch<GameRequest>('/games/:gameId', { ...perGame, ...local }, async req => {
       if (!isEdit(req.body)) throw new ApiError(400, 'invalid_patch')
@@ -408,8 +518,13 @@ export function buildApp(deps: Dependencies = {}) {
       ])
       // The launch overlay probes before Apollo has even spawned the game.
       if (!status.running && !status.probeFailed && query.launching !== '1') {
+        clearActive(game.id)
         await display.stop(game.id)
         await adapters.restoreForGame(game.id).catch(() => undefined)
+      }
+      if (status.running && (!active || active.id === game.id || active.expires < now())) {
+        if (active?.id !== game.id) telemetry.invalidate()
+        active = { id: game.id, expires: now() + 60_000 }
       }
       if (topology.topology === 'unknown') return status
       const { virtualDisplayWidth, virtualDisplayHeight, virtualDisplayHz } = topology

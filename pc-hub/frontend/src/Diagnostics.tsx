@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
-import { api, timeText, type BootstrapResponse, type Page, type ShortcutResponse } from './api'
+import { api, timeText, type BootstrapResponse, type EncodingProfile, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
 const switchCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\switch-to-single-app.ps1"`
@@ -13,11 +13,30 @@ const repairs: Record<string, { title: string; info: string; flag: string }> = {
   sanitize_apollo_devices: { title: '修复虚拟屏 ASCII 设备名', info: '自动备份 sunshine_state.json，并将含中文或超过 13 字符的配对设备名规范化为纯 ASCII（100% 保留原 uuid 与配对证书，手机无需重新扫码）。', flag: '' },
 }
 const labels = { ok: '正常', warn: '提醒', error: '异常' }
+const encodingChoices: ReadonlyArray<[EncodingProfile, string]> = [
+  ['ultra_low_latency', '极速竞技'], ['balanced_2k144', '均衡 2K144'], ['cinema_hq', '超清画质'],
+]
+const autostartCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\\scripts\\setup-autostart.ps1"'
+
+async function copyCommand(command: string) {
+  try { await navigator.clipboard.writeText(command) }
+  catch {
+    const input = document.createElement('textarea')
+    input.value = command
+    document.body.append(input)
+    input.select()
+    try { if (!document.execCommand('copy')) throw Error('请手动复制上方命令') }
+    finally { input.remove() }
+  }
+}
 
 export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
   const [action, show] = useState('')
   const [result, setResult] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [encoding, setEncoding] = useState<EncodingProfile | null>()
+  const [encodingUnavailable, setEncodingUnavailable] = useState(false)
+  const [autostart, setAutostart] = useState<boolean | null>()
   const repair = repairs[action]
   const runtime = hub.apollo?.runtimeMode
   const managed = Boolean(hub.apollo?.credentialsConfigured)
@@ -68,6 +87,16 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       .catch(() => { if (active) setResult('无法读取显示配置') })
     return () => { active = false }
   }, [hub, busy])
+  useEffect(() => {
+    let active = true
+    api<{ profile: EncodingProfile | null }>('/apollo/encoding-profile')
+      .then(res => { if (active) setEncoding(res.profile) })
+      .catch(() => { if (active) setEncodingUnavailable(true) })
+    api<{ installed: boolean }>('/desktop/autostart')
+      .then(res => { if (active) setAutostart(res.installed) })
+      .catch(() => { if (active) setAutostart(null) })
+    return () => { active = false }
+  }, [])
 
   function reloadEngine() {
     setResult('')
@@ -99,6 +128,36 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
       </section>
       <section className="panel bind">
         <h2><ShieldCheck className={managed ? 'accent' : ''}/>内置串流引擎状态</h2>
+        <fieldset className="display-mode encoding-options" disabled={busy || encoding === undefined}>
+          <legend>NVENC 低延迟编码预设</legend>
+          <div className="encoding-choices">
+            {encodingChoices.map(([profile, label]) => <label key={profile}>
+              <input type="radio" name="encoding-profile" value={profile} checked={encoding === profile}
+                onChange={() => void run(async () => {
+                  const response = await api<{ profile: EncodingProfile; changed: boolean; reloaded: boolean }>(
+                    '/apollo/encoding-profile', 'POST', { profile })
+                  setEncoding(response.profile)
+                  return response.reloaded ? '编码预设已保存并热重载。' :
+                    response.changed ? '编码预设已保存，请重载引擎使配置生效。' : '编码预设已是当前配置。'
+                })}/>{label}
+            </label>)}
+          </div>
+          <small>{encodingUnavailable ? '无法读取编码配置。' : encoding === undefined ? '正在读取编码配置。' :
+            encoding === null ? '当前使用自定义配置。选择预设会尝试热重载引擎。' : '切换预设会尝试热重载引擎，请在串流空闲时操作。'}</small>
+        </fieldset>
+        <section className="panel autostart-card">
+          <h3>免 UAC 开机自启 <span className={'badge ' + (autostart ? 'ok' : '')}>
+            {autostart === undefined ? '查询中' : autostart === null ? '状态不可用' : autostart ? '已注册' : '未注册'}</span></h3>
+          <p>在项目目录打开管理员 PowerShell，运行安装命令。此后登录 Windows 时，Game Connector 会以管理员权限启动。</p>
+          <code>{autostartCommand} -Install</code>
+          <div className="flex flex-wrap gap-2">
+            {([['-Install', '复制安装命令'], ['-Status', '复制查询命令'], ['-Uninstall', '复制卸载命令']] as const)
+              .map(([flag, label]) => <button key={flag} disabled={busy} onClick={() => run(async () => {
+                await copyCommand(autostartCommand + ' ' + flag)
+                return '已复制自启配置命令。'
+              })}>{label}</button>)}
+          </div>
+        </section>
         {runtime === 'managed_child' && <span className="badge ok">单一体托管运行中 · 同开同关</span>}
         {runtime === 'external_service' && <div className="panel">
           <h3>当前由旧版独立 Apollo 系统服务提供串流</h3>

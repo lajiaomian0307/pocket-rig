@@ -54,17 +54,18 @@ export class ManagedEngineSupervisor {
     return this.serial(() => this.launch(token))
   }
 
-  restart() {
-    if (this.closing) return Promise.resolve(false)
+  restart(runningOnly = false) {
+    const running = () => this.mode === 'managed_child' || this.mode === 'external_service'
+    if (this.closing || runningOnly && !running()) return Promise.resolve(false)
     const token = ++this.generation
     this.retries = []
     return this.serial(async () => {
-      if (token !== this.generation) return false
+      if (token !== this.generation || runningOnly && !running()) return false
       if (!this.options.managedEngine || this.mode === 'external_service') {
         return this.options.externalRestart()
       }
       await this.terminate()
-      return this.launch(token)
+      return this.launch(token, !runningOnly)
     })
   }
 
@@ -78,7 +79,7 @@ export class ManagedEngineSupervisor {
     return this.serial(() => this.terminate())
   }
 
-  private async launch(token: number): Promise<boolean> {
+  private async launch(token: number, bootstrap = true): Promise<boolean> {
     const opts = this.options
     const binary = opts.binaryPath()
     if (!binary || token !== this.generation) return false
@@ -89,7 +90,7 @@ export class ManagedEngineSupervisor {
     }
     this.mode = 'stopped'
     if (!opts.managedEngine || token !== this.generation) return false
-    await opts.bootstrap()
+    if (bootstrap) await opts.bootstrap()
     // Credential initialization can take seconds. A service may have started meanwhile.
     if (token !== this.generation) return false
     if (await this.probe()) {
@@ -107,7 +108,7 @@ export class ManagedEngineSupervisor {
       if (this.child !== child) return
       this.child = undefined
       this.mode = 'stopped'
-      if (this.terminating !== child) this.recover(token)
+      if (this.terminating !== child) this.recover(token, bootstrap)
     }
     child.once('exit', lost)
     child.on('error', () => { if (!child.pid) lost() })
@@ -126,12 +127,12 @@ export class ManagedEngineSupervisor {
     }
     if (this.child === child && token === this.generation) {
       await this.terminate()
-      this.recover(token)
+      this.recover(token, bootstrap)
     }
     return false
   }
 
-  private recover(token: number) {
+  private recover(token: number, bootstrap: boolean) {
     if (token !== this.generation) return
     const now = Date.now()
     this.retries = this.retries.filter(t => now - t < 60_000)
@@ -139,9 +140,9 @@ export class ManagedEngineSupervisor {
     if (!wait) return
     this.retries.push(now)
     void this.sleep(wait).then(() => {
-      if (token === this.generation) return this.start()
+      if (token === this.generation) return this.serial(() => this.launch(token, bootstrap))
       return false
-    }).catch(() => this.recover(token))
+    }).catch(() => this.recover(token, bootstrap))
   }
 
   private async terminate() {

@@ -2,7 +2,41 @@ import { expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
-import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type Hub, type Layout, type Page } from '../src/api'
+import { Library } from '../src/Library'
+import { TelemetryStrip } from '../src/ui'
+import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
+
+it('shows current GPU load, temperature, VRAM, isolated display mode and the emergency action', () => {
+  const telemetry: HostTelemetry = {
+    gpu: { name: 'RTX 3060', utilPercent: 54, tempC: 49, vramUsedMb: 2048, vramTotalMb: 6144 },
+    cpuLoadPercent: 21, memory: { usedMb: 6500, totalMb: 16000 }, activeGame: null, encodingProfile: null,
+    display: { topology: 'extended', virtualDisplayWidth: 2560, virtualDisplayHeight: 1440, virtualDisplayHz: 144 },
+  }
+  const markup = renderToStaticMarkup(<TelemetryStrip telemetry={telemetry} busy={false} restore={() => {}}/>)
+  for (const label of ['RTX 3060', '54%', '49°C', '2048/6144 MB', '独立扩展屏', '2560×1440@144Hz', '恢复单屏'])
+    expect(markup).toContain(label)
+  const unavailable = renderToStaticMarkup(<TelemetryStrip telemetry={{ ...telemetry, gpu: null,
+    display: { topology: 'single_physical' } }} busy restore={() => {}}/>)
+  expect(unavailable).toContain('GPU 遥测不可用')
+  expect(unavailable).toContain('disabled=""')
+  expect(unavailable).not.toContain('2560×1440')
+})
+
+it('renders discovery and search controls and prioritizes recently played games with adapter badges', () => {
+  const games = [
+    { id: 'first', name: 'Earlier game', sourcePath: 'C:/Earlier.exe', lastPlayedAt: 10 },
+    { id: 'second', name: 'Newest game', sourcePath: 'C:/Newest.exe', lastPlayedAt: 20, playCount: 2,
+      configAdapter: { supported: true, label: 'Unreal Engine' } },
+  ] as Game[]
+  const props: Page = { hub: { games, layouts: [], devices: [], presets: [] }, reload: async () => {},
+    run: async () => {}, scan: async () => {}, busy: false, scanning: false }
+  const markup = renderToStaticMarkup(<Library {...props}/>)
+  expect(markup).toContain('aria-label="搜索游戏"')
+  expect(markup).toContain('扫描本机游戏 (Steam/Epic/快捷方式)')
+  expect(markup).toContain('最近游玩 · 2 次')
+  expect(markup).toContain('Unreal Engine')
+  expect(markup.indexOf('Newest game')).toBeLessThan(markup.indexOf('Earlier game'))
+})
 
 it('bounds the QR timer on both sides of the two-minute interval', () => {
   expect([0,1000,1001,120999,121000,125000].map(t => secondsLeft(121000, t))).toEqual([120,120,120,1,0,0])
@@ -61,6 +95,8 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
     expect(html.includes('同开同关')).toBe(runtimeMode === 'managed_child')
   }
   expect(managedHtml).toContain('重载引擎')
+  for (const label of ['NVENC 低延迟编码预设', '极速竞技', '均衡 2K144', '超清画质', '免 UAC 开机自启',
+    'setup-autostart.ps1', '复制安装命令', '复制查询命令', '复制卸载命令']) expect(managedHtml).toContain(label)
   expect(managedHtml).toContain('独享虚拟屏 · 串流时自动熄灭电脑屏')
   expect(managedHtml).toContain('双屏独立扩展 · 电脑照常用，手机独享独立虚拟屏（推荐）')
 
