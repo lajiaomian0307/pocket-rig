@@ -92,6 +92,33 @@ it('retries relocation without rewriting a matching mode and cancels when re-pre
   expect(calls).toEqual([probe, ensure, move, probe, move, restore])
 })
 
+it('relocates at a temporary supported refresh and keeps polling until the requested mode is ready', async () => {
+  const { game, calls, run } = await setup()
+  vi.useFakeTimers()
+  const guard = new ExtendedDisplayGuard(run)
+  const fallback = JSON.stringify({ ...extended, virtualDisplayHz: 120 })
+  run.mockResolvedValueOnce(JSON.stringify(clone)).mockResolvedValueOnce(fallback)
+    .mockResolvedValueOnce(JSON.stringify({ running: true, gameOnVirtualDisplay: true }))
+    .mockResolvedValueOnce(fallback)
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(599)
+  expect(run.mock.calls.map(call => call[2]![0])).toEqual([probe, ensure, move])
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(run.mock.calls.map(call => call[2]![0])).toEqual([probe, ensure, move, probe, ensure, move])
+  expect(run.mock.calls[4]![1]?.GC_TARGET_FPS).toBe('144')
+  await guard.close()
+  expect(calls.at(-1)).toBe(restore)
+})
+
+it('does not move a game if the driver still reports a clone after repair', async () => {
+  const { game, run } = await setup()
+  const guard = new ExtendedDisplayGuard(run)
+  run.mockResolvedValueOnce(JSON.stringify(clone)).mockResolvedValueOnce(JSON.stringify(clone))
+  expect((await guard.repair(game, target)).ok).toBe(false)
+  await guard.close()
+  expect(run.mock.calls.map(call => call[2]![0])).toEqual([probe, ensure, restore])
+})
+
 it('waits for in-flight mutations, even partial failures, before restoring', async () => {
   const { game, calls, run } = await setup()
   const guard = new ExtendedDisplayGuard(run)

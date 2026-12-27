@@ -189,32 +189,69 @@ public static class GcDisplay {
         }
     }
 
-    // Keep the entire physical path and its active modes. Supply an available
-    // independent source for the virtual target and ask CCD to choose its modes.
+    static void RequireSameClone(View before) {
+        var live = new View();
+        Require(live.clone && live.p.path.target.Same(before.p.path.target)
+            && live.v.path.target.Same(before.v.path.target)
+            && live.p.path.source.Same(before.p.path.source));
+    }
+
+    static View WaitForExtended() {
+        // A new IDD source may not yet have a GDI name or a current mode.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        do {
+            try {
+                var live = new View();
+                live.RequirePair();
+                return live;
+            } catch (InvalidOperationException) {
+                System.Threading.Thread.Sleep(75);
+            }
+        } while (clock.ElapsedMilliseconds < 1500);
+        throw new InvalidOperationException("CCD did not expose an independent SudoVDA and physical display.");
+    }
+
+    static Path ChooseModes(Path path) {
+        path.source.mode = path.target.mode = UInt32.MaxValue;
+        path.flags = 1;
+        path.numerator = path.denominator = path.scan = 0;
+        return path;
+    }
+
     static View Extend(View view) {
         Require(view.clone);
+        const uint supplied = 0x20, allowChanges = 0x400, validate = 0x40, apply = 0x80, save = 0x200;
+        const uint nativeExtend = 0x04;
         Mode[] unused;
-        foreach (var candidate in Query(1, out unused)) {
-            if (!candidate.target.Same(view.v.path.target) || candidate.available == 0 ||
-                candidate.source.Same(view.p.path.source)) continue;
-            var v = candidate;
-            v.source.mode = v.target.mode = UInt32.MaxValue;
-            v.flags = 1;
-            v.rotation = view.v.path.rotation;
-            v.scaling = view.v.path.scaling;
-            v.numerator = v.denominator = v.scan = 0;
-            var paths = new [] { view.p.path, v };
-            const uint supplied = 0x20, allowChanges = 0x400, validate = 0x40, apply = 0x80, save = 0x200;
-            uint flags = supplied | allowChanges;
-            uint count = (uint)view.modes.Length;
-            if (SetDisplayConfig(2, paths, count, view.modes, flags | validate) != 0) continue;
-            var live = new View();
-            Require(live.clone && live.p.path.target.Same(view.p.path.target)
-                && live.v.path.target.Same(view.v.path.target));
-            Check(SetDisplayConfig(2, paths, count, view.modes, flags | apply | save));
-            return new View();
+        var all = Query(1, out unused);
+        // Prefer moving SudoVDA, preserving the laptop path and modes. A projected
+        // clone may expose spare GPU sources only for the panel. In that case
+        // retain the virtual source and let CCD choose both independent modes.
+        foreach (var moving in new [] { view.v, view.p }) {
+            bool moveVirtual = moving == view.v;
+            foreach (var candidate in all) {
+                if (candidate.available == 0 || !candidate.target.Same(moving.path.target) ||
+                    candidate.source.Same(moving.path.source)) continue;
+                var moved = ChooseModes(candidate);
+                moved.rotation = moving.path.rotation;
+                moved.scaling = moving.path.scaling;
+                var paths = moveVirtual ? new [] { view.p.path, moved }
+                                        : new [] { moved, ChooseModes(view.v.path) };
+                var modes = moveVirtual ? view.modes : null;
+                uint count = moveVirtual ? (uint)modes.Length : 0;
+                const uint flags = supplied | allowChanges;
+                if (SetDisplayConfig(2, paths, count, modes, flags | validate) != 0) continue;
+                RequireSameClone(view);
+                Check(SetDisplayConfig(2, paths, count, modes, flags | apply | save));
+                return WaitForExtended();
+            }
         }
-        throw new InvalidOperationException("No independent source for SudoVDA.");
+        // Native Extend can migrate SudoVDA back to its own IDD adapter. This
+        // topology flag must not be combined with supplied paths or SAVE.
+        Check(SetDisplayConfig(0, null, 0, null, nativeExtend | validate));
+        RequireSameClone(view);
+        Check(SetDisplayConfig(0, null, 0, null, nativeExtend | apply));
+        return WaitForExtended();
     }
 
     const uint position = 0x20, resolutionAndHz = 0x580000;
@@ -224,19 +261,45 @@ public static class GcDisplay {
         Check(ChangeDisplaySettingsEx(screen.name, ref mode, IntPtr.Zero, options, IntPtr.Zero));
     }
 
+    static DevMode VirtualMode(Screen screen, int width, int height, int hz) {
+        var requested = screen.dm;
+        requested.fields = resolutionAndHz;
+        requested.width = width; requested.height = height; requested.hz = hz;
+        if (ChangeDisplaySettingsEx(screen.name, ref requested, IntPtr.Zero, test, IntPtr.Zero) == 0)
+            return requested;
+
+        // SudoVDA can publish custom modes late. Prefer the closest resolution,
+        // then the closest refresh, without exceeding the requested ceiling.
+        var choices = new System.Collections.Generic.SortedDictionary<long, DevMode>();
+        for (int i = 0; i < 4096; i++) {
+            var mode = new DevMode { size = 220 };
+            if (!EnumDisplaySettingsEx(screen.name, i, ref mode, 0)) break;
+            if (mode.width < 640 || mode.height < 360 || mode.hz < 30 ||
+                mode.width > width || mode.height > height || mode.hz > hz) continue;
+            long dx = width - mode.width, dy = height - mode.height;
+            choices[(dx * dx + dy * dy) * 1000 + hz - mode.hz] = mode;
+        }
+        foreach (var candidate in choices.Values) {
+            var mode = candidate;
+            mode.fields = resolutionAndHz;
+            if (ChangeDisplaySettingsEx(screen.name, ref mode, IntPtr.Zero, test, IntPtr.Zero) == 0) return mode;
+        }
+        // Still position both displays even if the driver rejects every mode.
+        return screen.dm;
+    }
+
     static void Arrange(View view, int width, int height, int hz, bool virtualPrimary, bool restore) {
         view.RequirePair();
         var v = view.v.dm;
         var p = view.p.dm;
-        bool change = !restore && (v.width != width || v.height != height || v.hz != hz);
+        if (!restore && (v.width != width || v.height != height || v.hz != hz))
+            v = VirtualMode(view.v, width, height, hz);
+        bool change = v.width != view.v.dm.width || v.height != view.v.dm.height || v.hz != view.v.dm.hz;
+        v.x = view.v.dm.x; v.y = view.v.dm.y;
         if (!change && (virtualPrimary ? v.x == 0 && v.y == 0 && p.x == v.width && p.y == 0
                                       : p.x == 0 && p.y == 0 && (restore || v.x == p.width && v.y == 0))) return;
-        v.fields = p.fields = position;
-        if (change) {
-            v.fields |= resolutionAndHz;
-            v.width = width; v.height = height; v.hz = hz;
-            Set(view.v, v, test);
-        }
+        p.fields = position;
+        v.fields = change ? position | resolutionAndHz : position;
         p.y = v.y = 0;
         v.x = virtualPrimary ? 0 : p.width;
         p.x = virtualPrimary ? v.width : 0;

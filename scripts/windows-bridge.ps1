@@ -3,7 +3,34 @@ param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-t
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 function Import-DisplayBridge {
-    if (!('GcDisplay' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'windows-display.cs') }
+    if ('GcDisplay' -as [type]) { return }
+    $source = Join-Path $PSScriptRoot 'windows-display.cs'
+    if ($env:LOCALAPPDATA) {
+        $cacheRoot = Join-Path $env:LOCALAPPDATA 'GameConnector\cache'
+        # Bump the DLL version whenever windows-display.cs changes.
+        $dllPath = Join-Path $cacheRoot 'GcDisplay.v8.1.dll'
+        $tmpDll = $null
+        try {
+            if (!(Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+                $null = [IO.Directory]::CreateDirectory($cacheRoot)
+                $tmpDll = "$dllPath.$([guid]::NewGuid()).tmp.dll"
+                Add-Type -TypeDefinition ([IO.File]::ReadAllText($source)) -OutputAssembly $tmpDll
+                try { [IO.File]::Move($tmpDll, $dllPath) }
+                catch [IO.IOException] {
+                    # A concurrent probe may already have published its complete DLL.
+                    if (!(Test-Path -LiteralPath $dllPath -PathType Leaf)) { throw }
+                }
+            }
+            Add-Type -LiteralPath $dllPath
+        } catch {
+            # An unavailable or unreadable cache must not block the in-memory probe.
+        } finally {
+            if ($tmpDll -and (Test-Path -LiteralPath $tmpDll)) {
+                Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (!('GcDisplay' -as [type])) { Add-Type -Path $source }
 }
 switch ($Operation) {
     'display-topology' {

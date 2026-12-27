@@ -33,10 +33,12 @@ interface Session {
   seen: boolean
 }
 
-function aligned(d: DisplayTopology, t: StreamRenderTarget) {
-  return d.topology === 'extended' && d.physicalActive && d.virtualActive && d.virtualIsPrimary &&
-    !d.clonedWithPhysical && d.virtualDisplayWidth === t.width && d.virtualDisplayHeight === t.height &&
-    d.virtualDisplayHz === t.fps
+function isolated(d: DisplayTopology) {
+  return d.topology === 'extended' && d.physicalActive && d.virtualActive && d.virtualIsPrimary && !d.clonedWithPhysical
+}
+
+function matchesTarget(d: Partial<DisplayTopology>, t: StreamRenderTarget) {
+  return d.virtualDisplayWidth === t.width && d.virtualDisplayHeight === t.height && d.virtualDisplayHz === t.fps
 }
 
 export class ExtendedDisplayGuard {
@@ -63,7 +65,7 @@ export class ExtendedDisplayGuard {
 
   private async probe(): Promise<DisplayTopology> {
     try {
-      const data = await this.call('display-topology', {}, 2500)
+      const data = await this.call('display-topology', {}, 4000)
       if (['single_physical', 'extended', 'cloned', 'virtual_only'].includes(data.topology) &&
           typeof data.virtualActive === 'boolean' && typeof data.physicalActive === 'boolean') return data
     } catch { /* A missing CCD probe must never invalidate a game status. */ }
@@ -140,7 +142,7 @@ export class ExtendedDisplayGuard {
     if (!current() || !d.virtualActive || !d.physicalActive || !['extended', 'cloned'].includes(d.topology))
       return { ok: false, ...d }
     const t = s.target
-    if (manual || !aligned(d, t)) {
+    if (manual || !isolated(d) || !matchesTarget(d, t)) {
       // Even a failed bridge may already have persisted the clone -> extend transition.
       s.dirty = true
       d = await this.call('ensure-extended-display', {
@@ -148,7 +150,8 @@ export class ExtendedDisplayGuard {
         GC_MAKE_VIRTUAL_PRIMARY: '1',
       })
     }
-    if (!current() || !aligned(d, t)) return { ok: false, ...d }
+    // A safe fallback mode still permits relocation while SudoVDA advertises the exact mode.
+    if (!current() || !isolated(d)) return { ok: false, ...d }
     const window = await this.call('relocate-game-to-virtual', {
       GC_GAME_EXE: s.game.executable, GC_GAME_WORKDIR: s.game.workingDir,
     })
@@ -159,7 +162,7 @@ export class ExtendedDisplayGuard {
   private async poll(s: Session) {
     const result = await this.serial(() => this.apply(s, false)).catch(() => undefined)
     if (this.session !== s) return
-    if (result?.gameOnVirtualDisplay || Date.now() + 600 >= s.deadline) {
+    if ((result?.gameOnVirtualDisplay && matchesTarget(result, s.target)) || Date.now() + 600 >= s.deadline) {
       s.polling = false
       delete s.timer
       this.watchExit(s)
