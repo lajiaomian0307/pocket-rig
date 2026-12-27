@@ -165,6 +165,23 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("applied")
     }
 
+    fun displayTopology(s: HostSession): String {
+        val obj = get(s, "display/topology").asJsonObject
+        return when (obj.string("topology")) {
+            "extended" -> "独立扩展屏运行中 · ${obj.number("virtualDisplayWidth")}×${obj.number("virtualDisplayHeight")} @ ${obj.number("virtualDisplayHz")}Hz"
+            "cloned" -> "当前为双屏镜像 · 点此修复独立屏"
+            "virtual_only" -> "仅虚拟屏运行中"
+            "single_physical" -> "仅电脑屏运行中"
+            else -> "屏幕状态未知"
+        }
+    }
+
+    fun ensureIsolated(s: HostSession, gameId: String): Boolean {
+        val body = JsonObject().apply { addProperty("gameId", id(gameId)) }
+        val raw = request(s.ip, s.port, "display/ensure-isolated", s.deviceToken, body, "POST")
+        return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("ok")
+    }
+
     fun focusGame(s: HostSession, gameId: String): Boolean {
         val cleanId = id(gameId)
         val raw = request(s.ip, s.port, "games/$cleanId/focus", s.deviceToken, JsonObject(), "POST")

@@ -1,3 +1,4 @@
+import { ExtendedDisplayGuard } from './display/topology.js'
 import Fastify from 'fastify'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -30,6 +31,7 @@ import { installAuth } from './middleware/auth.js'
 import { Pairing, type Claim } from './pairing/index.js'
 
 interface Dependencies {
+  displayRunner?: typeof powershell
   cfg?: Config
   now?: () => number
   ips?: () => string[]
@@ -56,11 +58,14 @@ function object(properties: object, required = Object.keys(properties)) {
   return { type: 'object', additionalProperties: false, required, properties }
 }
 const gameParams = object({ gameId: id })
-const isPrepare = ajv.compile<StreamRenderTarget & { gameId: string }>(object({
+const renderProperties = {
   gameId: id, width: { type: 'integer', minimum: 640, maximum: 3840, multipleOf: 2 },
   height: { type: 'integer', minimum: 360, maximum: 2160, multipleOf: 2 },
   fps: { type: 'integer', minimum: 30, maximum: 240 },
-}))
+}
+const isPrepare = ajv.compile<StreamRenderTarget & { gameId: string }>(object(renderProperties))
+const isRepairTarget = ajv.compile<StreamRenderTarget & { gameId?: string }>(
+  object(renderProperties, ['width', 'height', 'fps']))
 const isStop = ajv.compile<{ gameId?: string }>(object({ gameId: id }, []))
 const isDisplay = ajv.compile<{ mode: 'virtual_only' | 'keep_physical' }>(
   object({ mode: { enum: ['virtual_only', 'keep_physical'] } }))
@@ -107,6 +112,13 @@ export function buildApp(deps: Dependencies = {}) {
   const probe = createGameStatusChecker(now)
   const statusChecker = deps.gameStatus ?? probe
   const adapters = new GameConfigAdapterRegistry(cfg.dataDir, () => games.list(), statusChecker)
+  const display = new ExtendedDisplayGuard(deps.displayRunner, statusChecker, id => adapters.restoreForGame(id))
+  function displayMode() {
+    const file = join(cfg.apolloDir, 'sunshine.conf')
+    const content = existsSync(file) ? readFileSync(file, 'utf8') : ''
+    const rawValue = /^[ \t]*dd_configuration_option[ \t]*=[ \t]*([^\s#]+)/im.exec(content)?.[1] ?? null
+    return { mode: rawValue?.toLowerCase() === 'ensure_only_display' ? 'virtual_only' : 'keep_physical', rawValue }
+  }
   const closeGame = deps.closeGame ?? probe.closeGame
   const focusGame = deps.focusGame ?? probe.focusGame
   const checkElevated = deps.isElevated ?? checkProcessElevated
@@ -163,6 +175,7 @@ export function buildApp(deps: Dependencies = {}) {
   })
   app.addHook('preClose', async () => {
     if (doctor instanceof Doctor) doctor.stop()
+    await display.close()
     await supervisor.close()
   })
   app.addHook('onClose', async () => mdns.close())
@@ -276,11 +289,16 @@ export function buildApp(deps: Dependencies = {}) {
         throw new ApiError(502, 'apollo_unreachable')
       }
     })
-    api.get('/apollo/display-mode', local, async () => {
-      const file = join(cfg.apolloDir, 'sunshine.conf')
-      const content = existsSync(file) ? readFileSync(file, 'utf8') : ''
-      const rawValue = /^[ \t]*dd_configuration_option[ \t]*=[ \t]*([^\s#]+)/im.exec(content)?.[1] ?? null
-      return { mode: rawValue === 'ensure_only_display' ? 'virtual_only' : 'keep_physical', rawValue }
+    api.get('/apollo/display-mode', local, async () => displayMode())
+    api.get('/display/topology', shared, async () => display.read())
+    api.post('/display/ensure-isolated', shared, async req => {
+      assertNoParams(undefined, req.query)
+      const body = req.body === undefined ? {} : req.body
+      if (!isRepairTarget(body) && !isStop(body)) throw new ApiError(400, 'invalid_render_target')
+      if (displayMode().mode === 'virtual_only') throw new ApiError(409, 'virtual_only')
+      const game = games.list().find(g => g.id === body.gameId)
+      if (body.gameId && !game) throw new ApiError(404, 'unknown_game')
+      return display.repair(game, isRepairTarget(body) ? body : undefined)
     })
     api.post('/apollo/display-mode', local, async req => {
       assertNoParams(undefined, req.query)
@@ -299,6 +317,7 @@ export function buildApp(deps: Dependencies = {}) {
       const { gameId, ...target } = req.body
       const game = games.list().find(g => g.id === gameId)
       if (!game) throw new ApiError(404, 'unknown_game')
+      await display.start(game, target, displayMode().mode === 'keep_physical')
       return { ok: true, ...await adapters.prepareForStream(game, target) }
     })
     api.post<GameRequest>('/games/:gameId/restore-config', { ...perGame, ...local }, async req => {
@@ -312,6 +331,7 @@ export function buildApp(deps: Dependencies = {}) {
       if (!isStop(body)) throw new ApiError(400, 'unexpected_parameters')
       const game = body.gameId && games.list().find(entry => entry.id === body.gameId)
       if (body.gameId && !game) throw new ApiError(404, 'unknown_game')
+      await display.stop()
       if (!apollo.closeApp) throw new ApiError(502, 'apollo_unreachable')
       try {
         const stopped = await apollo.closeApp()
@@ -382,11 +402,20 @@ export function buildApp(deps: Dependencies = {}) {
       const game = games.list().find(entry => entry.id === req.params.gameId)
       if (!game) throw new ApiError(404, 'unknown_game')
       const query = req.query as { launching?: string; focus?: string }
-      const status = await statusChecker(game, { focus: query.launching === '1' || query.focus === '1' })
+      const [status, topology] = await Promise.all([
+        statusChecker(game, { focus: query.launching === '1' || query.focus === '1' }),
+        display.read(),
+      ])
       // The launch overlay probes before Apollo has even spawned the game.
-      if (!status.running && !status.probeFailed && query.launching !== '1')
+      if (!status.running && !status.probeFailed && query.launching !== '1') {
+        await display.stop(game.id)
         await adapters.restoreForGame(game.id).catch(() => undefined)
-      return status
+      }
+      if (topology.topology === 'unknown') return status
+      const { virtualDisplayWidth, virtualDisplayHeight, virtualDisplayHz } = topology
+      return { ...status, displayTopology: topology.topology, virtualDisplayWidth, virtualDisplayHeight, virtualDisplayHz,
+        gameOnVirtualDisplay: status.running && topology.virtualActive && !topology.clonedWithPhysical &&
+          status.gameOnVirtualDisplay === true }
     })
     api.post<GameRequest>('/games/:gameId/focus', perGame, async req => {
       assertNoParams(req.body, req.query)

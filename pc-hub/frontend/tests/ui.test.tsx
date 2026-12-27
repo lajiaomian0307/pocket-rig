@@ -62,7 +62,7 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
   }
   expect(managedHtml).toContain('重载引擎')
   expect(managedHtml).toContain('独享虚拟屏 · 串流时自动熄灭电脑屏')
-  expect(managedHtml).toContain('双屏扩展隔离 · 保留电脑物理屏照常用')
+  expect(managedHtml).toContain('双屏独立扩展 · 电脑照常用，手机独享独立虚拟屏（推荐）')
 
   const nonElevatedHtml = renderToStaticMarkup(<Diagnostics {...makePage({
     credentialsConfigured: true,

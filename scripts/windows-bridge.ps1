@@ -1,8 +1,30 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','close-game')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','close-game','display-topology','ensure-extended-display','restore-physical-primary','relocate-game-to-virtual')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+function Import-DisplayBridge {
+    if (!('GcDisplay' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'windows-display.cs') }
+}
 switch ($Operation) {
+    'display-topology' {
+        Import-DisplayBridge
+        [GcDisplay]::Read() | ConvertTo-Json -Depth 4 -Compress
+    }
+    'ensure-extended-display' {
+        foreach ($value in $env:GC_TARGET_WIDTH,$env:GC_TARGET_HEIGHT,$env:GC_TARGET_FPS) {
+            if (!$value -or $value -cnotmatch '\A[1-9][0-9]{1,3}\z') { throw 'Invalid display target.' }
+        }
+        if ($null -ne $env:GC_MAKE_VIRTUAL_PRIMARY -and $env:GC_MAKE_VIRTUAL_PRIMARY -cnotin '0','1') {
+            throw 'Invalid primary flag.'
+        }
+        Import-DisplayBridge
+        [GcDisplay]::Ensure([int]$env:GC_TARGET_WIDTH, [int]$env:GC_TARGET_HEIGHT,
+            [int]$env:GC_TARGET_FPS, ($env:GC_MAKE_VIRTUAL_PRIMARY -ne '0')) | ConvertTo-Json -Depth 4 -Compress
+    }
+    'restore-physical-primary' {
+        Import-DisplayBridge
+        [GcDisplay]::Restore() | ConvertTo-Json -Depth 4 -Compress
+    }
     'service-running' {
         $service = Get-Service -Name ApolloService -ErrorAction SilentlyContinue
         [bool]($service -and $service.Status -ne 'Stopped')
@@ -76,7 +98,7 @@ switch ($Operation) {
         $res = Update-ApolloNvencConfig -ConfigDir ([IO.Path]::GetFullPath($cfgDir)) -AdapterName $nv.Name
         @{ applied=$true; changed=[bool]$res.changed } | ConvertTo-Json -Compress
     }
-    { $_ -in 'game-status','focus-game','close-game' } {
+    { $_ -in 'game-status','focus-game','close-game','relocate-game-to-virtual' } {
         $exeRaw = $env:GC_GAME_EXE
         $dirRaw = $env:GC_GAME_WORKDIR
         if (!$exeRaw -or !$dirRaw) { throw 'Missing game probe paths.' }
@@ -353,6 +375,12 @@ public sealed class GcWin32GameProbe {
     public IntPtr IconicHwnd;
     public bool ForegroundMatch;
     public bool Occluded;
+    public bool GameOnVirtualDisplay {
+        get {
+            return BestHwnd != IntPtr.Zero && virtualMonitorHandle != IntPtr.Zero
+                && MonitorFromWindow(BestHwnd, 2) == virtualMonitorHandle;
+        }
+    }
     public bool VirtualDisplayActive;
     private IntPtr virtualMonitorHandle;
     private RECT virtualMonitorRect;
@@ -697,7 +725,7 @@ public sealed class GcWin32GameProbe {
 
         if (!('GcWin32GameProbe' -as [type])) {
             $cacheRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'GameConnector\cache' } else { $null }
-            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v7.0.dll' } else { $null }
+            $dllPath = if ($cacheRoot) { Join-Path $cacheRoot 'GcWin32GameProbe.v8.0.dll' } else { $null }
             $loaded = $false
             if ($dllPath -and (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
                 try { Add-Type -LiteralPath $dllPath; $loaded = [bool]('GcWin32GameProbe' -as [type]) } catch {}
@@ -757,6 +785,12 @@ public sealed class GcWin32GameProbe {
             break
         }
         $state = $probe.Check(640, 360)
+        if ($Operation -eq 'relocate-game-to-virtual') {
+            Import-DisplayBridge
+            $onVirtual = [GcDisplay]::Relocate($probe.BestHwnd)
+            @{ running=[bool]$state[0]; gameOnVirtualDisplay=$onVirtual } | ConvertTo-Json -Compress
+            break
+        }
         if ($Operation -eq 'focus-game') {
             $focusRes = $probe.FocusBest()
             $stateAfter = @([bool]($probe.BestHwnd -ne [IntPtr]::Zero -or $probe.IconicHwnd -ne [IntPtr]::Zero -or $state[0]), [bool]($probe.WindowRect -ne $null -or $state[1]))
@@ -785,6 +819,7 @@ public sealed class GcWin32GameProbe {
         if ($state[0]) {
             $payload['foregroundMatch']      = [bool]$probe.ForegroundMatch
             $payload['occluded']             = [bool]$probe.Occluded
+            $payload['gameOnVirtualDisplay'] = [bool]$probe.GameOnVirtualDisplay
             $payload['virtualDisplayActive'] = [bool]$probe.VirtualDisplayActive
         }
         $payload | ConvertTo-Json -Compress

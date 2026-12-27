@@ -13,8 +13,10 @@ object StreamProfile {
             if (preset.hdr) 1 else 0))
     }
 
-    fun attach(intent: Intent, preset: QualityPreset, aspect: DisplayAspectMode) {
-        val spec = aspect.resolve(preset)
+    fun attach(intent: Intent, preset: QualityPreset, aspect: DisplayAspectMode) =
+        attach(intent, aspect.resolve(preset), aspect)
+
+    fun attach(intent: Intent, spec: ResolvedStreamSpec, aspect: DisplayAspectMode) {
         intent.putExtra(KEY, intArrayOf(spec.width, spec.height, spec.fps, spec.bitrateMbps,
             if (spec.hdr) 1 else 0))
         intent.putExtra(KEY_SCALE, spec.scaleMode.name)
@@ -24,7 +26,7 @@ object StreamProfile {
     /** Session-scoped overrides. Preserve the original Artemis preference profiles. */
     @JvmStatic fun apply(intent: Intent, config: PreferenceConfiguration): Boolean {
         val q = intent.getIntArrayExtra(KEY) ?: return false
-        if (q.size != 5 || q[0] !in 640..3840 || q[1] !in 360..2160 || q[2] !in 30..165 ||
+        if (q.size != 5 || q[0] !in 640..3840 || q[1] !in 360..2160 || q[2] !in 30..240 ||
             q[3] !in 5..150) return false
         config.touchscreenTrackpad = false
         config.enableMultiTouchScreen = false

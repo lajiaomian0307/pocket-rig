@@ -2,6 +2,16 @@ package com.gameconnector.hud
 
 import com.gameconnector.gamepad.StreamInputMode
 import android.app.Activity
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import com.gameconnector.companion.CompanionClient
+import com.gameconnector.companion.DeviceCredentialStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -58,7 +68,7 @@ interface StreamControlCallbacks {
  * Pauses & zeroes virtual gamepad inputs while open so background gameplay is never accidentally triggered.
  */
 class StreamControlDrawer(
-    activity: Activity,
+    private val activity: Activity,
     private val callbacks: StreamControlCallbacks,
 ) : FrameLayout(activity) {
 
@@ -73,6 +83,12 @@ class StreamControlDrawer(
     private val telemetrySecondary: TextView
     private val scaleButtons = linkedMapOf<ScaleMode, LinearLayout>()
     private val scopeButtons = linkedMapOf<StreamViewScope, TextView>()
+    private var displayJob: Job? = null
+    private val topologyStatus = TextView(context).apply {
+        setTextColor(ConnectorDesign.TEXT_PRIMARY)
+        textSize = 12f
+    }
+    private val repair = MaterialButton(context)
     private val scopeStatus = TextView(context)
     private val modeButtons = linkedMapOf<StreamInputMode, TextView>()
     private val modeHint = TextView(context)
@@ -214,6 +230,19 @@ class StreamControlDrawer(
         scopeStatus.setTextColor(ConnectorDesign.TEXT_MUTED)
         scopeStatus.setPadding(dp(2), dp(4), 0, 0)
         drawerCard.addView(scopeStatus)
+        topologyStatus.setOnClickListener { if (repair.isEnabled) repair.performClick() }
+        drawerCard.addView(topologyStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        drawerCard.addView(repair.apply {
+            text = "修复独立虚拟屏"
+            textSize = 12f
+            cornerRadius = dp(10)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+            setTextColor(ConnectorDesign.EMERALD)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
+            strokeWidth = dp(1)
+            installPressScale()
+            setOnClickListener { monitorDisplay(true) }
+        })
 
         val quickActionRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val focusGameBtn = MaterialButton(context).apply {
@@ -604,11 +633,38 @@ class StreamControlDrawer(
         }
     }
 
+    private fun monitorDisplay(fix: Boolean) {
+        val owner = activity as? LifecycleOwner ?: return
+        val gameId = activity.intent.getStringExtra("gc.gameId") ?: return
+        val hostId = activity.intent.getStringExtra("gc.hostId") ?: return
+        displayJob?.cancel()
+        repair.isEnabled = !fix
+        topologyStatus.text = if (fix) "正在修复…" else "正在检测屏幕…"
+        displayJob = owner.lifecycleScope.launch {
+            val client = CompanionClient()
+            var pending = fix
+            while (isActive && isOpen) {
+                topologyStatus.text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val host = requireNotNull(DeviceCredentialStore(activity).read())
+                        require(host.hostId == hostId)
+                        if (pending && !client.ensureIsolated(host, gameId)) "修复未完成，请检查虚拟屏"
+                        else client.displayTopology(host)
+                    }.getOrElse { if (pending) "修复失败，请检查 PC Hub" else "屏幕状态未知" }
+                }
+                pending = false
+                repair.isEnabled = true
+                delay(3000)
+            }
+        }
+    }
+
     fun open() {
         refreshScope()
         refreshModes()
         if (isOpen) return
         isOpen = true
+        monitorDisplay(false)
         refreshScaleSelection()
         updateHudTile(callbacks.isHudVisible())
         visibility = VISIBLE
@@ -630,6 +686,7 @@ class StreamControlDrawer(
     fun close(immediate: Boolean = false) {
         if (!isOpen) return
         isOpen = false
+        displayJob?.cancel()
         callbacks.onDrawerVisibilityChanged(false)
         drawerPanel.animate().cancel()
         scrimView.animate().cancel()

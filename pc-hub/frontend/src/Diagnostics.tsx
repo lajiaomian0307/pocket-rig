@@ -64,7 +64,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
     if (busy) return
     let active = true
     api<{ mode: string; rawValue: string | null }>('/apollo/display-mode')
-      .then(res => { if (active) setDisplayMode(res.rawValue ? res.mode : '') })
+      .then(res => { if (active) setDisplayMode(res.mode) })
       .catch(() => { if (active) setResult('无法读取显示配置') })
     return () => { active = false }
   }, [hub, busy])
@@ -155,8 +155,8 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
         <fieldset className="display-mode" disabled={busy}>
           <legend>电脑屏幕与虚拟屏隔离模式</legend>
           {([
-            ['virtual_only', '独享虚拟屏 · 串流时自动熄灭电脑屏（推荐 · 彻底隔离桌面）'],
-            ['keep_physical', '双屏扩展隔离 · 保留电脑物理屏照常用，手机独享虚拟屏玩游戏'],
+            ['virtual_only', '独享虚拟屏 · 串流时自动熄灭电脑屏'],
+            ['keep_physical', '双屏独立扩展 · 电脑照常用，手机独享独立虚拟屏（推荐）'],
           ] as const).map(([mode, label]) => <label key={mode}>
             <input type="radio" name="display-mode" value={mode} checked={displayMode === mode}
               onChange={() => {

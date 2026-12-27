@@ -253,7 +253,7 @@ class HomeActivity : AppCompatActivity() {
                 compoundDrawablePadding = dp(6)
                 setCompoundDrawablesRelative(icon, null, null, null)
             })
-            summary = label("", 13f, ConnectorDesign.TEXT_PRIMARY, true).apply { maxLines = 1 }
+            summary = label("", 12f, ConnectorDesign.TEXT_PRIMARY, true).apply { maxLines = 4 }
             addView(summary, spaced(3))
         }, flex())
         addView(label("调节  ›", 14f, ConnectorDesign.EMERALD, true).apply {
@@ -271,7 +271,8 @@ class HomeActivity : AppCompatActivity() {
         fun renderOptions() {
             panel.removeAllViews()
             val quality = draft.resolve(device)
-            panel.addView(label("${device.nativeWidth} × ${device.nativeHeight}  ·  ${quality.bitrateMbps} Mbps", 13f, ConnectorDesign.TEXT_MUTED))
+            val spec = draft.aspect.resolve(quality)
+            panel.addView(label("${spec.width}×${spec.height} @ ${spec.fps}Hz · ${quality.bitrateMbps} Mbps", 13f, ConnectorDesign.TEXT_MUTED))
             fun choices(title: String, labels: List<String>, current: Int, choose: (Int) -> Unit) {
                 panel.addView(label(title, 14f, ConnectorDesign.TEXT_PRIMARY, true), spaced(16))
                 labels.indices.chunked(3).forEach { group ->
@@ -360,7 +361,10 @@ class HomeActivity : AppCompatActivity() {
 
         val activePreset = state.performance.resolve(model.device)
         val mode = if (state.performance.autoMax) "自动满血" else "${activePreset.height}p"
-        summary.text = "$mode · ${activePreset.fps}Hz · ${state.performance.aspect.shortTitle}"
+        val target = state.performance.aspect.resolve(activePreset)
+        val device = model.device
+        summary.text = "本机硬件上限：${device.nativeWidth}×${device.nativeHeight} · ${device.supportedRefreshRates.last()}Hz\n" +
+            "$mode · ${target.width}×${target.height} @ ${target.fps}Hz · ${state.performance.aspect.shortTitle}"
         if (
             previous?.games != state.games ||
             previous?.host != state.host ||

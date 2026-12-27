@@ -30,7 +30,7 @@ enum class DisplayAspectMode(
         id = "full_stretch",
         title = "全屏拉伸铺满",
         shortTitle = "全屏拉伸",
-        subtitle = "无黑边不裁切 · Longshot 推荐",
+        subtitle = "无黑边不裁切 · 拉伸至全屏",
         scaleMode = ScaleMode.STRETCH,
     ),
     NATIVE_WIDE(
@@ -60,7 +60,7 @@ enum class DisplayAspectMode(
         val spec = resolve(preset)
         return when (this) {
             RATIO_16_9 -> "虚拟屏输出 ${spec.width} × ${spec.height} · 严格 16:9 零畸变，两侧可放置虚拟按键"
-            FULL_STRETCH -> "虚拟屏输出 ${spec.width} × ${spec.height} · 铺满全屏彻底消除黑边且不裁切血条 UI（Longshot 推荐）"
+            FULL_STRETCH -> "虚拟屏输出 ${spec.width} × ${spec.height} · 铺满全屏彻底消除黑边且不裁切血条 UI"
             NATIVE_WIDE -> "虚拟屏输出 ${spec.width} × ${spec.height} · 2.178:1 原生超宽视野（支持超宽屏的 PC 3A 游戏推荐）"
         }
     }
@@ -69,7 +69,7 @@ enum class DisplayAspectMode(
         private const val PREFS_NAME = "gc.quality"
         private const val KEY_ASPECT = "aspect_mode"
 
-        val DEFAULT = FULL_STRETCH
+        val DEFAULT = RATIO_16_9
 
         fun standard16By9Width(height: Int): Int {
             return when (height) {

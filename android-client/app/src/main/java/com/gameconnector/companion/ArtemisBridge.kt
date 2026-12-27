@@ -3,7 +3,7 @@ package com.gameconnector.companion
 import android.content.Context
 import android.content.Intent
 import com.gameconnector.display.DisplayAspectMode
-import com.gameconnector.display.QualityPreset
+import com.gameconnector.display.ResolvedStreamSpec
 import com.gameconnector.display.StreamProfile
 import com.limelight.Game
 import com.limelight.binding.PlatformBinding
@@ -96,8 +96,8 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
     fun stream(
         host: HostSession,
         game: LibraryGame,
-        quality: QualityPreset,
-        aspect: DisplayAspectMode = DisplayAspectMode.DEFAULT
+        quality: ResolvedStreamSpec,
+        aspect: DisplayAspectMode
     ): Intent {
         val uuid = requireNotNull(host.apolloId)
         val cert = database { it.getComputerByUUID(uuid) }?.serverCert

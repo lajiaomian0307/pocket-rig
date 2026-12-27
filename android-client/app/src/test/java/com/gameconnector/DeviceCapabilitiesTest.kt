@@ -21,10 +21,30 @@ class DeviceCapabilitiesTest {
         assertEquals(listOf(900, 1080, 1440), gt.heights)
         val auto = StreamPerformanceConfig().resolve(gt)
         assertEquals(144, auto.fps)
-        assertEquals(1080, auto.height)
+        assertEquals(1440, auto.height)
+        assertEquals(2560, DisplayAspectMode.DEFAULT.resolve(auto).width)
+        assertEquals(3136, DisplayAspectMode.NATIVE_WIDE.resolve(auto).width)
+        assertTrue(auto.bitrateMbps in 90..100)
+        for (height in gt.heights) for (fps in gt.supportedRefreshRates) {
+            val tier = StreamPerformanceConfig(false, height, fps).resolve(gt)
+            assertEquals(height, tier.height)
+            assertEquals(fps, tier.fps)
+        }
+        assertEquals(1440, StreamPerformanceConfig(false, 2160, 240).resolve(gt).height)
         val manual = StreamPerformanceConfig(false, 1440, 120, DisplayAspectMode.NATIVE_WIDE).resolve(gt)
         assertEquals(3136, manual.width)
         assertEquals(120, manual.fps)
+    }
+
+    @Test fun oversizeTiersAndOddNativeHeightsStayInsideThePanelLimits() {
+        val device = DeviceCapabilities(2340, 1079, listOf(60, 90))
+        for (auto in listOf(true, false)) {
+            val config = StreamPerformanceConfig(auto, 1440, 144)
+            val target = config.aspect.resolve(config.resolve(device))
+            assertEquals(1078, target.height)
+            assertEquals(90, target.fps)
+            assertEquals(0, target.width % 2)
+        }
     }
 
     @Test fun preferencesRoundTrip() {

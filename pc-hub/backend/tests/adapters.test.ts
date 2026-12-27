@@ -27,14 +27,24 @@ async function setup() {
 
 it('maps all verified caps and borderless fullscreen without changing other bytes', () => {
   for (const [fps, code] of [[30,-1],[40,8],[45,-2],[48,9],[50,10],[60,0],[72,11],[80,12],[90,1],[100,13],[120,2],[144,3],[165,4],[180,14],[240,5]] as const) {
+    const added = 'ultrawide = 0\r\nframe_generation_target = ' + ([60, 72, 90, 120].indexOf(fps) + 1) + '\r\n'
     expect(patchGraphics(original, { ...target, fps, borderlessFullscreen: false })).toBe(
-      original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code))
+      original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code).replace('[other]', added + '[other]'))
     expect(patchGraphics(original, { ...target, fps })).toBe(
       original.replace('"4K"', '"1920x1080"').replace('cap = 4', 'cap = ' + code)
-        .replace('[other]', 'fullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]'))
+        .replace('[other]', added + 'fullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]'))
   }
   expect(patchGraphics(original, { ...target, fps: 77 })).toContain(
-    'frame_rate_cap_custom = 77\r\nfullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]')
+    'frame_rate_cap_custom = 77\r\nultrawide = 0\r\nframe_generation_target = 0\r\nfullscreen = true\r\nfullscreen_mode = "borderless"\r\n[other]')
+})
+
+it('updates the verified aspect and auto frame generation choices in place', () => {
+  const src = '["system/graphics"]\nultrawide = 1 # monitor\nframe_generation_target = 4\n'
+  const standard = patchGraphics(src, { width: 2560, height: 1440, fps: 144 })
+  expect(standard).toContain('ultrawide = 0 # monitor\nframe_generation_target = 0\n')
+  const native = patchGraphics(standard, { width: 3136, height: 1440, fps: 90 })
+  expect(native).toContain('ultrawide = 1 # monitor\nframe_generation_target = 3\n')
+  expect(native).toContain('output_res = "3136x1440"')
 })
 
 it('rewrites existing fullscreen = false to borderless in-place and restores original bytes bit-for-bit', async () => {

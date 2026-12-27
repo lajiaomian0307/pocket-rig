@@ -32,6 +32,11 @@ export interface GameStatus {
   foregroundMatch?: boolean
   occluded?: boolean
   virtualDisplayActive?: boolean
+  displayTopology?: import('../display/topology.js').DisplayTopology['topology']
+  virtualDisplayWidth?: number
+  virtualDisplayHeight?: number
+  virtualDisplayHz?: number
+  gameOnVirtualDisplay?: boolean
   probeFailed?: boolean
   checkedAt: number
 }
@@ -135,7 +140,7 @@ export function createGameStatusChecker(
           AbortSignal.timeout(timeoutMs),
         )
         const parsed = JSON.parse(raw) as {
-          running?: unknown; windowRect?: unknown; windowReady?: unknown; observed?: unknown
+          running?: unknown; windowRect?: unknown; windowReady?: unknown; observed?: unknown; gameOnVirtualDisplay?: unknown
           foregroundMatch?: unknown; occluded?: unknown; virtualDisplayActive?: unknown
         }
         if (typeof parsed.running !== 'boolean') throw Error('Invalid probe')
@@ -148,6 +153,7 @@ export function createGameStatusChecker(
         const stage: GameStage = !running ? 'idle' : windowReady ? 'ready' : 'launching'
         return {
           gameId: game.id, running, windowReady, stage, checkedAt: now(),
+          ...(typeof parsed.gameOnVirtualDisplay === 'boolean' ? { gameOnVirtualDisplay: parsed.gameOnVirtualDisplay } : {}),
           ...('windowRect' in parsed ? { windowRect: running ? parseWindowRect(parsed.windowRect) : null } : {}),
           ...(typeof parsed.foregroundMatch === 'boolean' ? { foregroundMatch: parsed.foregroundMatch } : {}),
           ...(typeof parsed.occluded === 'boolean' ? { occluded: parsed.occluded } : {}),

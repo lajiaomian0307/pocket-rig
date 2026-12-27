@@ -5,7 +5,7 @@ param(
     [ValidateRange(1,65535)][int]$Port=19527,
     [string]$ConfigDir=$env:GC_APOLLO_CONFIG_DIR,
     [string]$DataDir=$env:GC_DATA_DIR,
-    [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
+    [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
     [string]$HighPerformanceExe
 )
 $ErrorActionPreference = 'Stop'

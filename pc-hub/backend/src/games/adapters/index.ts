@@ -52,6 +52,11 @@ export function patchGraphics(source: string, { width, height, fps, borderlessFu
     throw new ApiError(400, 'invalid_render_target')
   const values = new Map([['output_res', '"' + width + 'x' + height + '"'], ['frame_rate_cap', String(caps[fps] ?? 7)]])
   if (caps[fps] === undefined) values.set('frame_rate_cap_custom', String(fps))
+  // Longshot graphics/mod.toml: 0 locks the game's shape, 1 follows the output.
+  values.set('ultrawide', Math.abs(width * 9 - height * 16) <= 9 ? '0' : '1')
+  // Auto FG targets are choice indices. Display Hz (0) includes 144 Hz.
+  const fg: Record<number, number> = { 60: 1, 72: 2, 90: 3, 120: 4 }
+  values.set('frame_generation_target', String(fg[fps] ?? 0))
   if (borderlessFullscreen) {
     values.set('fullscreen', 'true')
     values.set('fullscreen_mode', '"borderless"')
@@ -67,8 +72,8 @@ export function patchGraphics(source: string, { width, height, fps, borderlessFu
       section = /^\s*\[\s*"system\/graphics"\s*\]\s*(?:#.*)?\s*$/.test(line)
       if (section && end !== -1) throw new Error('Duplicate graphics section')
     } else if (section) {
-      const key = /^\s*(output_res|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=/.exec(line)?.[1]
-      lines[i] = line.replace(/^(\s*(output_res|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=\s*)("[^"\r\n]*"|'[^'\r\n]*'|[+-]?\d+|true|false)(?=[ \t]*(?:#.*)?(?:\r?\n)?$)/,
+      const key = /^\s*(output_res|ultrawide|frame_generation_target|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=/.exec(line)?.[1]
+      lines[i] = line.replace(/^(\s*(output_res|ultrawide|frame_generation_target|frame_rate_cap_custom|frame_rate_cap|fullscreen_mode|fullscreen)\s*=\s*)("[^"\r\n]*"|'[^'\r\n]*'|[+-]?\d+|true|false)(?=[ \t]*(?:#.*)?(?:\r?\n)?$)/,
         (match, prefix: string, key: string) => {
           if (!values.has(key)) return match
           const value = values.get(key)!

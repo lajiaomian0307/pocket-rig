@@ -37,6 +37,21 @@ class CompanionClientTest {
         assertNull(api.gameStatus(session(), "game_a").windowRect)
     }
 
+    @Test fun readsLiveTopologyAndRepairsWithDeviceBearer() {
+        respond("""{"topology":"cloned"}""")
+        assertTrue(api.displayTopology(session()).contains("双屏镜像"))
+        assertEquals("/api/v1/display/topology", server.takeRequest().path)
+        respond("""{"ok":true}""")
+        assertTrue(api.ensureIsolated(session(), "game_a"))
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/v1/display/ensure-isolated", req.path)
+        assertEquals("Bearer $secret", req.getHeader("Authorization"))
+        assertEquals("""{"gameId":"game_a"}""", req.body.readUtf8())
+        respond("""{"topology":"extended","virtualDisplayWidth":2560,"virtualDisplayHeight":1440,"virtualDisplayHz":144}""")
+        assertTrue(api.displayTopology(session()).contains("2560×1440 @ 144Hz"))
+    }
+
     @After fun close() = server.shutdown()
 
     @Test fun claimChecksIdentityAndPinUsesOnlyDeviceBearer() {

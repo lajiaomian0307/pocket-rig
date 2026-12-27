@@ -39,6 +39,22 @@ class HomeTest {
         }
     }
 
+    @Test fun resolvedGt8TargetSurvivesLaunchIntentForEveryAspect() {
+        val device = com.gameconnector.display.DeviceCapabilities(3136, 1440, listOf(60, 90, 120, 144))
+        for (aspect in DisplayAspectMode.entries) {
+            val config = com.gameconnector.display.StreamPerformanceConfig(aspect = aspect)
+            val spec = aspect.resolve(config.resolve(device))
+            val intent = Intent()
+            StreamProfile.attach(intent, spec, aspect)
+            val prefs = PreferenceConfiguration()
+            assertTrue(StreamProfile.apply(intent, prefs))
+            assertEquals(if (aspect == DisplayAspectMode.NATIVE_WIDE) 3136 else 2560, prefs.width)
+            assertEquals(1440, prefs.height)
+            assertEquals(144f, prefs.fps, 0f)
+            assertEquals(aspect.scaleMode, prefs.videoScaleMode)
+        }
+    }
+
     @Test fun scannerOffersPasteWithoutCameraPermission() {
         val controller = Robolectric.buildActivity(QrScannerActivity::class.java).setup()
         val activity = controller.get()
@@ -60,6 +76,7 @@ class HomeTest {
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
         val scroll = root.getChildAt(0) as ScrollView
         assertTrue(scroll.clipToPadding)
+        assertTrue(root.descendants().filterIsInstance<TextView>().any { it.text.contains("本机硬件上限") && it.text.contains(" @ ") })
         val initialTop = scroll.paddingTop
         val initialBottom = scroll.paddingBottom
 

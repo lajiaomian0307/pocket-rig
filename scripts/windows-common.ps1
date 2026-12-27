@@ -63,7 +63,7 @@ function Save-ApolloCredential {
 
 function Get-ApolloNvencSettings {
     param(
-        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
+        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
     )
     return [ordered]@{
@@ -83,7 +83,7 @@ function Update-ApolloNvencConfig {
         [Parameter(Mandatory)][string]$ConfigDir,
         [switch]$DisplayOnly,
         [switch]$TrayOnly,
-        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='virtual_only',
+        [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU'
     )
     if ($ConfigDir -notmatch '^[a-zA-Z]:\\') { throw 'ConfigDir must be an absolute local path.' }

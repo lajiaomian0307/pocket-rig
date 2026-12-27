@@ -19,6 +19,7 @@ export function temp() {
 export function fixture(overrides: Parameters<typeof buildApp>[0] = {}) {
   const cfg = { ...config({ NODE_ENV: 'test' }), mdns: false, dataDir: temp(), apolloDir: temp() }
   const app = buildApp({
+    displayRunner: async () => '{"topology":"unknown"}',
     cfg, ips: () => ['192.168.2.9'], apolloRoots: [], isElevated: () => false,
     doctor: { report: async () => ({ checkedAt: 0, overall: 'ok', checks: [] }), fix: async action => ({ action, applied: false }) },
     ...overrides,

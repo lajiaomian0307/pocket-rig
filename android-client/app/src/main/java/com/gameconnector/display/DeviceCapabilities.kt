@@ -7,7 +7,7 @@ import kotlin.math.roundToInt
 data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
                               val supportedRefreshRates: List<Int>, val hdr: Boolean = false) {
     val maxShortSide = nativeHeight
-    val heights = listOf(900, 1080, maxShortSide).filter { it <= maxShortSide }.distinct()
+    val heights = listOf(900, 1080, 1440, maxShortSide).filter { it <= maxShortSide }.distinct()
 
     companion object {
         @Suppress("DEPRECATION")
@@ -21,7 +21,7 @@ data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
         }
 
         fun rates(values: List<Float>) = values.filter { it.isFinite() }.map { it.roundToInt() }
-            .filter { it in 30..165 }.distinct().sorted().ifEmpty { listOf(60) }
+            .filter { it in 30..240 }.distinct().sorted().ifEmpty { listOf(60) }
     }
 }
 
@@ -29,7 +29,7 @@ data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int 
                                    val fps: Int = 60, val aspect: DisplayAspectMode = DisplayAspectMode.DEFAULT) {
     fun resolve(device: DeviceCapabilities): QualityPreset {
         val rate = if (autoMax || fps !in device.supportedRefreshRates) device.supportedRefreshRates.last() else fps
-        val h = (if (autoMax) minOf(1080, device.maxShortSide)
+        val h = (if (autoMax) device.maxShortSide
             else height.takeIf { it in device.heights } ?: device.maxShortSide).coerceAtMost(2160) and -2
         val w = ((h.toDouble() * device.nativeWidth / device.nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
         val bitrate = (55 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, 150)
