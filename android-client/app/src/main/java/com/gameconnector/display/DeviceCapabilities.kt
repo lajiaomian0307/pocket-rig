@@ -25,28 +25,58 @@ data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
     }
 }
 
+enum class FramePacingMode(val title: String) {
+    MIN_LATENCY("最低延迟"), BALANCED("丝滑防抖"), SMOOTH("极致顺滑")
+}
+enum class StreamCodecMode(val title: String) {
+    HEVC("HEVC 10-bit 推荐"), AV1("AV1 硬解"), H264("H.264 兼容")
+}
+enum class HdrMode(val title: String) {
+    OFF("关闭"), AUTO("自动"), ON("强制开启")
+}
+enum class StreamAudioMode(val title: String, val playAudioOnHost: Boolean) {
+    PHONE_ONLY("仅手机发声 · 电脑静音联动", false), BOTH("电脑与手机双端发声", true)
+}
+
 data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int = 1080,
-                                   val fps: Int = 60, val aspect: DisplayAspectMode = DisplayAspectMode.DEFAULT) {
+                                   val fps: Int = 60, val aspect: DisplayAspectMode = DisplayAspectMode.DEFAULT,
+                                   val framePacing: FramePacingMode = FramePacingMode.MIN_LATENCY,
+                                   val codec: StreamCodecMode = StreamCodecMode.HEVC,
+                                   val hdr: HdrMode = HdrMode.OFF,
+                                   val autoBitrate: Boolean = true, val bitrateMbps: Int = 100,
+                                   val audioMode: StreamAudioMode = StreamAudioMode.PHONE_ONLY) {
     fun resolve(device: DeviceCapabilities): QualityPreset {
         val rate = if (autoMax || fps !in device.supportedRefreshRates) device.supportedRefreshRates.last() else fps
         val h = (if (autoMax) device.maxShortSide
             else height.takeIf { it in device.heights } ?: device.maxShortSide).coerceAtMost(2160) and -2
         val w = ((h.toDouble() * device.nativeWidth / device.nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
-        val bitrate = (55 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, 150)
-        return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate, bitrate,
-            device.hdr && h >= 1440)
+        val bitrate = (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, 120)
+        return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate,
+            if (autoBitrate) bitrate else bitrateMbps.coerceIn(15, 150),
+            hdr == HdrMode.ON || (hdr == HdrMode.AUTO && device.hdr))
     }
 
     fun save(context: Context) {
         context.getSharedPreferences("gc.quality", 0).edit().putBoolean("autoMax", autoMax)
-            .putInt("height", height).putInt("fps", fps).putString("aspect_mode", aspect.id).apply()
+            .putInt("height", height).putInt("fps", fps).putString("aspect_mode", aspect.id)
+            .putString("framePacing", framePacing.name).putString("codec", codec.name)
+            .putString("hdr", hdr.name).putBoolean("autoBitrate", autoBitrate)
+            .putInt("bitrateMbps", bitrateMbps).putString("audioMode", audioMode.name).apply()
     }
 
     companion object {
         fun read(context: Context): StreamPerformanceConfig {
             val prefs = context.getSharedPreferences("gc.quality", 0)
             return StreamPerformanceConfig(prefs.getBoolean("autoMax", true), prefs.getInt("height", 1080),
-                prefs.getInt("fps", 60), DisplayAspectMode.read(context))
+                prefs.getInt("fps", 60), DisplayAspectMode.read(context),
+                preferenceEnum(prefs.getString("framePacing", null), FramePacingMode.MIN_LATENCY),
+                preferenceEnum(prefs.getString("codec", null), StreamCodecMode.HEVC),
+                preferenceEnum(prefs.getString("hdr", null), HdrMode.OFF),
+                prefs.getBoolean("autoBitrate", true), prefs.getInt("bitrateMbps", 100),
+                preferenceEnum(prefs.getString("audioMode", null), StreamAudioMode.PHONE_ONLY))
         }
     }
 }
+
+internal inline fun <reified T : Enum<T>> preferenceEnum(raw: String?, fallback: T): T =
+    enumValues<T>().firstOrNull { it.name == raw } ?: fallback

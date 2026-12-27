@@ -23,7 +23,7 @@ class HostSession(val hostId: String, val name: String, val ip: String, val port
 
 data class LibraryGame(val id: String, val name: String, val apolloAppName: String,
                        val virtualDisplay: Boolean, val hasIcon: Boolean,
-                       val defaultLayoutId: String? = null)
+                       val defaultLayoutId: String? = null, val lastPlayedAt: Long? = null)
 data class Check(val id: String, val status: String, val summary: String)
 data class GameWindowStatus(
     val gameId: String,
@@ -36,6 +36,9 @@ data class GameWindowStatus(
     val occluded: Boolean? = null,
     val virtualDisplayActive: Boolean? = null,
 )
+data class LanPing(val medianMs: Double, val jitterMs: Double)
+data class HostTelemetry(val gpuName: String?, val gpuTempC: Int?)
+
 class HubFailure(val code: Int, message: String) : IOException(message)
 
 interface PairApi {
@@ -131,8 +134,30 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         val row = it.asJsonObject
         LibraryGame(id(row.string("id")), row.string("name"), row.string("apolloAppName"),
             row.flag("useVirtualDisplay"), row.get("iconUrl")?.isJsonNull == false,
-            row.get("defaultLayoutId")?.takeIf { it.isJsonPrimitive }?.asString)
+            row.get("defaultLayoutId")?.takeIf { it.isJsonPrimitive }?.asString,
+            row.get("lastPlayedAt")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                ?.takeIf { it > 0 })
     }
+    fun ping(s: HostSession): LanPing {
+        val samples = DoubleArray(3) {
+            val start = System.nanoTime()
+            val response = get(s, "network/ping").asJsonObject
+            require(response.flag("ok") && response.get("serverTimeMs")?.asJsonPrimitive?.isNumber == true)
+            (System.nanoTime() - start) / 1_000_000.0
+        }
+        samples.sort()
+        return LanPing(samples[1], samples[2] - samples[0])
+    }
+
+    fun hostTelemetry(s: HostSession): HostTelemetry {
+        val gpu = get(s, "host/telemetry").asJsonObject.get("gpu")?.takeIf { it.isJsonObject }?.asJsonObject
+        val name = gpu?.get("name")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.trim()?.take(100)?.takeIf { it.isNotBlank() }
+        val temp = gpu?.get("tempC")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+            ?.asInt?.takeIf { it in -20..150 }
+        return HostTelemetry(name, temp)
+    }
+
     fun icon(s: HostSession, gameId: String) = request(s.ip, s.port, "games/${id(gameId)}/icon", s.deviceToken)
     fun layout(s: HostSession, gameId: String): JsonObject = get(s, "layouts/${id(gameId)}").asJsonObject
     fun putLayout(s: HostSession, gameId: String, value: JsonObject): JsonObject {

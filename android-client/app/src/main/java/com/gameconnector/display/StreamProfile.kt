@@ -23,6 +23,13 @@ object StreamProfile {
         intent.putExtra(KEY_ASPECT, aspect.id)
     }
 
+    fun attachTuning(intent: Intent, tuning: StreamPerformanceConfig) {
+        intent.putExtra("gc.framePacing", tuning.framePacing.name)
+        intent.putExtra("gc.codec", tuning.codec.name)
+        intent.putExtra("gc.hostAudio", tuning.audioMode.playAudioOnHost)
+        intent.putExtra("gc.forceHdr", tuning.hdr == HdrMode.ON)
+    }
+
     /** Session-scoped overrides. Preserve the original Artemis preference profiles. */
     @JvmStatic fun apply(intent: Intent, config: PreferenceConfiguration): Boolean {
         val q = intent.getIntArrayExtra(KEY) ?: return false
@@ -41,8 +48,19 @@ object StreamProfile {
                 config.videoScaleMode = it
             }
         }
-        config.videoFormat = PreferenceConfiguration.FormatOption.FORCE_HEVC
-        config.framePacing = PreferenceConfiguration.FRAME_PACING_MIN_LATENCY
+        config.videoFormat = when (preferenceEnum(intent.getStringExtra("gc.codec"), StreamCodecMode.HEVC)) {
+            StreamCodecMode.HEVC -> PreferenceConfiguration.FormatOption.FORCE_HEVC
+            StreamCodecMode.AV1 -> PreferenceConfiguration.FormatOption.FORCE_AV1
+            StreamCodecMode.H264 -> PreferenceConfiguration.FormatOption.FORCE_H264
+        }
+        config.framePacing = when (preferenceEnum(intent.getStringExtra("gc.framePacing"), FramePacingMode.MIN_LATENCY)) {
+            FramePacingMode.MIN_LATENCY -> PreferenceConfiguration.FRAME_PACING_MIN_LATENCY
+            FramePacingMode.BALANCED -> PreferenceConfiguration.FRAME_PACING_BALANCED
+            FramePacingMode.SMOOTH -> PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS
+        }
+        config.gamepadMotionSensorsFallbackToDevice = false
+        config.forceMotionSensorsFallbackToDevice = false
+        config.playHostAudio = intent.getBooleanExtra("gc.hostAudio", false)
         config.framePacingWarpFactor = 0
         config.renderMode = 0
         config.autoOrientation = false

@@ -40,9 +40,10 @@ data class HudTelemetry(
  * Three-state low-overhead performance badge (HIDDEN / BRIEF / EXPANDED).
  * When HIDDEN, both badge and floating actions are GONE — zero residual pixels on screen.
  */
-class PerformanceHud(
+class PerformanceHud @JvmOverloads constructor(
     activity: Activity,
     persistPreference: Boolean = true,
+    private val showActions: Boolean = true,
 ) : TextView(activity) {
     private val prefs = if (persistPreference) activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) else null
     private val density = resources.displayMetrics.density
@@ -86,8 +87,9 @@ class PerformanceHud(
             }
         }
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
-        content.addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.LEFT))
-        createActionsBar(content)
+        content.addView(this, FrameLayout.LayoutParams(-2, -2,
+            (if (showActions) Gravity.TOP else Gravity.BOTTOM) or Gravity.LEFT))
+        if (showActions) createActionsBar(content)
         applyVisibilityState()
 
         SafeAreaInsetsHelper.attach(activity.window, content) { margins ->
@@ -168,7 +170,8 @@ class PerformanceHud(
     private fun updateMargins() {
         val lp = layoutParams as? FrameLayout.LayoutParams ?: return
         val rightReserve = insets.right + if (hudVisibility == HudVisibility.EXPANDED) dp(128) else 0
-        if (lp.leftMargin != insets.left || lp.topMargin != insets.top || lp.rightMargin != rightReserve) {
+        if (lp.leftMargin != insets.left || lp.topMargin != insets.top ||
+            lp.rightMargin != rightReserve || lp.bottomMargin != insets.bottom) {
             lp.setMargins(insets.left, insets.top, rightReserve, insets.bottom)
             layoutParams = lp
         }
@@ -216,9 +219,6 @@ class PerformanceHud(
         safe(insets)
     }
 
-    fun bindControlCenter(open: () -> Unit) {
-        openControlsAction = open
-    }
 
     fun sample(fps: Float, decodeMs: Float, rtt: Int, packets: Long, mbps: Float, format: Int) {
         post {
@@ -235,6 +235,7 @@ class PerformanceHud(
             val decodeStr = String.format(Locale.US, "%.1f ms", decodeMs)
             val bitrateStr = String.format(Locale.US, "%.1f Mbps", mbps)
 
+            setTextColor(healthColor(rtt, if (total == 0L) 0.0 else lost * 100.0 / total))
             brief = roundedFps
             detail = String.format(
                 Locale.US,
@@ -258,13 +259,19 @@ class PerformanceHud(
     }
 
     companion object {
+        internal fun healthColor(rtt: Int, loss: Double) = when {
+            rtt >= 60 || loss >= 2.0 -> 0xFFFF8379.toInt()
+            rtt >= 25 || loss >= 0.5 -> 0xFFFFC56D.toInt()
+            else -> ConnectorDesign.EMERALD
+        }
+
         private const val PREFS_NAME = "gc.hud"
         private const val KEY_MODE = "visibility_mode"
         private const val MODE_HIDDEN = "hidden"
         private const val MODE_BRIEF = "brief"
 
         private fun readInitialVisibility(prefs: android.content.SharedPreferences?): HudVisibility {
-            return if (prefs?.getString(KEY_MODE, MODE_BRIEF) == MODE_HIDDEN) {
+            return if (prefs?.getString(KEY_MODE, MODE_HIDDEN) != MODE_BRIEF) {
                 HudVisibility.HIDDEN
             } else {
                 HudVisibility.BRIEF

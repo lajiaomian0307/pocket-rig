@@ -54,8 +54,12 @@ interface StreamControlCallbacks {
     fun onToggleSoftKeyboard()
     fun inputMode(): StreamInputMode = StreamInputMode.GAME_HYBRID
     fun selectMode(mode: StreamInputMode) {}
-    fun handleEnabled(): Boolean = true
-    fun toggleHandle() {}
+    fun profile(): com.gameconnector.gamepad.GameProfile = com.gameconnector.gamepad.GameProfile()
+    fun onOpacity(value: Int) {}
+    fun onGyro() {}
+    fun onRumble() {}
+    fun onNintendo() {}
+    fun onShortcut(value: PcShortcut) {}
     fun autoExit(): Boolean = true
     fun toggleAutoExit() {}
     fun onDisconnectOnly()
@@ -92,10 +96,47 @@ class StreamControlDrawer(
     private val scopeStatus = TextView(context)
     private val modeButtons = linkedMapOf<StreamInputMode, TextView>()
     private val modeHint = TextView(context)
-    private lateinit var handleBadge: TextView
     private lateinit var exitBadge: TextView
     private lateinit var hudStatusBadge: TextView
     private var safeMargins = SafeAreaInsetsHelper.Margins(0, 0, 0, 0)
+
+    private val status = TextView(context).apply {
+        setTextColor(ConnectorDesign.TEXT_MUTED)
+        textSize = 12f
+    }
+    private val opacity = android.widget.SeekBar(context).apply { max = 90 }
+    private lateinit var gyroButton: TextView
+    private lateinit var rumbleButton: TextView
+    private lateinit var nintendoButton: TextView
+    private val statusTick = object : Runnable {
+        override fun run() {
+            if (!isOpen) return
+            val battery = context.registerReceiver(null,
+                android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val temp = battery?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+            val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            val power = if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—"
+            val heat = if (temp != Int.MIN_VALUE) "${temp / 10f}°C" else "—"
+            status.text = "$power  ·  $clock  ·  $heat"
+            postDelayed(this, 15000)
+        }
+    }
+
+    fun navigate(direction: Int) {
+        val focused = drawerScroll.findFocus()
+        if (focused is android.widget.SeekBar && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)) {
+            val delta = if (direction == View.FOCUS_LEFT) -5 else 5
+            focused.progress = (focused.progress + delta).coerceIn(0, focused.max)
+            callbacks.onOpacity(focused.progress + 10)
+        } else com.gameconnector.gamepad.ControllerNavigation.move(drawerScroll, direction)
+    }
+
+    fun activateFocused() {
+        val view = drawerScroll.findFocus()
+        if (view == null) navigate(View.FOCUS_DOWN) else view.performClick()
+    }
 
     private fun dp(v: Int) = ConnectorDesign.dp(context, v)
 
@@ -231,6 +272,7 @@ class StreamControlDrawer(
         scopeStatus.setPadding(dp(2), dp(4), 0, 0)
         drawerCard.addView(scopeStatus)
         topologyStatus.setOnClickListener { if (repair.isEnabled) repair.performClick() }
+        drawerCard.addView(status)
         drawerCard.addView(topologyStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         drawerCard.addView(repair.apply {
             text = "修复独立虚拟屏"
@@ -419,15 +461,41 @@ class StreamControlDrawer(
         drawerCard.addView(row2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         val row3 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row3.addView(buildToolTile(R.drawable.ic_gc_gamepad, "顶部小拉手", "", { handleBadge = it }) {
-            callbacks.toggleHandle()
-            refreshModes()
-        }, LinearLayout.LayoutParams(0, -2, 1f))
         row3.addView(buildToolTile(R.drawable.ic_gc_settings, "游戏退出后自动返回首页", "", { exitBadge = it }) {
             callbacks.toggleAutoExit()
             refreshModes()
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         drawerCard.addView(row3, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val hardware = LinearLayout(context)
+        gyroButton = quickButton(hardware, "陀螺仪") { callbacks.onGyro(); refreshAugmentation() }
+        rumbleButton = quickButton(hardware, "震动") { callbacks.onRumble(); refreshAugmentation() }
+        nintendoButton = quickButton(hardware, "按键映射") { callbacks.onNintendo(); refreshAugmentation() }
+        drawerCard.addView(hardware)
+
+        drawerCard.addView(sectionLabel("虚拟手柄透明度"))
+        opacity.contentDescription = "虚拟手柄透明度"
+        opacity.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
+            override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
+                if (fromUser) callbacks.onOpacity(value + 10)
+                bar.contentDescription = "虚拟手柄透明度 ${value + 10}%"
+            }
+        })
+        drawerCard.addView(opacity)
+
+        val keys = LinearLayout(context)
+        for (key in arrayOf(PcShortcut.F1, PcShortcut.ESC, PcShortcut.TAB,
+                            PcShortcut.FULLSCREEN, PcShortcut.SCREENSHOT)) {
+            quickButton(keys, when (key) {
+                PcShortcut.F1 -> "F1"
+                PcShortcut.FULLSCREEN -> "Alt+Enter"
+                PcShortcut.SCREENSHOT -> "截图"
+                else -> key.title
+            }) { callbacks.onShortcut(key) }
+        }
+        drawerCard.addView(keys)
+
 
         drawerScroll.addView(drawerCard)
         drawerPanel.addView(drawerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -497,6 +565,31 @@ class StreamControlDrawer(
 
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
         content.addView(this, LayoutParams(-1, -1))
+    }
+
+    private fun quickButton(row: LinearLayout, label: String, click: () -> Unit): TextView {
+        val button = TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 12f
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            minHeight = dp(42)
+            setOnClickListener { click() }
+        }
+        row.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        return button
+    }
+
+    private fun refreshAugmentation() {
+        val profile = callbacks.profile()
+        gyroButton.text = when (profile.gyroMode) {
+            com.gameconnector.gamepad.GyroMode.OFF -> "陀螺仪关"
+            com.gameconnector.gamepad.GyroMode.LT_HOLD -> "LT 瞄准"
+            com.gameconnector.gamepad.GyroMode.ALWAYS_ON -> "陀螺仪常开"
+        }
+        rumbleButton.text = listOf("震动关", "震动低", "震动中", "震动强")[profile.rumbleStrength.ordinal]
+        nintendoButton.text = if (profile.swapNintendoButtons) "Nintendo" else "Xbox"
+        opacity.progress = profile.gamepadOpacity - 10
     }
 
     private fun sectionLabel(title: String) = TextView(context).apply {
@@ -614,7 +707,6 @@ class StreamControlDrawer(
             button.background = if (key == mode) ConnectorDesign.cardDrawable(context,
                 ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11) else null
         }
-        handleBadge.text = if (callbacks.handleEnabled()) "已开启 · 轻点或下拉" else "已关闭 · 返回或三指轻点呼出"
         exitBadge.text = if (callbacks.autoExit()) "已开启" else "已关闭"
     }
 
@@ -668,6 +760,10 @@ class StreamControlDrawer(
         refreshScaleSelection()
         updateHudTile(callbacks.isHudVisible())
         visibility = VISIBLE
+        refreshAugmentation()
+        statusTick.run()
+        com.gameconnector.gamepad.ControllerNavigation.prepare(drawerScroll)
+        navigate(View.FOCUS_DOWN)
         callbacks.onDrawerVisibilityChanged(true)
 
         val slideDistance = (drawerPanel.layoutParams.width.takeIf { it > 0 } ?: dp(384)).toFloat()
@@ -686,6 +782,7 @@ class StreamControlDrawer(
     fun close(immediate: Boolean = false) {
         if (!isOpen) return
         isOpen = false
+        removeCallbacks(statusTick)
         displayJob?.cancel()
         callbacks.onDrawerVisibilityChanged(false)
         drawerPanel.animate().cancel()

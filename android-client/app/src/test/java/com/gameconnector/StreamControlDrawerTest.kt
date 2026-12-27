@@ -109,10 +109,11 @@ class StreamControlDrawerTest {
 
             // Toggle HUD visibility from drawer tile
             val hudTile = root.descendants().first { it.contentDescription == "性能浮窗" }
-            hudTile.performClick()
             assertEquals(View.GONE, hud.visibility)
             hudTile.performClick()
             assertEquals(View.VISIBLE, hud.visibility)
+            hudTile.performClick()
+            assertEquals(View.GONE, hud.visibility)
 
             // Second back press closes drawer and unpauses virtual gamepad
             assertTrue(drawer.handleBackPressed())

@@ -24,7 +24,8 @@ class DeviceCapabilitiesTest {
         assertEquals(1440, auto.height)
         assertEquals(2560, DisplayAspectMode.DEFAULT.resolve(auto).width)
         assertEquals(3136, DisplayAspectMode.NATIVE_WIDE.resolve(auto).width)
-        assertTrue(auto.bitrateMbps in 90..100)
+        assertEquals(120, auto.bitrateMbps)
+        assertFalse(auto.hdr)
         for (height in gt.heights) for (fps in gt.supportedRefreshRates) {
             val tier = StreamPerformanceConfig(false, height, fps).resolve(gt)
             assertEquals(height, tier.height)

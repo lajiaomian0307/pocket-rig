@@ -77,30 +77,6 @@ class StreamIsolationAndBackTest {
         assertTrue(content.systemGestureExclusionRects.isEmpty())
     }
 
-    @Test fun tapAndPullHandle() {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        var opened = 0
-        val handle = TopEdgeHandle(activity) { opened++ }
-        fun send(action: Int, y: Float) {
-            val e = MotionEvent.obtain(0, 1, action, 1f, y * activity.resources.displayMetrics.density, 0)
-            handle.dispatchTouchEvent(e)
-            e.recycle()
-        }
-        handle.update(true, false)
-        send(MotionEvent.ACTION_DOWN, 0f)
-        send(MotionEvent.ACTION_UP, 1f)
-        assertEquals(1, opened)
-        send(MotionEvent.ACTION_DOWN, 0f)
-        send(MotionEvent.ACTION_MOVE, 18f)
-        assertEquals(2, opened)
-        send(MotionEvent.ACTION_UP, 18f)
-        assertEquals(2, opened)
-        handle.update(true, true)
-        assertEquals(View.GONE, handle.visibility)
-        handle.update(false, false)
-        assertEquals(View.GONE, handle.visibility)
-    }
-
     @Test fun backAndTouchStayLocal() {
         val host = Robolectric.buildActivity(Activity::class.java).setup()
         host.get().setTheme(com.limelight.R.style.ConnectorTheme)
@@ -121,6 +97,8 @@ class StreamIsolationAndBackTest {
             override fun autoExit() = auto
             override fun toggleAutoExit() { auto = !auto }
         })
+        assertEquals(View.GONE, drawer.visibility)
+        assertNull(drawer.findLabel("顶部小拉手"))
         val game = Robolectric.buildActivity(Game::class.java).get()
         fun set(name: String, value: Any) = Game::class.java.getDeclaredField(name).apply {
             isAccessible = true
@@ -141,6 +119,7 @@ class StreamIsolationAndBackTest {
         }
         game.onBackPressedDispatcher.onBackPressed()
         assertTrue(drawer.isOpen)
+        assertNull(drawer.findLabel("顶部小拉手"))
         val predictive = Game::class.java.getDeclaredField("connectorBack").apply {
             isAccessible = true
         }.get(game) as android.window.OnBackInvokedCallback

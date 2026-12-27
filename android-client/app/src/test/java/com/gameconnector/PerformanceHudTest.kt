@@ -39,6 +39,9 @@ class PerformanceHudTest {
         var latest: HudTelemetry? = null
         hud.onTelemetryUpdated = { latest = it }
 
+        assertEquals(HudVisibility.HIDDEN, hud.hudVisibility)
+        assertEquals(View.GONE, hud.visibility)
+        assertTrue(hud.toggleHidden())
         assertEquals(HudVisibility.BRIEF, hud.hudVisibility)
         assertEquals(View.VISIBLE, hud.visibility)
 

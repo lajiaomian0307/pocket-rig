@@ -85,6 +85,14 @@ Elevate **Game Connector** across every dimension — **ultra-low latency & smoo
 
 ---
 
+## User-Confirmed V9 Wave 2 Extensions
+
+- Keep the top of the game canvas clear. Remove the top-edge handle and its setting. Open the drawer through Android Back, three-finger tap, LB + RB + START, or a held GUIDE/HOME event when Android delivers it. The performance HUD starts hidden on fresh installs.
+- Support D-pad and stick navigation on Home and in the drawer. Route BACK + A to a PixelCopy screenshot, BACK + X to immediate mouse mode, BACK + Y to F1, BACK + RB to the eight-slice PC shortcut wheel, and BACK + D-pad Up/Down to media volume. Keep short BACK + START input compatible with V7.1.
+- Keep the GT8 Pro auto profile at 2560 × 1440 and 144 Hz, with 16:9, HEVC, minimum latency, HDR off, phone-only audio and auto bitrate capped at 120 Mbps. Use the stream host-audio flag for phone-only and dual-output playback.
+- Add per-game settings with global defaults for performance, aspect, frame pacing, codec, HDR, bitrate, audio, gyro, rumble, stick calibration, Nintendo mapping, overlay opacity and view scope. Apply calibration to physical sticks and use the same response curves for virtual sticks. Support phone gyro and optional phone rumble while using a physical gamepad.
+- Offer automatic rejoin after backgrounding, lock screen or an unexpected disconnect, with a timed retry and a cancel action. The drawer shows battery, clock, temperature, display topology, per-game controls and PC quick keys. The Home capsule reports median LAN RTT and available GPU telemetry, and the library prioritizes recently played games.
+
 ## Safety & Verification Red Lines
 - NEVER modify real `D:\Games\Longshot` files, `Apollo\config\sunshine_state.json`, or live `sunshine.conf` during development/unit tests.
 - NEVER alter live Windows display settings, register real scheduled tasks, restart live PC Hub/Apollo, or install APK during Codex implementation waves (Architect handles Gate V9-1 & Gate V9-2 reviews, live deployment, and real-device ADB verification).

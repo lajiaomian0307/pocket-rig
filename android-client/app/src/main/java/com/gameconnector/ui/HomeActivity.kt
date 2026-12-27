@@ -8,6 +8,12 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import com.gameconnector.gamepad.ControllerNavigation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -64,6 +70,10 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var summary: TextView
     private var pulseAnimator: ValueAnimator? = null
     private var previous: HomeState? = null
+    private lateinit var controllerRoot: ViewGroup
+    private val navigationStick = ControllerNavigation.Stick()
+    private val gameActions = mutableMapOf<View, LibraryGame>()
+
     private val iconJobs = mutableListOf<Job>()
 
     private fun dp(value: Int) = ConnectorDesign.dp(this, value)
@@ -133,6 +143,7 @@ class HomeActivity : AppCompatActivity() {
 
         scroll.addView(body)
         setContentView(scroll)
+        controllerRoot = scroll
 
         val padH = dp(if (wide) 28 else 18)
         SafeAreaInsetsHelper.applyEdgeToEdge(this, scroll, padH, dp(14), padH, dp(26))
@@ -141,6 +152,12 @@ class HomeActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.ui.collect { render(it) } }
                 launch { model.intents.collect { startActivity(it) } }
+                launch {
+                    while (isActive) {
+                        model.sampleHost()
+                        delay(if (model.ui.value.connected) 4000 else 700)
+                    }
+                }
                 launch {
                     model.layoutConflicts.collect { repo ->
                         conflictDialog { overwrite -> model.resolveLayout(repo, overwrite) }
@@ -264,53 +281,43 @@ class HomeActivity : AppCompatActivity() {
         setOnClickListener { showPerformanceSettings() }
     }
 
-    private fun showPerformanceSettings() {
-        var draft = model.ui.value.performance
-        val device = model.device
-        val panel = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
-        fun renderOptions() {
-            panel.removeAllViews()
-            val quality = draft.resolve(device)
-            val spec = draft.aspect.resolve(quality)
-            panel.addView(label("${spec.width}×${spec.height} @ ${spec.fps}Hz · ${quality.bitrateMbps} Mbps", 13f, ConnectorDesign.TEXT_MUTED))
-            fun choices(title: String, labels: List<String>, current: Int, choose: (Int) -> Unit) {
-                panel.addView(label(title, 14f, ConnectorDesign.TEXT_PRIMARY, true), spaced(16))
-                labels.indices.chunked(3).forEach { group ->
-                    val bar = row()
-                    group.forEachIndexed { index, i ->
-                        val selected = current == i
-                        bar.addView(label(labels[i], 12f, if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY, true).apply {
-                            gravity = Gravity.CENTER
-                            minHeight = dp(48)
-                            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED,
-                                if (selected) ConnectorDesign.EMERALD else ConnectorDesign.BORDER_SUBTLE, 12)
-                            setOnClickListener { choose(i); renderOptions() }
-                        }, flex(index > 0))
+    private fun showPerformanceSettings(game: LibraryGame? = null) {
+        PerformanceProfileSheet(this, model.device, model.profile(game), game?.name) {
+            model.configure(game, it)
+        }.show()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!ControllerNavigation.isPad(event) || !::controllerRoot.isInitialized) return super.dispatchKeyEvent(event)
+        val direction = ControllerNavigation.direction(event.keyCode)
+        if (direction != 0) {
+            if (event.action == KeyEvent.ACTION_DOWN) ControllerNavigation.move(controllerRoot, direction)
+            return true
+        }
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_BUTTON_A -> {
+                            val focused = controllerRoot.findFocus()
+                            if (focused?.isClickable == true && focused !== controllerRoot) focused.performClick()
+                            else ControllerNavigation.move(controllerRoot, View.FOCUS_DOWN)
+                        }
+                        KeyEvent.KEYCODE_BUTTON_X -> showPerformanceSettings(gameActions[controllerRoot.findFocus()])
+                        KeyEvent.KEYCODE_BUTTON_Y -> model.refresh()
                     }
-                    panel.addView(bar, spaced(8))
                 }
-            }
-            choices("性能模式", listOf("自动满血", "自定义"), if (draft.autoMax) 0 else 1) {
-                draft = draft.copy(autoMax = it == 0)
-            }
-            if (!draft.autoMax) {
-                choices("清晰度", device.heights.map {
-                    when (it) { 900 -> "流畅 900p"; 1080 -> "高清 1080p"; else -> "满血原画 ${it}p" }
-                }, device.heights.indexOf(quality.height)) { draft = draft.copy(height = device.heights[it]) }
-                choices("帧率上限", device.supportedRefreshRates.map { "${it}Hz" },
-                    device.supportedRefreshRates.indexOf(quality.fps)) { draft = draft.copy(fps = device.supportedRefreshRates[it]) }
-            }
-            choices("画面比例", DisplayAspectMode.entries.map { it.shortTitle }, draft.aspect.ordinal) {
-                draft = draft.copy(aspect = DisplayAspectMode.entries[it])
+                return true
             }
         }
-        renderOptions()
-        dialog()
-            .setTitle("显示与性能设置")
-            .setBackground(ConnectorDesign.cardDrawable(this, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 24))
-            .setView(ScrollView(this).apply { addView(panel) })
-            .setNegativeButton("取消", null)
-            .setPositiveButton("应用") { _, _ -> model.configure(draft) }.show()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(event)
+        val direction = navigationStick.direction(event)
+        if (direction != 0) ControllerNavigation.move(controllerRoot, direction)
+        return true
     }
 
     private fun openScanner() {
@@ -357,7 +364,11 @@ class HomeActivity : AppCompatActivity() {
         nearbyBanner.visibility = if (state.connected || nearbyText.text.isEmpty()) View.GONE else View.VISIBLE
 
         renderHeaderStatus(state, busy)
-        renderBanners(state, busy)
+        if (previous?.notice != state.notice || previous?.progress != state.progress ||
+            previous?.connected != state.connected || previous?.host != state.host) {
+            renderBanners(state, busy)
+            ControllerNavigation.prepare(bannerArea)
+        }
 
         val activePreset = state.performance.resolve(model.device)
         val mode = if (state.performance.autoMax) "自动满血" else "${activePreset.height}p"
@@ -369,9 +380,12 @@ class HomeActivity : AppCompatActivity() {
             previous?.games != state.games ||
             previous?.host != state.host ||
             previous?.connected != state.connected ||
-            previous?.performance != state.performance
+            previous?.performance != state.performance ||
+            previous?.profileRevision != state.profileRevision
         ) {
-            renderGamesGallery(state, activePreset)
+            gameActions.clear()
+            renderGamesGallery(state)
+            ControllerNavigation.prepare(controllerRoot)
         }
         previous = state
     }
@@ -400,7 +414,12 @@ class HomeActivity : AppCompatActivity() {
                 apolloCheck?.status == "ok" -> "引擎就绪"
                 else -> "局域网在线"
             }
-            hostMetaText.text = "${pc.ip}  ·  $gpuTag  ·  $engineTag"
+            hostMetaText.text = listOfNotNull(pc.ip,
+                state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
+                state.telemetry?.gpuName?.let { name ->
+                    state.telemetry.gpuTempC?.let { "$name $it°C" } ?: name
+                } ?: gpuTag,
+                engineTag.takeIf { !state.connected || pc.apolloId == null }).joinToString(" · ")
         }
 
         val emphasizeScan = !state.connected
@@ -455,7 +474,7 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderGamesGallery(state: HomeState, activePreset: QualityPreset) {
+    private fun renderGamesGallery(state: HomeState) {
         iconJobs.forEach { it.cancel() }
         iconJobs.clear()
         librarySection.removeAllViews()
@@ -489,7 +508,9 @@ class HomeActivity : AppCompatActivity() {
 
         // Featured Hero Showcase Card for the primary game
         val heroGame = state.games.first()
-        librarySection.addView(buildHeroGameCard(session, heroGame, activePreset, state.performance.aspect))
+        val hero = model.profile(heroGame).performance
+        librarySection.addView(buildHeroGameCard(session, heroGame, hero.resolve(model.device), hero.aspect))
+        if (heroGame.lastPlayedAt != null) librarySection.addView(buildMetaPill("最近游玩", true), spaced(6))
 
         // Adaptive grid for remaining games
         val rest = state.games.drop(1)
@@ -643,6 +664,7 @@ class HomeActivity : AppCompatActivity() {
                 setTextColor(ConnectorDesign.INK_DARK)
                 installPressScale()
                 setOnClickListener { if (needBind) model.retry() else model.play(game) }
+                gameActions[this] = game
             }
             addView(playBtn, LinearLayout.LayoutParams(0, -2, 1.15f))
 
@@ -671,6 +693,10 @@ class HomeActivity : AppCompatActivity() {
             addView(padBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
         }
         heroCard.addView(actionsRow, spaced(18))
+        heroCard.addView(buildMetaPill("串流与手柄配置", false).apply {
+            setOnClickListener { showPerformanceSettings(game) }
+            gameActions[this] = game
+        }, spaced(6))
         return heroCard
     }
 
@@ -734,6 +760,7 @@ class HomeActivity : AppCompatActivity() {
                     setTextColor(ConnectorDesign.INK_DARK)
                     installPressScale()
                     setOnClickListener { if (needBind) model.retry() else model.play(game) }
+                gameActions[this] = game
                 }, flex())
 
                 addView(buildIconActionButton(R.drawable.ic_gc_gamepad, "手柄方案 · ${game.name}") {
@@ -741,6 +768,10 @@ class HomeActivity : AppCompatActivity() {
                 }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(8) })
             }
             addView(actions, spaced(12))
+            addView(buildMetaPill("串流与手柄配置", false).apply {
+                setOnClickListener { showPerformanceSettings(game) }
+                gameActions[this] = game
+            }, spaced(6))
         }
     }
 

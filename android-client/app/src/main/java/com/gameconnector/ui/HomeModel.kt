@@ -11,6 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.gameconnector.companion.*
 import com.gameconnector.display.DeviceCapabilities
 import com.gameconnector.display.StreamPerformanceConfig
+import com.gameconnector.display.StreamProfile
+import com.gameconnector.gamepad.GameProfile
+import com.gameconnector.gamepad.PerGameProfileStore
 import com.gameconnector.gamepad.LayoutRepository
 import com.gameconnector.gamepad.LayoutTemplates
 import com.gameconnector.gamepad.SyncStatus
@@ -28,6 +31,9 @@ data class HomeState(
     val games: List<LibraryGame> = emptyList(),
     val performance: StreamPerformanceConfig,
     val checks: List<Check> = emptyList(),
+    val profileRevision: Int = 0,
+    val ping: LanPing? = null,
+    val telemetry: HostTelemetry? = null,
     val progress: String = "",
     val notice: String = ""
 )
@@ -42,6 +48,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         if (it == "GamePhone") sanitizeApolloDeviceName(Build.MODEL) else it
     }
     private val pairing = AutoPairCoordinator(api, sessions, artemis, name, apolloName)
+    private val profiles = PerGameProfileStore(app)
     val device = DeviceCapabilities.detect(app)
     private val state = MutableStateFlow(HomeState(performance = StreamPerformanceConfig.read(app)))
     val ui = state.asStateFlow()
@@ -119,19 +126,39 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
             HomeState(
                 host = host,
                 performance = it.performance,
+                profileRevision = it.profileRevision,
                 progress = "正在读取游戏库…",
             )
         }
         checkIdentity(host)
-        val games = api.games(host)
+        val games = api.games(host).sortedByDescending { it.lastPlayedAt ?: 0L }
         state.update { it.copy(connected = true, games = games, notice = warning.orEmpty()) }
         val checks = runCatching { api.doctor(host) }.getOrDefault(emptyList())
         state.update { it.copy(checks = checks) }
     }
 
-    fun configure(config: StreamPerformanceConfig) {
-        config.save(app)
-        state.update { it.copy(performance = config) }
+    fun profile(game: LibraryGame?): GameProfile = profiles.read(game?.id)
+
+    fun configure(game: LibraryGame?, profile: GameProfile) {
+        profiles.save(game?.id, profile)
+        state.update {
+            it.copy(performance = if (game == null) profile.performance else it.performance,
+                profileRevision = it.profileRevision + 1)
+        }
+    }
+
+    suspend fun sampleHost() {
+        val snapshot = state.value
+        val host = snapshot.host?.takeIf { snapshot.connected } ?: return
+        coroutineScope {
+            val ping = async(Dispatchers.IO) { runCatching { api.ping(host) }.getOrNull() }
+            val telemetry = async(Dispatchers.IO) { runCatching { api.hostTelemetry(host) }.getOrNull() }
+            val sample = ping.await()
+            val metrics = telemetry.await()
+            state.update {
+                if (it.connected && it.host == host) it.copy(ping = sample, telemetry = metrics) else it
+            }
+        }
     }
 
     suspend fun templates() = withContext(Dispatchers.IO) { LayoutTemplates.read(app).all }
@@ -157,9 +184,11 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         val host = requireNotNull(snapshot.host)
         checkIdentity(host)
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
-        val quality = snapshot.performance.resolve(device)
-        val target = snapshot.performance.aspect.resolve(quality)
-        val intent = artemis.stream(host, current, target, snapshot.performance.aspect)
+        val tuning = profile(current).performance
+        val quality = tuning.resolve(device)
+        val target = tuning.aspect.resolve(quality)
+        val intent = artemis.stream(host, current, target, tuning.aspect)
+        StreamProfile.attachTuning(intent, tuning)
         // Older hubs and unavailable adapters must never prevent a stream.
         runCatching { api.prepareStream(host, current.id, target.width, target.height, target.fps) }
         launches.send(intent)

@@ -96,7 +96,7 @@ class GameOcclusionBanner(
     private fun dp(v: Int) = ConnectorDesign.dp(context, v)
     private val pill: LinearLayout
     private val labelView: TextView
-    private var topSafeInset: Int = 0
+    private var bottomSafeInset: Int = 0
 
     init {
         visibility = GONE
@@ -136,17 +136,17 @@ class GameOcclusionBanner(
             setOnClickListener { onFocusRequested.run() }
         }
 
-        addView(pill, LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        addView(pill, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
-        content.addView(this, LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(28)
+        content.addView(this, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(28)
         })
     }
 
     fun updateSafeArea(margins: SafeAreaInsetsHelper.Margins) {
-        topSafeInset = margins.top
+        bottomSafeInset = margins.bottom
         val lp = layoutParams as? LayoutParams ?: return
-        lp.topMargin = topSafeInset.coerceAtLeast(dp(6)) + dp(24)
+        lp.bottomMargin = bottomSafeInset.coerceAtLeast(dp(6)) + dp(24)
         layoutParams = lp
     }
 

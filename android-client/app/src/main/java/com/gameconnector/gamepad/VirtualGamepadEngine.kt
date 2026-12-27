@@ -30,6 +30,7 @@ class VirtualGamepadEngine(val layout: ControllerLayout, val area: SafeArea,
     private val fingers = linkedMapOf<Int, Contact>()
     private val toggles = mutableSetOf<String>()
     private val taps = mutableMapOf<String, Pair<Long, Point>>()
+    var stickCurve = StickCurve.LINEAR
     var frame = PadFrame.ZERO
         private set
     private var now = 0L
@@ -142,7 +143,8 @@ class VirtualGamepadEngine(val layout: ControllerLayout, val area: SafeArea,
                 }
             }
         }
-        val next = PadFrame(flags, lt, rt, left, if (right.length > 0) right else look)
+        val next = PadFrame(flags, lt, rt, stickCurve.apply(left),
+            if (right.length > 0) stickCurve.apply(right) else look)
         if (next != frame) {
             frame = next
             send(next)

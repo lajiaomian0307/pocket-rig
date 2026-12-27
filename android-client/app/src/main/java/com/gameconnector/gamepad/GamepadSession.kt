@@ -22,6 +22,43 @@ class GamepadSession(
     init { output.mouse = mouse }
     private val content = game.findViewById<FrameLayout>(android.R.id.content)
     private val pad = GamepadView(game, output)
+    private val store = PerGameProfileStore(game)
+    private val profileId = game.intent.getStringExtra("gc.gameId")
+    var profile = store.read(profileId)
+        private set
+    private val gyro = GyroAimController(game, GyroAxisSource(output::leftTrigger),
+        { @Suppress("DEPRECATION") game.windowManager.defaultDisplay.rotation },
+        { output.lastInputWasTouch || !game.connectorControllerHasGyro() }, output::gyro)
+    private val rumble = HapticRumbleEngine(game)
+    @Volatile private var phoneRumble = false
+    @Volatile private var hybridRumble = false
+    @Volatile private var fallbackRumble = false
+
+    fun configure(value: GameProfile, persist: Boolean = true) {
+        profile = value
+        output.profile = value
+        gyro.mode = value.gyroMode
+        gyro.sensitivity = value.gyroSensitivity
+        gyro.invertX = value.gyroInvertX
+        gyro.invertY = value.gyroInvertY
+        gyro.deadzone = value.gyroDeadzone
+        rumble.strength = value.rumbleStrength
+        pad.profileOpacity = value.gamepadOpacity / 100f
+        pad.stickCurve = value.stickCurve
+        if (persist) store.save(profileId, value)
+        update()
+    }
+
+    fun saveScope(value: com.gameconnector.display.StreamViewScope) {
+        configure(profile.copy(viewScope = value))
+    }
+
+    fun rumble(player: Short, low: Short, high: Short, allowFallback: Boolean): Boolean {
+        val route = player.toInt() == 0 && (if (allowFallback) fallbackRumble
+            else phoneRumble || (hybridRumble && output.lastInputWasTouch))
+        if (route) rumble.rumble(low, high, true)
+        return route
+    }
     private var editor: LayoutEditorOverlay? = null
     val editing get() = editor != null
     private var margins = Margins(0, 0, 0, 0)
@@ -41,6 +78,7 @@ class GamepadSession(
     }
 
     init {
+        configure(profile, false)
         pad.alpha = 0f
         content.addView(pad, FrameLayout.LayoutParams(-1, -1))
         hud.bindEditor({ safe ->
@@ -80,9 +118,13 @@ class GamepadSession(
     }
 
     private fun update() {
-        game.refreshConnectorHandle()
         val play = connected && resumed && !editing && !drawerOpen && !splashBlocking
         val active = play && focused
+        gyro.active(active)
+        phoneRumble = active && arbiter.mode == InputMode.VIRTUAL_ONLY
+        hybridRumble = active && arbiter.mode == InputMode.HYBRID
+        fallbackRumble = active && profile.forcePhoneRumble
+        if ((!phoneRumble && !hybridRumble && !fallbackRumble) || profile.rumbleStrength == RumbleStrength.OFF) rumble.stop()
         output.enable(active)
         val show = play && result != null && arbiter.mode != InputMode.PHYSICAL_ACTIVE
         if (visible != show) {
@@ -168,4 +210,9 @@ class GamepadSession(
     }
 
     fun back() { editor?.requestExit() }
+    fun cycleGyro() = configure(profile.copy(gyroMode = GyroMode.entries[(profile.gyroMode.ordinal + 1) % GyroMode.entries.size]))
+    fun cycleRumble() = configure(profile.copy(rumbleStrength = RumbleStrength.entries[(profile.rumbleStrength.ordinal + 1) % RumbleStrength.entries.size]))
+    fun toggleNintendo() = configure(profile.copy(swapNintendoButtons = !profile.swapNintendoButtons))
+    fun setOpacity(value: Int) = configure(profile.copy(gamepadOpacity = value))
+
 }

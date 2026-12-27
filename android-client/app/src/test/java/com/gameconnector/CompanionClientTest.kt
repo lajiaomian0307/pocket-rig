@@ -20,6 +20,29 @@ class CompanionClientTest {
     private fun respond(body: String, status: Int = 200) = server.enqueue(MockResponse().setResponseCode(status).setBody(body))
     private fun health() = respond("""{"status":"ok","hostId":"$hostId"}""")
     private fun claim() = api.claim(qr, "phone", "客厅手机", "GT8")
+    @Test fun probesThreeAuthenticatedSamplesAndDecodesOptionalGpu() {
+        repeat(3) { respond("""{"ok":true,"serverTimeMs":77}""") }
+        val result = api.ping(session())
+        assertTrue(result.medianMs > 0)
+        assertTrue(result.jitterMs >= 0)
+        repeat(3) {
+            val request = server.takeRequest()
+            assertEquals("/api/v1/network/ping", request.path)
+            assertEquals("Bearer " + session().deviceToken, request.getHeader("Authorization"))
+        }
+        respond("""{"gpu":{"name":"RTX 3060","tempC":48}}""")
+        assertEquals(HostTelemetry("RTX 3060", 48), api.hostTelemetry(session()))
+        assertEquals("/api/v1/host/telemetry", server.takeRequest().path)
+        respond("""{"gpu":null}""")
+        assertEquals(HostTelemetry(null, null), api.hostTelemetry(session()))
+    }
+
+    @Test fun rejectsAnInvalidPingResponse() {
+        respond("""{"ok":false,"serverTimeMs":77}""")
+        assertThrows(IllegalArgumentException::class.java) { api.ping(session()) }
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun preparesAuthenticatedTargetAndParsesOptionalClientRect() {
         respond("""{"ok":true,"applied":true}""")
         assertTrue(api.prepareStream(session(), "game_a", 2560, 1440, 144))

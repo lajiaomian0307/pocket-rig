@@ -781,6 +781,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 prefConfig.gamepadMotionSensors) {
             if (dev.getSensorManager().getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null || dev.getSensorManager().getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null) {
                 context.sensorManager = dev.getSensorManager();
+                context.hardwareGyro = context.sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
             }
         }
 
@@ -1671,6 +1672,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     private void handleDeadZone(Vector2d stickVector, float deadzoneRadius) {
+        // Game Connector applies its per-game radial calibration after controller normalization.
+        if (activityContext instanceof com.limelight.Game &&
+                ((com.limelight.Game) activityContext).isConnectorStream()) return;
         if (deadzoneRadius > 0) {
             // We're not normalizing here because we let the computer handle the deadzones.
             // Normalizing can make the deadzones larger than they should be after the computer also
@@ -2162,12 +2166,20 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
-    public void handleRumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
+    public boolean connectorControllerHasGyro() {
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            InputDeviceContext context = inputDeviceContexts.valueAt(i);
+            if (context.controllerNumber == 0 && context.hardwareGyro) return true;
+        }
+        return false;
+    }
+
+    public boolean handleRumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
         boolean foundMatchingDevice = false;
         boolean vibrated = false;
 
         if (stopped) {
-            return;
+            return false;
         }
 
         for (int i = 0; i < inputDeviceContexts.size(); i++) {
@@ -2213,6 +2225,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         }
 
+        if (activityContext instanceof com.limelight.Game &&
+                ((com.limelight.Game) activityContext).isConnectorStream()) return vibrated;
+
         // We may decide to rumble the device for player 1
         if (controllerNumber == 0) {
             // If we didn't find a matching device, it must be the on-screen
@@ -2236,6 +2251,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 rumbleSingleVibrator(deviceVibrator, lowFreqMotorAdjusted, highFreqMotorAdjusted);
             }
         }
+        return vibrated;
     }
 
     public void handleRumbleTriggers(short controllerNumber, short leftTrigger, short rightTrigger) {
@@ -3140,6 +3156,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public short leftTriggerMotor, rightTriggerMotor;
 
         public SensorManager sensorManager;
+        public boolean hardwareGyro;
         public SensorEventListener gyroListener;
         public short gyroReportRateHz;
         public SensorEventListener accelListener;

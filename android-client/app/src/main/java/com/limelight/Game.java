@@ -46,7 +46,12 @@ import com.gameconnector.display.DisplayAspectMode;
 import com.gameconnector.display.WindowRect;
 import com.gameconnector.display.GameViewportController;
 import com.gameconnector.display.Clip;
-import com.gameconnector.hud.TopEdgeHandle;
+import com.gameconnector.display.WifiLatencyLock;
+import com.gameconnector.gamepad.StreamControllerControls;
+import com.gameconnector.gamepad.GameProfile;
+import com.gameconnector.hud.PcShortcut;
+import com.gameconnector.hud.StreamScreenshot;
+import com.gameconnector.hud.ReconnectBanner;
 import com.gameconnector.hud.ThreeFingerTapDetector;
 import com.gameconnector.gamepad.StreamInputMode;
 import com.gameconnector.gamepad.StreamModes;
@@ -259,6 +264,18 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private StreamControlDrawer connectorDrawer;
     private GameLaunchSplashOverlay connectorSplash;
     private GamepadSession connectorPad;
+    private WifiLatencyLock wifiLatencyLock;
+    private StreamControllerControls connectorControls;
+    private ReconnectBanner reconnectBanner;
+    private boolean reconnectPending;
+    private boolean connectorForeground;
+    private final Runnable reconnectTask = this::retryConnectorStream;
+
+    public boolean isConnectorStream() { return connectorStream; }
+
+    public boolean connectorControllerHasGyro() {
+        return controllerHandler != null && controllerHandler.connectorControllerHasGyro();
+    }
     private boolean reportedCrash;
 
     private WifiManager.WifiLock highPerfWifiLock;
@@ -382,6 +399,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         prefConfig = PreferenceConfiguration.readPreferences(this);
         connectorStream = StreamProfile.apply(getIntent(), prefConfig);
         if (connectorStream) {
+            wifiLatencyLock = new WifiLatencyLock(this);
             prefConfig.onscreenController = false;
             prefConfig.mouseEmulation = false;
             prefConfig.enableBackMenu = false;
@@ -585,7 +603,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         // Make sure Wi-Fi is fully powered up
         WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        try {
+        if (!connectorStream && wifiMgr != null) try {
             highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
             highPerfWifiLock.setReferenceCounted(false);
             highPerfWifiLock.acquire();
@@ -640,7 +658,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Check if the user has enabled HDR
         boolean willStreamHdr = false;
         if (prefConfig.enableHdr) {
-            if (onExternelDisplay) {
+            if (onExternelDisplay || (connectorStream && getIntent().getBooleanExtra("gc.forceHdr", false))) {
                 // Enforce HDR on unsupported hardware can still enable 10bit streaming for better quality
                 willStreamHdr = true;
             } else {
@@ -801,7 +819,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             View.OnLayoutChangeListener viewportListener = (v, l, t, r, b, ol, ot, or, ob) -> applyViewport();
             streamContainer.addOnLayoutChangeListener(viewportListener);
             ((View)streamContainer.getParent()).addOnLayoutChangeListener(viewportListener);
-            connectorHud = new PerformanceHud(this, true);
+            connectorHud = new PerformanceHud(this, true, false);
             decoderRenderer.setPerformanceHud(connectorHud);
             if (gcHostId != null && gcGameId != null) {
                 exitMonitor = new com.gameconnector.hud.ExitMonitor(this, gcHostId, gcGameId);
@@ -815,11 +833,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             occlusionBanner = new GameOcclusionBanner(this, () -> {
                 if (exitMonitor != null) exitMonitor.requestFocusGame();
             });
+            if (connectorPad != null) viewScope = connectorPad.getProfile().getViewScope();
             connectorDrawer = new StreamControlDrawer(this, new StreamControlCallbacks() {
                 @Override public StreamViewScope scope() { return viewScope; }
                 @Override public void selectScope(StreamViewScope value) {
                     viewScope = value;
-                    value.save(getSharedPreferences("gc.stream.input", MODE_PRIVATE));
+                    if (connectorPad != null) connectorPad.saveScope(value);
                     occlusionTracker.onScopeChanged(isGameOnly());
                     applyViewport();
                     refreshOcclusionBanner();
@@ -865,16 +884,20 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 }
                 @Override public StreamInputMode inputMode() { return modes.getCurrent(); }
                 @Override public void selectMode(StreamInputMode mode) { selectInputMode(mode); }
-                @Override public boolean handleEnabled() { return modes.getHandleEnabled(); }
-                @Override public void toggleHandle() {
-                    modes.setHandleEnabled(!handleEnabled());
-                    refreshConnectorHandle();
+                @Override public GameProfile profile() {
+                    return connectorPad != null ? connectorPad.getProfile() : new GameProfile();
                 }
+                @Override public void onOpacity(int value) { if (connectorPad != null) connectorPad.setOpacity(value); }
+                @Override public void onGyro() { if (connectorPad != null) connectorPad.cycleGyro(); }
+                @Override public void onRumble() { if (connectorPad != null) connectorPad.cycleRumble(); }
+                @Override public void onNintendo() { if (connectorPad != null) connectorPad.toggleNintendo(); }
+                @Override public void onShortcut(PcShortcut value) { runPcShortcut(value); }
                 @Override public boolean autoExit() { return exitMonitor != null && exitMonitor.getEnabled(); }
                 @Override public void toggleAutoExit() {
                     if (exitMonitor != null) exitMonitor.setEnabled(!autoExit());
                 }
                 @Override public void onDisconnectOnly() {
+                    exiting = true;
                     stopConnection();
                     finish();
                 }
@@ -887,19 +910,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         cancelDirectTouch();
                         clearConnectorButtons();
                     }
-                    refreshConnectorHandle();
+
                     refreshOcclusionBanner();
                 }
-            });
-            connectorHud.bindControlCenter(() -> {
-                if (connectorDrawer != null) connectorDrawer.open();
-                return kotlin.Unit.INSTANCE;
             });
             connectorHud.setOnTelemetryUpdated(telemetry -> {
                 if (connectorDrawer != null) connectorDrawer.updateTelemetry(telemetry);
                 return kotlin.Unit.INSTANCE;
             });
-            handle = new TopEdgeHandle(this, connectorDrawer::open);
+            connectorControls = new StreamControllerControls(this, connectorDrawer);
+            reconnectBanner = new ReconnectBanner(this, this::retryConnectorStream, this::cancelConnectorReconnect);
             connectorSplash = new GameLaunchSplashOverlay(
                     this,
                     gcTitle,
@@ -910,9 +930,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     blocking -> {
                         splashBlocking = blocking;
                         if (connectorPad != null) connectorPad.setSplashBlocking(blocking);
-                        refreshConnectorHandle();
+
                         refreshOcclusionBanner();
-                        if (!blocking && exitMonitor != null && connectorSplash != null) {
+                        if (!blocking && !reconnectPending && !exiting && exitMonitor != null && connectorSplash != null) {
                             exitMonitor.start(connectorSplash.getGate().getHasObservedRunning());
                             if (isGameOnly() && occlusionTracker.getOccluded()) {
                                 exitMonitor.requestFocusGame();
@@ -1886,6 +1906,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (wifiLatencyLock != null) wifiLatencyLock.release();
+        if (connectorControls != null) connectorControls.reset();
+        if (connectorDrawer != null) connectorDrawer.close(true);
+        if (reconnectBanner != null) reconnectBanner.removeCallbacks(reconnectTask);
         if (Build.VERSION.SDK_INT >= 33 && connectorBack != null)
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(connectorBack);
         if (connectorPad != null) connectorPad.pause();
@@ -1895,7 +1919,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
         super.onDestroy();
 
-        instance = null;
+        if (instance == this) instance = null;
         timerHandler.removeCallbacksAndMessages(null);
 
         if (prefConfig.enableFullExDisplay) handleDisplayRemoved();
@@ -1942,11 +1966,17 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     protected void onResume() {
         super.onResume();
+        connectorForeground = true;
+        if (connected && wifiLatencyLock != null) wifiLatencyLock.acquire();
+        if (reconnectPending) showConnectorReconnect();
         if (connectorPad != null) connectorPad.resume();
     }
 
     @Override
     protected void onPause() {
+        connectorForeground = false;
+        if (reconnectBanner != null) reconnectBanner.removeCallbacks(reconnectTask);
+        if (connectorControls != null) connectorControls.reset();
         if (connectorPad != null) {
             connectorPad.pause();
             clearConnectorButtons();
@@ -1967,6 +1997,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     protected void onStop() {
         super.onStop();
+        if (wifiLatencyLock != null) wifiLatencyLock.release();
+        if (connectorStream && !isFinishing() && !exiting) {
+            if (connected || connecting || reconnectPending) {
+                reconnectPending = true;
+                stopConnection();
+                return;
+            }
+        }
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -3599,7 +3637,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        return handleMotionEvent(null, event) || super.onGenericMotionEvent(event);
+        return (connectorControls != null && connectorControls.motion(event)) ||
+                handleMotionEvent(null, event) || super.onGenericMotionEvent(event);
 
     }
 
@@ -3690,6 +3729,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        if (wifiLatencyLock != null) wifiLatencyLock.release();
         if (exitMonitor != null) exitMonitor.stop();
         if (connectorPad != null) connectorPad.connection(false);
         if (connecting || connected) {
@@ -3725,6 +3765,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
+        if (connectorStream && getIntent().getBooleanExtra("gc.reconnectAttempt", false)) {
+            runOnUiThread(this::cancelConnectorReconnect);
+            return false;
+        }
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
@@ -3806,10 +3850,17 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
-        if (connectorStream) runOnUiThread(() -> {
-            if (exitMonitor != null) exitMonitor.stop();
-            if (connectorPad != null) connectorPad.connection(false);
-        });
+        if (connectorStream) {
+            runOnUiThread(() -> {
+                if (exiting || isFinishing() || isDestroyed() || reconnectPending) return;
+                boolean retry = errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION
+                        && !getIntent().getBooleanExtra("gc.reconnectAttempt", false);
+                reconnectPending = retry;
+                stopConnection();
+                if (retry) showConnectorReconnect(); else finish();
+            });
+            return;
+        }
         if (exiting) return;
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
@@ -3934,7 +3985,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     spinner = null;
                 }
 
+                if (connectorStream && (exiting || reconnectPending || isFinishing())) return;
                 connected = true;
+                if (connectorStream && getIntent().getBooleanExtra("gc.reconnectAttempt", false)) {
+                    timerHandler.postDelayed(() -> {
+                        if (connected && !exiting) getIntent().removeExtra("gc.reconnectAttempt");
+                    }, 5000L);
+                }
+                if (connectorForeground && wifiLatencyLock != null) wifiLatencyLock.acquire();
                 if (connectorPad != null) {
                     connectorPad.connection(true);
                     connectorPad.getOutput().mouseMode(modes.getCurrent() == StreamInputMode.GAMEPAD_MOUSE);
@@ -4017,9 +4075,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void rumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
+        if (connectorPad != null && connectorPad.rumble(controllerNumber, lowFreqMotor, highFreqMotor, false)) return;
         if (prefConfig.enableRumble) {
             LimeLog.info(String.format((Locale)null, "Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor));
-            controllerHandler.handleRumble(controllerNumber, lowFreqMotor, highFreqMotor);
+            boolean vibrated = controllerHandler.handleRumble(controllerNumber, lowFreqMotor, highFreqMotor);
+            if (!vibrated && connectorPad != null) connectorPad.rumble(controllerNumber, lowFreqMotor, highFreqMotor, true);
         }
     }
 
@@ -4114,6 +4174,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             decoderRenderer.prepareForStop();
 
             if (connected) {
+                if (connectorStream && !isFinishing() && !exiting) {
+                    reconnectPending = true;
+                    showConnectorReconnect();
+                }
                 stopConnection();
             }
         }
@@ -4306,6 +4370,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 && isGameOnly()
                 && occlusionTracker.getShowBanner()
                 && (connectorDrawer == null || !connectorDrawer.isOpen())
+                && (connectorControls == null || !connectorControls.getRadialOpen())
                 && (connectorPad == null || !connectorPad.getEditing());
         occlusionBanner.updateVisibility(visible);
     }
@@ -4336,7 +4401,6 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private com.gameconnector.hud.ExitMonitor exitMonitor;
     private volatile boolean exiting;
     private StreamModes modes;
-    private TopEdgeHandle handle;
     private ThreeFingerTapDetector taps;
     private boolean splashBlocking = true;
     private boolean blockedSequence;
@@ -4353,13 +4417,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         });
     }
 
-    public void refreshConnectorHandle() {
-        if (handle != null) handle.update(modes.getHandleEnabled(), !canSummon());
-    }
-
     private boolean canSummon() {
         return connectorStream && !exiting && !splashBlocking && connectorDrawer != null
-                && !connectorDrawer.isOpen() && (connectorPad == null || !connectorPad.getEditing());
+                && !connectorDrawer.isOpen() && !reconnectPending
+                && (connectorControls == null || !connectorControls.getRadialOpen())
+                && (connectorPad == null || !connectorPad.getEditing());
     }
 
     private void cancelDirectTouch() {
@@ -4407,7 +4469,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         applyMouseMode(modes.getCurrent() == StreamInputMode.GAME_HYBRID ? 1 : 4);
         if (mouseHint == null) {
             mouseHint = new android.widget.TextView(this);
-            mouseHint.setText("手柄鼠标模式 · 左摇杆移动 · A左键 · B右键 · X软键盘 · Back+Start切换");
+            mouseHint.setText("手柄鼠标模式 · 左摇杆移动 · A左键 · B右键 · X软键盘 · Back+X切换");
             mouseHint.setTextColor(0xff1ce8a5);
             mouseHint.setTextSize(11);
             mouseHint.setSingleLine();
@@ -4417,8 +4479,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             mouseHint.setBackground(bg);
             mouseHint.setPadding(26, 10, 26, 10);
             android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                    -2, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
-            lp.topMargin = (int)(12 * getResources().getDisplayMetrics().density);
+                    -2, -2, android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+            lp.bottomMargin = (int)(12 * getResources().getDisplayMetrics().density);
             addContentView(mouseHint, lp);
         }
         mouseHint.setVisibility(active ? View.VISIBLE : View.GONE);
@@ -4432,6 +4494,75 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     public static boolean localBackKey(boolean connector, KeyEvent event) {
         return connector && event.getKeyCode() == KeyEvent.KEYCODE_BACK;
+    }
+
+    private void showConnectorReconnect() {
+        if (!connectorForeground || reconnectBanner == null || !reconnectPending || exiting) return;
+        if (spinner != null) {
+            spinner.dismiss();
+            spinner = null;
+        }
+        if (connectorSplash != null) connectorSplash.dismissImmediately();
+        if (connectorDrawer != null) connectorDrawer.close(true);
+        if (connectorControls != null) connectorControls.closeRadial();
+        reconnectBanner.setVisibility(View.VISIBLE);
+        reconnectBanner.removeCallbacks(reconnectTask);
+        reconnectBanner.postDelayed(reconnectTask, 1600L);
+    }
+
+    private void retryConnectorStream() {
+        if (!reconnectPending || !connectorForeground || isFinishing() || exiting) return;
+        reconnectPending = false;
+        exiting = true;
+        Intent retry = new Intent(getIntent()).putExtra("gc.reconnectAttempt", true);
+        stopConnection();
+        startActivity(retry);
+        finish();
+    }
+
+    private void cancelConnectorReconnect() {
+        reconnectPending = false;
+        exiting = true;
+        stopConnection();
+        finish();
+    }
+
+    public void dispatchConnectorPadKey(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            event = new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
+                    KeyEvent.KEYCODE_BUTTON_SELECT, event.getRepeatCount(), event.getMetaState(),
+                    event.getDeviceId(), event.getScanCode(), event.getFlags(), event.getSource());
+        }
+        super.dispatchKeyEvent(event);
+    }
+
+    public void toggleConnectorMouseMode() {
+        if (connectorPad == null) return;
+        boolean active = modes.getCurrent() != StreamInputMode.GAMEPAD_MOUSE;
+        modes.mouse(active);
+        selectInputMode(modes.getCurrent());
+    }
+
+    public void setConnectorRadialOpen(boolean open) {
+        if (connectorPad != null) connectorPad.setDrawerOpen(open);
+        if (open) { cancelDirectTouch(); clearConnectorButtons(); }
+        refreshOcclusionBanner();
+    }
+
+    public void runPcShortcut(PcShortcut shortcut) {
+        if (!connected || conn == null || exiting) return;
+        if (shortcut == PcShortcut.SCREENSHOT) {
+            StreamScreenshot.capture(this, streamContainer.getSurfaceView(), prefConfig.width, prefConfig.height);
+            return;
+        }
+        if (shortcut == PcShortcut.F1) { sendConnectorGameMenuKey(); return; }
+        short code = (short) (0x8000 | shortcut.getVk());
+        if (shortcut.getAlt()) {
+            sendKeys(new short[]{KeyboardTranslator.VK_LMENU, KeyboardTranslator.VK_RETURN});
+        } else {
+            conn.sendKeyboardInput(code, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+            conn.sendKeyboardInput(code, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+        }
     }
 
     private void sendConnectorGameMenuKey() {
@@ -4457,11 +4588,17 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (connectorControls != null && connectorControls.key(event)) return true;
         return consumeConnectorBack(event) || super.dispatchKeyEvent(event);
     }
 
     private void localBack() {
         if (exiting) return;
+        if (reconnectPending) { cancelConnectorReconnect(); return; }
+        if (connectorControls != null && connectorControls.getRadialOpen()) {
+            connectorControls.closeRadial();
+            return;
+        }
         if (connectorPad != null && connectorPad.getEditing()) connectorPad.back();
         else if (connectorDrawer != null && connectorDrawer.isOpen()) connectorDrawer.close(false);
         else if (connectorDrawer != null) connectorDrawer.open();

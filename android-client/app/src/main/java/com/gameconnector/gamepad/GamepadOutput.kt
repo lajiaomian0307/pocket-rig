@@ -18,6 +18,31 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
     MoonBridge.sendMultiControllerInput(player, mask, frame.buttons, frame.lt.toByte(), frame.rt.toByte(),
         axis(frame.left.x), axis(frame.left.y), axis(frame.right.x), axis(frame.right.y))
 }) {
+    @Volatile var profile: GameProfile? = null
+    private var gyroX = 0f
+    private var gyroY = 0f
+    private var stickX = 0.0
+    private var stickY = 0.0
+    private var baseFrame = PadFrame.ZERO
+
+    @Synchronized fun leftTrigger(): Int = maxOf(physical.lt, virtual.lt)
+
+    @Synchronized fun gyro(x: Float, y: Float) {
+        if (!enabled || mouse?.active == true || (gyroX == x && gyroY == y)) return
+        gyroX = x
+        gyroY = y
+        // Sensor callbacks update primitive axes directly, without allocating a Point or PadFrame.
+        sendGyroFrame()
+    }
+
+    private fun sendGyroFrame() {
+        MoonBridge.sendMultiControllerInput(0, activeMask, baseFrame.buttons,
+            baseFrame.lt.toByte(), baseFrame.rt.toByte(),
+            axis(baseFrame.left.x), axis(baseFrame.left.y), axis(stickX + gyroX), axis(stickY + gyroY))
+    }
+
+    private fun axis(value: Double): Short = (value.coerceIn(-1.0, 1.0) * 32767).roundToInt().toShort()
+
     var mouse: GamepadMouseController? = null
 
     @Synchronized fun mouseMode(value: Boolean) {
@@ -27,6 +52,8 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
             for (index in 1..15) if (activeMask.toInt() and (1 shl index) != 0)
                 send(index.toShort(), activeMask, PadFrame.ZERO)
         }
+        gyroX = 0f
+        gyroY = 0f
         sent = PadFrame.ZERO
         mouse?.setMode(value)
         if (!enabled) mouse?.pause()
@@ -35,6 +62,8 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
     private var enabled = false
     private var physical = PadFrame.ZERO
     private var virtual = PadFrame.ZERO
+    @Volatile var lastInputWasTouch = true
+        private set
     private var activeMask: Short = 1
     private var sent = PadFrame.ZERO
     private var previousMask: Short = 0
@@ -73,11 +102,14 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
     @Synchronized fun reset() {
         virtual = PadFrame.ZERO
         physical = PadFrame.ZERO
+        gyroX = 0f
+        gyroY = 0f
         if (enabled) emit(true)
     }
 
     @Synchronized fun virtual(frame: PadFrame) {
         if (!enabled) return
+        if (frame != PadFrame.ZERO) lastInputWasTouch = true
         virtual = frame
         emit()
     }
@@ -86,11 +118,17 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
                                lx: Short, ly: Short, rx: Short, ry: Short) {
         if (!enabled) return
         activeMask = (mask.toInt() or 1).toShort()
-        val frame = PadFrame(buttons, lt.toInt() and 255, rt.toInt() and 255,
-            Point(lx / 32767.0, ly / 32767.0), Point(rx / 32767.0, ry / 32767.0))
+        val tuning = profile
+        val left = Point(lx / 32767.0, ly / 32767.0)
+        val right = Point(rx / 32767.0, ry / 32767.0)
+        val frame = PadFrame(if (tuning?.swapNintendoButtons == true) NintendoSwap.apply(buttons) else buttons,
+            lt.toInt() and 255, rt.toInt() and 255,
+            tuning?.stickCurve?.apply(left, tuning.physicalDeadzone) ?: left,
+            tuning?.stickCurve?.apply(right, tuning.physicalDeadzone) ?: right)
         if (player.toInt() != 0) {
             if (mouse?.active != true) send(player, activeMask, frame)
         } else {
+            if (frame != PadFrame.ZERO) lastInputWasTouch = false
             physical = frame
             emit()
         }
@@ -102,13 +140,16 @@ class GamepadOutput(private val send: (Short, Short, PadFrame) -> Unit = { playe
             virtual == PadFrame.ZERO -> physical
             else -> physical.merged(virtual)
         }
+        baseFrame = merged
+        stickX = merged.right.x
+        stickY = merged.right.y
         if (mouse?.accept(merged) == true) {
             if (sent != PadFrame.ZERO) send(0, activeMask, PadFrame.ZERO)
             sent = PadFrame.ZERO
             return
         }
         if (force || sent != merged || previousMask != activeMask) {
-            send(0, activeMask, merged)
+            if (gyroX != 0f || gyroY != 0f) sendGyroFrame() else send(0, activeMask, merged)
             sent = merged
             previousMask = activeMask
         }

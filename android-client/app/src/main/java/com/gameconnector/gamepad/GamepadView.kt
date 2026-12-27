@@ -57,6 +57,7 @@ internal class PadPainter {
         shapes: List<Shape>,
         engine: VirtualGamepadEngine? = null,
         selected: String? = null,
+        opacityScale: Float = 1f,
     ) {
         canvas.save()
         canvas.clipRect(
@@ -70,7 +71,7 @@ internal class PadPainter {
             val c = s.control
             val finger = engine?.contact(c.id)
             val active = engine?.active(c) == true || selected == c.id
-            val opacity = (layout.settings.globalOpacity * (c.opacity ?: 1.0)).toFloat()
+            val opacity = (layout.settings.globalOpacity * (c.opacity ?: 1.0) * opacityScale).toFloat()
                 .coerceAtLeast(if (engine == null) .42f else 0f)
             if (opacity <= 0f) continue
 
@@ -351,6 +352,17 @@ internal class GamepadView(context: Context, private val output: GamepadOutput) 
     private var engine: VirtualGamepadEngine? = null
     private var tracker: MultiTouchTracker? = null
     private var accepting = false
+    var profileOpacity = 1f
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var stickCurve = StickCurve.LINEAR
+        set(value) {
+            field = value
+            engine?.stickCurve = value
+        }
     private var scheduled = false
     private val vibrator by lazy {
         if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -411,13 +423,14 @@ internal class GamepadView(context: Context, private val output: GamepadOutput) 
         val profile = layout ?: return
         if (accepting) release()
         val next = VirtualGamepadEngine(profile, safe(margins), ::tickHaptic, output::virtual)
+        next.stickCurve = stickCurve
         engine = next
         tracker = MultiTouchTracker(next, output::reset)
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        engine?.let { painter.draw(canvas, it.layout, it.area, it.shapes, it) }
+        engine?.let { painter.draw(canvas, it.layout, it.area, it.shapes, it, opacityScale = profileOpacity) }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

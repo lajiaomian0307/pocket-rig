@@ -22,9 +22,6 @@ class StreamModes(private val prefs: SharedPreferences) {
         private set
     private var previous = read("previous").takeUnless { it == StreamInputMode.GAMEPAD_MOUSE }
         ?: StreamInputMode.GAME_HYBRID
-    var handleEnabled: Boolean
-        get() = prefs.getBoolean("handle", true)
-        set(value) { prefs.edit().putBoolean("handle", value).apply() }
 
     fun select(mode: StreamInputMode) {
         current = mode

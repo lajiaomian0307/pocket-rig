@@ -90,12 +90,12 @@ class HomeTest {
 
         assertFalse(root.descendants().filterIsInstance<TextView>().any { it.text.contains("2K 满血原画") })
         root.descendants().filterIsInstance<TextView>().first { it.text.startsWith("调节") }.performClick()
-        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as com.google.android.material.bottomsheet.BottomSheetDialog
         fun click(title: String) = dialog.window!!.decorView.descendants().filterIsInstance<TextView>()
             .first { it.text == title }.performClick()
         click("自定义")
         click(DisplayAspectMode.RATIO_16_9.shortTitle)
-        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        click("应用")
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(DisplayAspectMode.RATIO_16_9, DisplayAspectMode.read(activity))
         assertFalse(com.gameconnector.display.StreamPerformanceConfig.read(activity).autoMax)
@@ -127,6 +127,8 @@ class HomeTest {
         val game = View(activity).apply { setOnTouchListener { _, _ -> touched = true; true } }
         activity.setContentView(game)
         val hud = PerformanceHud(activity, persistPreference = false)
+        assertEquals(View.GONE, hud.visibility)
+        assertTrue(hud.toggleHidden())
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         var opened = false
         hud.bindEditor({}) { opened = true }
