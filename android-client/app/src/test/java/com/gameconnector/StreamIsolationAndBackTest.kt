@@ -41,6 +41,12 @@ class StreamIsolationAndBackTest {
         val chord = ControllerPacket.PLAY_FLAG or ControllerPacket.BACK_FLAG
         fun physical(buttons: Int) = output.physical(0, 1, buttons, 0, 0, 0, 0, 0, 0)
         fun advance(ms: Long) = shadowOf(android.os.Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+        // Short BACK+START tap (< 800ms) must pass through so games like Longshot open their built-in settings menu.
+        physical(chord)
+        advance(120)
+        physical(0)
+        assertTrue(modes.isEmpty())
+        assertTrue(sent.any { it.buttons == chord })
         physical(ControllerPacket.PLAY_FLAG)
         physical(chord)
         advance(799)
@@ -125,6 +131,10 @@ class StreamIsolationAndBackTest {
         for (key in listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB)) {
             for (action in 0..1) assertTrue(game.dispatchKeyEvent(KeyEvent(0, 0, action, key, 0, KeyEvent.META_ALT_ON)))
         }
+        // Plain ESC (without Alt) must NOT be swallowed so in-game menus like Longshot remain reachable.
+        assertFalse(Game::class.java.getDeclaredMethod("consumeConnectorBack", KeyEvent::class.java).apply {
+            isAccessible = true
+        }.invoke(game, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)) as Boolean)
         Game::class.java.getDeclaredMethod("registerConnectorBack").apply {
             isAccessible = true
             invoke(game)

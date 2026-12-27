@@ -34,6 +34,7 @@ interface StreamControlCallbacks {
     fun selectScope(value: StreamViewScope) {}
     fun scopeHint(): String = "等待游戏窗口"
     fun onFocusGameWindow() {}
+    fun onOpenGameMenu() {}
     fun currentScaleMode(): ScaleMode
     fun onSelectScaleMode(mode: ScaleMode)
     fun isHudVisible(): Boolean
@@ -214,22 +215,23 @@ class StreamControlDrawer(
         scopeStatus.setPadding(dp(2), dp(4), 0, 0)
         drawerCard.addView(scopeStatus)
 
+        val quickActionRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val focusGameBtn = MaterialButton(context).apply {
             text = "拉起游戏到最前"
             contentDescription = "拉起游戏到最前"
             isAllCaps = false
-            textSize = 12f
+            textSize = 11.5f
             setTypeface(typeface, Typeface.BOLD)
             icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_play)
             iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-            iconSize = dp(14)
-            iconPadding = dp(5)
+            iconSize = dp(13)
+            iconPadding = dp(4)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
             cornerRadius = dp(10)
             minHeight = dp(34)
             insetTop = 0
             insetBottom = 0
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(8), 0, dp(8), 0)
             backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
             strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
             strokeWidth = dp(1)
@@ -240,7 +242,35 @@ class StreamControlDrawer(
                 refreshScope()
             }
         }
-        drawerCard.addView(focusGameBtn, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(6) })
+        val gameMenuBtn = MaterialButton(context).apply {
+            text = "游戏设置 (F1)"
+            contentDescription = "打开游戏内置设置"
+            isAllCaps = false
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_settings)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
+            iconSize = dp(13)
+            iconPadding = dp(4)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(10)
+            minHeight = dp(34)
+            insetTop = 0
+            insetBottom = 0
+            setPadding(dp(8), 0, dp(8), 0)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
+            strokeWidth = dp(1)
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            installPressScale()
+            setOnClickListener {
+                close(immediate = true)
+                callbacks.onOpenGameMenu()
+            }
+        }
+        quickActionRow.addView(focusGameBtn, LinearLayout.LayoutParams(0, dp(34), 1f))
+        quickActionRow.addView(gameMenuBtn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginStart = dp(6) })
+        drawerCard.addView(quickActionRow, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(6) })
 
         // 3. Instant Aspect Ratio Switcher
         drawerCard.addView(sectionLabel("画面比例快切 · 零重连即时生效"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })

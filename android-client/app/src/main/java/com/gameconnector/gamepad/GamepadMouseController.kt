@@ -76,7 +76,10 @@ class GamepadMouseController(private val output: GamepadOutput,
     private val loop = object : Runnable {
         override fun run() = synchronized(output) {
             if (paused) return@synchronized
-            if (engine.chord(frame.buttons, SystemClock.uptimeMillis())) output.mouseMode(!active)
+            if (engine.chord(frame.buttons, SystemClock.uptimeMillis())) {
+                consumingChord = true
+                output.mouseMode(!active)
+            }
             if (active) {
                 val delta = engine.tick()
                 if (delta.x != 0 || delta.y != 0) MoonBridge.sendMouseMove(delta.x.toShort(), delta.y.toShort())
@@ -109,8 +112,9 @@ class GamepadMouseController(private val output: GamepadOutput,
             engine.chord(next.buttons, SystemClock.uptimeMillis())
             schedule()
         }
-        // Do not leak Start or Select to the game while the chord is being lifted.
-        if (chord) consumingChord = true
+        // Only suppress BACK/START once mouse mode is active or toggled by an 800ms hold;
+        // short BACK+START presses pass through so games like Longshot open their built-in settings overlay.
+        if (active && chord) consumingChord = true
         if (next.buttons and mask == 0) consumingChord = false
         if (active) dispatch(engine.accept(next))
         return active || consumingChord

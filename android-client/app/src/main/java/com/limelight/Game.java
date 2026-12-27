@@ -838,6 +838,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public void onFocusGameWindow() {
                     if (exitMonitor != null) exitMonitor.requestFocusGame();
                 }
+                @Override public void onOpenGameMenu() {
+                    sendConnectorGameMenuKey();
+                }
                 @Override public String getGameTitle() { return gcTitle; }
                 @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
                     return prefConfig.videoScaleMode;
@@ -4431,11 +4434,23 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         return connector && event.getKeyCode() == KeyEvent.KEYCODE_BACK;
     }
 
+    private void sendConnectorGameMenuKey() {
+        if (!connected || conn == null || exiting) return;
+        // Send Win32 VK_F1 (0x70 with 0x80 prefix) so in-game overlay menus like Longshot open reliably.
+        final short vkF1 = (short) ((0x80 << 8) | 0x70);
+        conn.sendKeyboardInput(vkF1, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+        streamContainer.postDelayed(() -> {
+            if (connected && conn != null) {
+                conn.sendKeyboardInput(vkF1, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+            }
+        }, 65L);
+    }
+
     boolean consumeConnectorBack(KeyEvent event) {
         if (exiting) return true;
         int key = event.getKeyCode();
         if (connectorStream && (key == KeyEvent.KEYCODE_META_LEFT || key == KeyEvent.KEYCODE_META_RIGHT
-                || key == KeyEvent.KEYCODE_ESCAPE || (event.isAltPressed() && key == KeyEvent.KEYCODE_TAB))) return true;
+                || (event.isAltPressed() && (key == KeyEvent.KEYCODE_TAB || key == KeyEvent.KEYCODE_ESCAPE)))) return true;
         if (!localBackKey(connectorStream, event)) return false;
         if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) localBack();
         return true;
