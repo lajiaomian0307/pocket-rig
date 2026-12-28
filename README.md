@@ -2,8 +2,8 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Android%20APK-v20.3.0%20(V10)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.0)
-[![Tests](https://img.shields.io/badge/Tests-294%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.3.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.0)
+[![Tests](https://img.shields.io/badge/Tests-296%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
 **PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、异地组网 VPN（Tailscale / ZeroTier / WireGuard）或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
@@ -65,8 +65,10 @@ flowchart LR
 
 ## 快速开始
 
-### 下载预编译 Android 安装包
-- 最新 V10 安装包（`v20.3.0`，ARM64 + v2 签名）：前往 [Releases](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载 `PocketRig-Android-v20.3.0.apk`。
+### 下载预编译发行版（Windows + Android）
+前往 [Releases · v20.3.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.3.0-x64.exe`（NSIS 一键安装向导，内置后端与桌面端，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.3.0.apk`（ARM64 + v2 签名，`versionCode 58`，支持后续应用内在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -78,6 +80,8 @@ npm run typecheck
 npm test
 npm run build
 npm run desktop
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.3.0-x64.exe）
+npm run dist:win
 ```
 
 > 建议以管理员身份运行 PC Hub（或运行 `.\scripts\relaunch-elevated.ps1` / 可选 `.\scripts\setup-autostart.ps1 -Install` 配置开机提权自启），以解锁完整的 Windows 11 SudoVDA 独立虚拟屏拓扑切换能力。
