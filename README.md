@@ -2,7 +2,7 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Android%20APK-v20.3.0%20(V10)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/game-connector-releases/releases/tag/v20.3.0)
+[![Release](https://img.shields.io/badge/Android%20APK-v20.3.0%20(V10)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.0)
 [![Tests](https://img.shields.io/badge/Tests-294%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
@@ -66,7 +66,7 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译 Android 安装包
-- 最新 V10 安装包（`v20.3.0`，ARM64 + v2 签名）：前往 [game-connector-releases](https://github.com/lajiaomian0307/game-connector-releases/releases/latest) 直接下载安装。
+- 最新 V10 安装包（`v20.3.0`，ARM64 + v2 签名）：前往 [Releases](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载 `PocketRig-Android-v20.3.0.apk`。
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
