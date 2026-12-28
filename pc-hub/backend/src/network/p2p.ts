@@ -25,6 +25,7 @@ interface P2pConfig {
   relayPeers: string[]
 }
 interface P2pChange { enabled?: boolean; relayPeers?: string[] }
+type CliCommand = 'peer' | 'connector'
 export interface P2pDescriptor {
   provider: 'easytier'
   networkName: string
@@ -135,7 +136,7 @@ interface Options {
   probe?: typeof probeHost
   rpcPort?: () => Promise<number>
   spawnCore?: (file: string, args: string[]) => ChildProcess
-  inspect?: (file: string, port: number) => Promise<unknown>
+  inspect?: (file: string, port: number, command: CliCommand) => Promise<unknown>
 }
 interface Core {
   process: ChildProcess
@@ -153,11 +154,39 @@ interface Peer {
   tunnel_proto?: unknown
 }
 const exec = promisify(execFile)
-async function inspectPeers(file: string, port: number): Promise<unknown> {
-  if (!isFile(file)) return []
-  const { stdout } = await exec(file, ['-p', '127.0.0.1:' + port, '-o', 'json', 'peer'],
+async function inspectCore(file: string, port: number, command: CliCommand): Promise<unknown> {
+  if (!isFile(file)) return
+  const { stdout } = await exec(file, ['-p', '127.0.0.1:' + port, '-o', 'json', command],
     { windowsHide: true, timeout: 1200, maxBuffer: 256 * 1024 })
   return JSON.parse(stdout)
+}
+
+function writeForwardingAcl(dataDir: string, tcpPorts: string[]) {
+  const file = join(dataDir, 'p2p-forwarding.toml')
+  // EasyTier's port whitelist does not cover every subnet-proxy path. Apply the same limits to Forward.
+  atomicWrite(file, [
+    '[[acl.acl_v1.chains]]',
+    'name = "pocketrig_forwarding"',
+    'chain_type = 3', // Forward
+    'enabled = true',
+    'default_action = 2', // Drop
+    '',
+    '[[acl.acl_v1.chains.rules]]',
+    'name = "allow_tcp"',
+    'enabled = true',
+    'protocol = 1', // TCP
+    'action = 1', // Allow
+    'ports = ' + JSON.stringify(tcpPorts),
+    '',
+    '[[acl.acl_v1.chains.rules]]',
+    'name = "allow_udp"',
+    'enabled = true',
+    'protocol = 2', // UDP
+    'action = 1',
+    'ports = ' + JSON.stringify(streamUdp),
+    '',
+  ].join('\n'))
+  return file
 }
 
 export class P2pNetwork {
@@ -268,11 +297,14 @@ export class P2pNetwork {
       const rpcPort = await (this.options.rpcPort ?? freeRpcPort)()
       if (this.closed) return
       const { networkName, networkSecret, relayPeers } = this.config
+      const tcpPorts = [String(tlsPort), ...streamTcp]
+      const forwardingAcl = writeForwardingAcl(this.options.dataDir, tcpPorts)
       const args = [
+        '--config-file', forwardingAcl,
         '--machine-id', hostId, '--network-name', networkName, '--network-secret', networkSecret,
-        '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first', '--private-mode',
+        '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
         '--proxy-networks', target + '/32->' + hostIp + '/32',
-        '--tcp-whitelist', String(tlsPort), ...streamTcp, '--udp-whitelist', ...streamUdp,
+        '--tcp-whitelist', ...tcpPorts, '--udp-whitelist', ...streamUdp,
         '--relay-network-whitelist', networkName, '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0',
         '--rpc-portal', '127.0.0.1:' + rpcPort, '--peers', ...relayPeers,
       ]
@@ -305,20 +337,24 @@ export class P2pNetwork {
   }
 
   private async inspect(core: Core): Promise<Partial<P2pStatus>> {
-    try {
-      const rows = await (this.options.inspect ?? inspectPeers)(join(dirname(core.file), 'easytier-cli.exe'), core.rpcPort)
-      if (!Array.isArray(rows)) return {}
-      const peers = rows.filter((row): row is Peer => !!row && typeof row === 'object')
-      const own = peers.find(row => row.cost === 'Local' && row.ipv4 === '10.126.126.1')
-      const nat = own?.nat_type
-      return {
-        relayConnected: !!own && peers.some(row => row !== own && (!row.ipv4 || row.ipv4 === '0.0.0.0') &&
-          typeof row.tunnel_proto === 'string' && !!row.tunnel_proto),
-        natType: typeof nat === 'string' && /^[a-zA-Z0-9 _-]{1,48}$/.test(nat) ? nat : null,
-        peerCount: own ? peers.filter(row => row !== own && typeof row.ipv4 === 'string' &&
-          isIPv4(row.ipv4) && row.ipv4 !== '0.0.0.0').length : 0,
-      }
-    } catch { return {} }
+    const file = join(dirname(core.file), 'easytier-cli.exe')
+    const query = async (command: CliCommand) => (this.options.inspect ?? inspectCore)(file, core.rpcPort, command)
+    const [peerResult, connectorResult] = await Promise.allSettled([query('peer'), query('connector')])
+    const rows = peerResult.status === 'fulfilled' ? peerResult.value : undefined
+    const peers: Peer[] = Array.isArray(rows) ? rows.filter(row => !!row && typeof row === 'object') : []
+    const own = peers.find(row => row.cost === 'Local' && row.ipv4 === '10.126.126.1')
+    const nat = own?.nat_type
+    const connectors = connectorResult.status === 'fulfilled' ? connectorResult.value : undefined
+    const relayConnected = Array.isArray(connectors)
+      ? connectors.some(row => row?.status === 'CONNECTED')
+      : !!own && peers.some(row => row !== own && (!row.ipv4 || row.ipv4 === '0.0.0.0') &&
+        typeof row.tunnel_proto === 'string' && !!row.tunnel_proto && row.tunnel_proto !== '-')
+    return {
+      relayConnected,
+      natType: typeof nat === 'string' && /^[a-zA-Z0-9 _-]{1,48}$/.test(nat) ? nat : null,
+      peerCount: own ? peers.filter(row => row !== own && typeof row.ipv4 === 'string' &&
+        isIPv4(row.ipv4) && row.ipv4 !== '0.0.0.0').length : 0,
+    }
   }
 
   async status(): Promise<P2pStatus> {

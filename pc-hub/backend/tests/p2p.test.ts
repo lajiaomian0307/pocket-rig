@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { get } from 'node:https'
+import { connect, createServer } from 'node:net'
 import { join } from 'node:path'
+import type { TLSSocket } from 'node:tls'
 import { expect, it, vi } from 'vitest'
 import { config } from '../src/config/index.js'
 import { ajv, root, schema } from '../src/core.js'
@@ -33,11 +35,12 @@ function setup(overrides: Partial<ConstructorParameters<typeof P2pNetwork>[0]> =
     return port === tlsPort && actual === expected
   })
   const spawnCore = vi.fn((_file: string, _args: string[]) => fakeProcess())
-  const inspect = vi.fn(async () => [
-    { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'FullCone' },
-    { ipv4: '', tunnel_proto: 'tcp' },
-    { ipv4: '10.126.126.2', cost: 'p2p' },
-  ])
+  const inspect = vi.fn(async (_file: string, _port: number, command: 'peer' | 'connector') => command === 'connector'
+    ? [{ status: 'CONNECTED' }]
+    : [
+      { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'FullCone' },
+      { ipv4: '10.126.126.2', cost: 'p2p' },
+    ])
   const options = { dataDir, hostId: () => hostId, httpPort: 19527, tlsPort, tlsCertSha256: pin,
     ips: () => ['192.168.1.101'], probe, spawnCore, binary: () => 'easytier-core.exe',
     rpcPort: async () => 19999, inspect, ...overrides }
@@ -81,7 +84,7 @@ it('rejects malformed payloads, invalid port ranges, unsafe characters and priva
 })
 
 it('verifies host identity on loopback and LAN, confines forwarding and serializes restart and rotation', async () => {
-  const { p2p, probe, spawnCore, hostId } = setup()
+  const { p2p, probe, spawnCore, hostId, options } = setup()
   expect(p2p.descriptor()).toBeUndefined()
   await p2p.start()
   try {
@@ -90,8 +93,9 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
     const descriptor = p2p.descriptor()!
     expect(descriptor).toMatchObject({ provider: 'easytier', hostIp: '10.126.127.1', companionPort: tlsPort, apolloPort: 47989 })
     expect(args).toEqual([
+      '--config-file', join(options.dataDir, 'p2p-forwarding.toml'),
       '--machine-id', hostId, '--network-name', descriptor.networkName, '--network-secret', descriptor.networkSecret,
-      '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first', '--private-mode',
+      '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
       '--proxy-networks', '192.168.1.101/32->10.126.127.1/32', '--tcp-whitelist', '19528', '47984', '47989', '48010',
       '--udp-whitelist', '47998-48000', '48010', '--relay-network-whitelist', descriptor.networkName,
       '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0', '--rpc-portal', '127.0.0.1:19999',
@@ -99,6 +103,11 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
     ])
     expect(args).not.toContain('19527')
     expect(args).not.toContain('47990')
+    const forwarding = readFileSync(join(options.dataDir, 'p2p-forwarding.toml'), 'utf8')
+    expect(forwarding).toContain('default_action = 2')
+    expect(forwarding).toContain('ports = ["19528","47984","47989","48010"]')
+    expect(forwarding).toContain('ports = ["47998-48000","48010"]')
+    expect(forwarding).not.toContain(descriptor.networkSecret)
     expect(await p2p.status()).toMatchObject({ running: true, relayConnected: true, natType: 'FullCone', peerCount: 1 })
     const [rotated, stopped] = await Promise.all([p2p.rotate(), p2p.save({ enabled: false })])
     expect(rotated).toMatchObject({ running: true, enabled: true })
@@ -107,6 +116,32 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
     expect(spawnCore).toHaveBeenCalledTimes(2)
     for (const result of spawnCore.mock.results) expect(result.value.kill).toHaveBeenCalledWith('SIGTERM')
     expect(p2p.descriptor()).toBeUndefined()
+  } finally { await p2p.close() }
+})
+
+it('uses connector status and retains peer data when the connector command is unavailable', async () => {
+  const inspect = vi.fn(async (_file: string, _port: number, command: 'peer' | 'connector') => {
+    if (command === 'connector') return [{ status: 'DISCONNECTED' }]
+    return [
+      { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'PortRestricted' },
+      { ipv4: '', tunnel_proto: 'tcp' },
+      { ipv4: '10.126.126.2', cost: 'p2p' },
+    ]
+  })
+  const { p2p } = setup({ inspect })
+  try {
+    await p2p.start()
+    expect(await p2p.status()).toMatchObject({ relayConnected: false, natType: 'PortRestricted', peerCount: 1 })
+    expect(inspect).toHaveBeenCalledWith('easytier-cli.exe', 19999, 'connector')
+    inspect.mockImplementation(async (_file, _port, command) => {
+      if (command === 'connector') throw Error('Connector command unavailable')
+      return [
+        { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'PortRestricted' },
+        { ipv4: '', tunnel_proto: 'tcp' },
+        { ipv4: '10.126.126.2', cost: 'p2p' },
+      ]
+    })
+    expect(await p2p.status()).toMatchObject({ relayConnected: true, natType: 'PortRestricted', peerCount: 1 })
   } finally { await p2p.close() }
 })
 
@@ -176,38 +211,104 @@ it('protects local settings and publishes descriptors only with TLS and a valid 
   expect((await app.inject({ url: endpoints, remoteAddress, headers })).json()).not.toHaveProperty('p2p')
 })
 
+async function localPorts(count: number) {
+  const sockets = Array.from({ length: count }, () => createServer())
+  await Promise.all(sockets.map(socket => once(socket.listen(0, '127.0.0.1'), 'listening')))
+  try {
+    return sockets.map(socket => {
+      const address = socket.address()
+      if (!address || typeof address === 'string') throw Error('Expected local TCP port')
+      return address.port
+    })
+  } finally { await Promise.all(sockets.map(socket => once(socket.close(), 'close'))) }
+}
+
+function pinnedHealth(port: number, certPem: string) {
+  return new Promise<{ hostId: string; pin: string; status: number }>((resolve, reject) => {
+    get({ hostname: '127.0.0.1', port, path: base + '/health', ca: certPem, servername: 'localhost',
+      agent: false, signal: AbortSignal.timeout(1500) }, response => {
+      const cert = (response.socket as TLSSocket).getPeerCertificate()
+      let body = ''
+      response.setEncoding('utf8').on('data', chunk => { body += chunk }).on('error', reject).on('end', () => {
+        try {
+          resolve({ hostId: JSON.parse(body).hostId, pin: createHash('sha256').update(cert.raw).digest('hex'),
+            status: response.statusCode! })
+        } catch (error) { reject(error) }
+      })
+    }).on('error', reject)
+  })
+}
+
 it.runIf(process.platform === 'win32' && process.env.GC_TEST_EASYTIER === '1')(
-  'starts the fetched EasyTier on an isolated HTTPS listener and reaps the exact child on Fastify close', async () => {
+  'forwards pinned HTTPS and blocks plaintext HTTP between two EasyTier cores, then reaps both', async () => {
     const binary = join(root, 'pc-hub/vendor/easytier/easytier-core.exe')
     expect(existsSync(binary)).toBe(true)
-    const socket = createServer()
-    await once(socket.listen(0, '127.0.0.1'), 'listening')
-    const address = socket.address()
-    if (!address || typeof address === 'string') throw Error('Expected local TCP port')
-    await once(socket.close(), 'close')
-    const cfg = { ...config({ NODE_ENV: 'test' }), host: '127.0.0.1', tlsPort: address.port,
+    const [httpPort, tlsPort, listener, httpsForward, httpForward, clientRpc] = await localPorts(6) as
+      [number, number, number, number, number, number]
+    const cfg = { ...config({ NODE_ENV: 'test' }), host: '127.0.0.1', port: httpPort, tlsPort,
       dataDir: temp(), apolloDir: temp() }
     const tls = loadOrCreateTlsIdentity(cfg.dataDir)
-    let child: ChildProcess | undefined
+    let host: ChildProcess | undefined
+    let client: ChildProcess | undefined
+    let clientDone: Promise<void> | undefined
     const p2p = new P2pNetwork({
       dataDir: cfg.dataDir, httpPort: cfg.port, hostId: () => readFileSync(join(cfg.dataDir, 'host-id'), 'utf8').trim(),
-      tlsPort: cfg.tlsPort, tlsCertSha256: tls.sha256, ips: () => [],
-      spawnCore: (file, args) => child = spawn(file, args, { windowsHide: true, stdio: 'ignore' }),
+      tlsPort, tlsCertSha256: tls.sha256, ips: () => [], binary: () => binary,
+      spawnCore: (file, args) => {
+        // Keep the production mapping and whitelists, and isolate rendezvous to this loopback test.
+        const isolated = args.slice(0, args.indexOf('--peers'))
+        isolated.splice(isolated.indexOf('--listeners') + 1, 2, 'tcp://127.0.0.1:' + listener)
+        return host = spawn(file, isolated, { windowsHide: true, stdio: 'ignore' })
+      },
     })
     const { app } = fixture({ cfg, p2p })
     try {
-      await app.listen({ host: cfg.host, port: 0 })
+      const direct = await app.listen({ host: cfg.host, port: httpPort })
       await app.listenTls()
+      const directResponse = await fetch(direct + base + '/health', { signal: AbortSignal.timeout(1500) })
+      expect(directResponse.status).toBe(200)
+      const { hostId } = await directResponse.json()
       await expect.poll(() => p2p.status(), {
         interval: 250, timeout: 12000,
       }).toMatchObject({ enabled: true, running: true, binaryAvailable: true, natType: expect.any(String) })
-      const live = await p2p.status()
-      expect(p2p.descriptor()?.companionPort).toBe(cfg.tlsPort)
+      const descriptor = p2p.descriptor()
+      if (!descriptor) throw Error('Expected active P2P descriptor')
+      expect(descriptor.companionPort).toBe(tlsPort)
+      // Let Windows choose the loopback interface for the local EasyTier peer.
+      client = spawn(binary, [
+        '--machine-id', randomUUID(), '--network-name', descriptor.networkName, '--network-secret', descriptor.networkSecret,
+        '--ipv4', '10.126.126.2/24', '--no-tun', '--use-smoltcp', '--no-listener',
+        '--bind-device', 'false',
+        '--rpc-portal', '127.0.0.1:' + clientRpc,
+        '--peers', 'tcp://127.0.0.1:' + listener,
+        '--port-forward', `tcp://127.0.0.1:${httpsForward}/${descriptor.hostIp}:${tlsPort}`,
+        `tcp://127.0.0.1:${httpForward}/${descriptor.hostIp}:${httpPort}`,
+      ], { windowsHide: true, stdio: 'ignore' })
+      clientDone = new Promise(resolve => client!.once('close', () => resolve()))
+      await once(client, 'spawn')
+      await expect.poll(async () => (await p2p.status()).peerCount, {
+        interval: 250, timeout: 5000,
+      }).toBe(1)
+      const health = { hostId, pin: tls.sha256, status: 200 }
+      await expect.poll(() => pinnedHealth(httpsForward, tls.certPem).catch((error: Error) => error.message), {
+        interval: 250, timeout: 12000,
+      }).toEqual(health)
+      const socket = connect({ host: '127.0.0.1', port: httpForward, signal: AbortSignal.timeout(1000) })
+      try { await once(socket, 'connect') } finally { socket.destroy() }
+      await expect(fetch(`http://127.0.0.1:${httpForward}${base}/health`, {
+        signal: AbortSignal.timeout(1800),
+      })).rejects.toThrow()
+      expect(await pinnedHealth(httpsForward, tls.certPem)).toEqual(health)
+      console.info('EasyTier host PID %d and client PID %d: HTTPS 200 with matching pin; listening HTTP forward blocked',
+        host!.pid, client.pid)
+    } finally {
+      client?.kill()
+      try { await clientDone } finally { await app.close() }
+    }
+    for (const child of [host, client]) {
       expect(child?.pid).toBeTypeOf('number')
-      process.kill(child!.pid!, 0)
-      console.info('EasyTier core and CLI ready, PID %d, NAT %s, relay connected %s', child!.pid, live.natType, live.relayConnected)
-    } finally { await app.close() }
-    expect(() => process.kill(child!.pid!, 0)).toThrow(/ESRCH/)
+      expect(() => process.kill(child!.pid!, 0)).toThrow(/ESRCH/)
+    }
     expect((await p2p.status()).running).toBe(false)
-    console.info('EasyTier core PID %d reaped after Fastify close (ESRCH)', child!.pid)
-  }, 20000)
+    console.info('EasyTier host and client reaped (ESRCH)')
+  }, 30000)
