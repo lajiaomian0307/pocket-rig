@@ -31,6 +31,7 @@ function App() {
   const [scanRequested, requestScan] = useState(false)
   const lock = useRef(false)
   const revision = useRef(0)
+  const autoRescanned = useRef(false)
   const tab = tabs.find(t => t.id === route) ?? tabs[0]!
   useEffect(() => {
     if (onboarding !== undefined || !hub.apollo) return
@@ -125,6 +126,14 @@ function App() {
   const gpu = hub.doctor?.checks.find(c => c.id === 'gpu_nvenc')
   const mode = hub.apollo?.runtimeMode
   const ready = mode === 'managed_child' || mode === 'external_service'
+  const apolloCheck = hub.doctor?.checks.find(c => c.id === 'apollo_host')
+  useEffect(() => {
+    if (!ready) { autoRescanned.current = false; return }
+    if (!scanning && apolloCheck && apolloCheck.status !== 'ok' && !autoRescanned.current) {
+      autoRescanned.current = true
+      void scan(true).catch(() => {})
+    }
+  }, [ready, scanning, apolloCheck, scan])
   const alert = <div className={'notice ' + (failure ? 'error' : 'ok')} role="status">{message}
     <button className="icon" aria-label="关闭消息" onClick={() => notify('')}><X/></button></div>
   const dialog = document.getElementById('dialog-message')

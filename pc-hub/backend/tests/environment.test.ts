@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { config } from '../src/config/index.js'
+import { ManagedEngineSupervisor } from '../src/apollo/supervisor.js'
 import { ajv, root, schema } from '../src/core.js'
 import { lanIPs, serviceInfo } from '../src/discovery/index.js'
 import { Doctor } from '../src/doctor/index.js'
@@ -56,4 +57,39 @@ it('deduplicates doctor scans, uses only allowlisted repairs and scrubs script f
   const res = await app.inject(base + '/doctor')
   expect(res.statusCode).toBe(503)
   expect(res.body).not.toContain('secret')
+})
+
+it('waits for engine startup before doctor scans and invalidates cached doctor reports after restart', async () => {
+  let releaseStartup!: () => void
+  const startupGate = new Promise<void>(resolve => { releaseStartup = resolve })
+  let started = false
+  const supervisor = new ManagedEngineSupervisor({
+    managedEngine: false, binaryPath: () => 'mock-engine.exe', confPath: '',
+    probe: async () => { await startupGate; started = true; return true },
+    isServiceRunning: async () => false, externalRestart: async () => true, bootstrap: async () => {},
+  })
+  const run = vi.fn().mockImplementation(async () => JSON.stringify({
+    checkedAt: Date.now(), overall: started ? 'ok' : 'warn',
+    checks: [{ id: 'apollo_host', title: 'Apollo / Sunshine', status: started ? 'ok' : 'warn', summary: started ? 'ok' : 'waiting' }],
+  }))
+  const doctor = new Doctor(config({ GC_APOLLO_CONFIG_DIR: temp() }), run)
+  const { app } = fixture({ doctor, supervisor })
+  await app.listen({ host: '127.0.0.1', port: 0 })
+  try {
+    const addr = app.server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    const pendingDoctor = fetch(`http://127.0.0.1:${port}${base}/doctor`).then(r => r.json())
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(run).not.toHaveBeenCalled()
+    releaseStartup()
+    const first = await pendingDoctor as { overall: string }
+    expect(first.overall).toBe('ok')
+    expect(run).toHaveBeenCalledTimes(1)
+    const restarted = await app.inject({ method: 'POST', url: base + '/apollo/restart' })
+    expect(restarted.json()).toEqual({ restarted: true })
+    await app.inject(base + '/doctor')
+    expect(run).toHaveBeenCalledTimes(2)
+  } finally {
+    await app.close()
+  }
 })

@@ -27,12 +27,15 @@ interface HostTelemetry {
 
 export function parseGpu(csv: string): Gpu | null {
   for (const line of csv.trim().split(/\r?\n/)) {
-    const match = /^(.+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\s*$/.exec(line)
+    const match = /^(.+),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)\s*$/.exec(line)
     if (!match) continue
-    const [utilPercent, tempC, vramUsedMb, vramTotalMb] = match.slice(2).map(Number) as [number, number, number, number]
+    const raw = match.slice(2).map(Number) as [number, number, number, number]
+    const [rawUtil, rawTemp, rawUsed, rawTotal] = raw
     const name = match[1]!.trim()
-    if (name && [utilPercent, tempC, vramUsedMb, vramTotalMb].every(Number.isSafeInteger) &&
-        utilPercent <= 100 && tempC <= 150 && vramUsedMb <= vramTotalMb && vramTotalMb > 0)
+    if (!name || !raw.every(Number.isFinite) || rawUtil > 100 || rawTemp > 150 || rawUsed > rawTotal || rawTotal <= 0)
+      continue
+    const [utilPercent, tempC, vramUsedMb, vramTotalMb] = raw.map(Math.round) as [number, number, number, number]
+    if ([utilPercent, tempC, vramUsedMb, vramTotalMb].every(Number.isSafeInteger) && vramUsedMb <= vramTotalMb && vramTotalMb > 0)
       return { name, utilPercent, tempC, vramUsedMb, vramTotalMb }
   }
   return null

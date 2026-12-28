@@ -89,7 +89,13 @@ it('validates GPU samples and accepts the first usable GPU', () => {
   expect(parseGpu('Broken, N/A, 45, 500, 6144\nRTX 3060, 42, 49, 900, 6144')).toEqual({
     name: 'RTX 3060', utilPercent: 42, tempC: 49, vramUsedMb: 900, vramTotalMb: 6144,
   })
-  for (const sample of ['RTX, 101, 40, 10, 50', 'RTX, 1, 900, 10, 50', 'RTX, 1, 40, 60, 50', 'Nothing'])
+  expect(parseGpu('NVIDIA GeForce RTX 3060 Laptop GPU, 8, 36.00, 1906, 6144')).toEqual({
+    name: 'NVIDIA GeForce RTX 3060 Laptop GPU', utilPercent: 8, tempC: 36, vramUsedMb: 1906, vramTotalMb: 6144,
+  })
+  expect(parseGpu('RTX 3060, 42.4, 49.6, 900.2, 6144.0')).toEqual({
+    name: 'RTX 3060', utilPercent: 42, tempC: 50, vramUsedMb: 900, vramTotalMb: 6144,
+  })
+  for (const sample of ['RTX, 101, 40, 10, 50', 'RTX, 100.1, 40, 10, 50', 'RTX, 1, 900, 10, 50', 'RTX, 1, 40, 60, 50', 'Nothing'])
     expect(parseGpu(sample)).toBeNull()
 })
 

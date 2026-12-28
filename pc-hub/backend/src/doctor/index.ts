@@ -12,6 +12,8 @@ export class Doctor {
 
   stop() { this.controller.abort() }
 
+  invalidate() { delete this.cached }
+
   constructor(private cfg: Config, private run = powershell) {}
 
   async report(refresh = false): Promise<unknown> {

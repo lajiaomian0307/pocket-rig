@@ -58,7 +58,7 @@ interface Dependencies {
   gameStatus?: (game: GameEntry, opts?: { focus?: boolean }) => Promise<GameStatus>
   isElevated?: () => boolean | Promise<boolean>
   createShortcut?: () => Promise<{ shortcutPath: string; created: boolean }>
-  doctor?: Pick<Doctor, 'report' | 'fix'>
+  doctor?: Pick<Doctor, 'report' | 'fix'> & { invalidate?: () => void }
   games?: Games
   launch?: typeof launchGame
   frontend?: string
@@ -346,6 +346,7 @@ export function buildApp(deps: Dependencies = {}) {
       } else if (res.changed && canReload()) {
         reloaded = await supervisor.restart().catch(() => false)
       }
+      if (reloaded) doctor.invalidate?.()
       return { ...res, reloaded }
     })
     api.post('/apollo/credentials', local, async req => {
@@ -376,6 +377,7 @@ export function buildApp(deps: Dependencies = {}) {
         const { result, verified } = await initialize()
         if (result.mode === 'managed' && result.initialized) {
           const ready = await supervisor.restart().catch(() => false)
+          if (ready) doctor.invalidate?.()
           if (!ready) return { ...result, ready: false, reason: 'apollo_unreachable' }
         }
         if (verified !== undefined) verifiedState = verified
@@ -385,7 +387,9 @@ export function buildApp(deps: Dependencies = {}) {
     api.post('/apollo/restart', local, async req => {
       assertNoParams(req.body, req.query)
       try {
-        return { restarted: await supervisor.restart() }
+        const restarted = await supervisor.restart()
+        if (restarted) doctor.invalidate?.()
+        return { restarted }
       } catch {
         throw new ApiError(502, 'apollo_unreachable')
       }
@@ -499,8 +503,14 @@ export function buildApp(deps: Dependencies = {}) {
       throw new ApiError(502, 'autostart_status_unavailable')
     })
 
-    api.get('/doctor', shared, async () => doctor.report())
-    api.post('/doctor/refresh', local, async () => doctor.report(true))
+    api.get('/doctor', shared, async () => {
+      await startup
+      return doctor.report()
+    })
+    api.post('/doctor/refresh', local, async () => {
+      await startup
+      return doctor.report(true)
+    })
     api.post<{ Params: { actionId: string } }>('/doctor/fix/:actionId', local, async req =>
       doctor.fix(req.params.actionId))
 

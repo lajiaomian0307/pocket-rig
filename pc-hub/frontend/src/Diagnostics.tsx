@@ -103,6 +103,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
     void run(async () => {
       const res = await api<{ restarted: boolean }>('/apollo/restart', 'POST')
       await reload()
+      if (res.restarted) await scan()
       return res.restarted
         ? '串流引擎已完成热重载，最新配置立即生效。'
         : '未能确认引擎就绪，请重新体检并检查配置。'
