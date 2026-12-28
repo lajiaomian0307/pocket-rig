@@ -130,6 +130,18 @@ main { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #2a415d transpar
 .dropzone small { font-size: .95rem }
 .dragging .dropzone,.dropzone:hover { background: #0b252f; border-color: var(--mint) }
 .split,.doctor-columns,.layout-columns { display: grid; gap: 1.25rem; grid-template-columns: 1fr 1fr }
+.pair-settings { display: grid; align-content: start; gap: 1rem }
+.endpoint-list,.remote-checklist ul { margin: 0; padding: 0; list-style: none }
+.endpoint-list li { display: grid; grid-template-columns: minmax(5rem, auto) 1fr; gap: .7rem; padding: .6rem 0; border-bottom: 1px solid var(--border) }
+.endpoint-list small { display: block; margin-top: .2rem }
+.remote-enable { display: flex; flex-direction: row; align-items: center; gap: .55rem }
+.remote-ports { display: grid; grid-template-columns: repeat(auto-fit,minmax(8rem,1fr)); gap: .75rem }
+.remote-checklist summary { cursor: pointer }
+.remote-checklist ul,.remote-checklist p { margin-top: .55rem }
+.update-metadata { display: grid; gap: .45rem; margin: 0 }
+.update-metadata div { display: grid; grid-template-columns: 6rem 1fr; gap: .5rem }
+.update-metadata dd { margin: 0 }
+.update-metadata code { padding: .15rem .35rem }
 .pair,.presets,.bind { display: flex; flex-direction: column; gap: 1rem; align-items: flex-start }
 .pair { align-items: center; justify-content: center; text-align: center }
 .qr { display: grid; place-items: center; background: white; width: min(90%,20rem); aspect-ratio: 1; border-radius: .7rem; overflow: hidden; color: var(--ink) }

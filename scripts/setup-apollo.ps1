@@ -1,7 +1,7 @@
 ﻿[CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$DownloadInstaller, [switch]$LaunchInstaller,
-    [switch]$ApplyConfig, [switch]$AllowFirewall, [switch]$SaveCredential,
+    [switch]$ApplyConfig, [switch]$AllowFirewall, [switch]$AllowRemoteNetwork, [switch]$SaveCredential,
     [ValidateRange(1,65535)][int]$Port=19527,
     [string]$ConfigDir=$env:GC_APOLLO_CONFIG_DIR,
     [string]$DataDir=$env:GC_DATA_DIR,
@@ -76,6 +76,20 @@ if ($AllowFirewall -and $PSCmdlet.ShouldProcess('Private / LocalSubnet','放行 
     foreach ($protocol in 'TCP','UDP') {
         $name="GameConnector-LAN-$protocol"
         $params=@{Name=$name;Enabled='True';Direction='Inbound';Profile='Private';Action='Allow';RemoteAddress='LocalSubnet';Protocol=$protocol;LocalPort=$ports[$protocol]}
+        if (Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue) { Set-NetFirewallRule @params | Out-Null }
+        else { New-NetFirewallRule @params -DisplayName $name | Out-Null }
+    }
+}
+
+if ($AllowRemoteNetwork) {
+    $ports = @{TCP=@('47984','47989','47990','48010',"$Port");UDP=@('47998-48000','48010')}
+    foreach ($protocol in 'TCP','UDP') {
+        $name = "GameConnector-Remote-$protocol"
+        $target = "$name / Private, Public / $protocol $($ports[$protocol] -join ', ')"
+        if (!$PSCmdlet.ShouldProcess($target,'放行跨网连接的入站端口')) { continue }
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请使用管理员 PowerShell 运行 -AllowRemoteNetwork。' }
+        $params = @{Name=$name;Enabled='True';Direction='Inbound';Profile=@('Private','Public');Action='Allow';RemoteAddress='Any';Protocol=$protocol;LocalPort=$ports[$protocol]}
         if (Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue) { Set-NetFirewallRule @params | Out-Null }
         else { New-NetFirewallRule @params -DisplayName $name | Out-Null }
     }

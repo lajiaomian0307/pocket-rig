@@ -1,45 +1,158 @@
 import { useState, useEffect } from 'react'
-import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy } from 'lucide-react'
-import { api, secondsLeft, timeText, type Device, type Page, type Session } from './api'
+import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download } from 'lucide-react'
+import {
+  api, secondsLeft, timeText, type Device, type Endpoint, type Page, type RemoteConfig, type RemoteStatus,
+  type Session, type UpdateConfig, type UpdateManifest,
+} from './api'
 import { Heading, Modal } from './ui'
 
+const endpointLabels = { lan: '局域网', vpn: 'VPN / 组网', remote: '远程' }
+const apkSources = { hosted: '手动托管', release: 'Release 构建', debug: 'Debug 构建' }
+
+export function RemoteSettings({ status, busy, save }: {
+  status: RemoteStatus; busy: boolean; save: (config: RemoteConfig) => void
+}) {
+  const { config, endpoints, requiredPorts } = status
+  return <>
+    {endpoints.length ? <ul className="endpoint-list">
+      {endpoints.map(endpoint => <li key={JSON.stringify(endpoint)}>
+        <span>{endpointLabels[endpoint.kind]}</span>
+        <span><strong>{endpoint.address}</strong>
+          <small>{endpoint.scheme.toUpperCase()} · Companion {endpoint.companionPort} · Apollo {endpoint.apolloPort}</small>
+        </span>
+      </li>)}
+    </ul> : <p>未发现可用地址。连接局域网或启动 Tailscale、ZeroTier 等组网工具后刷新二维码。</p>}
+    <form onSubmit={e => {
+      e.preventDefault()
+      const fields = new FormData(e.currentTarget)
+      save({
+        enabled: fields.has('enabled'), remoteHost: String(fields.get('remoteHost')),
+        remoteCompanionPort: Number(fields.get('remoteCompanionPort')),
+        remoteApolloPort: Number(fields.get('remoteApolloPort')),
+        remoteScheme: fields.get('remoteScheme') === 'https' ? 'https' : 'http', updateFeedUrl: config.updateFeedUrl,
+      })
+    }}>
+      <label className="remote-enable"><input name="enabled" type="checkbox" defaultChecked={config.enabled}/>在二维码中提供远程地址</label>
+      <label>公网 IPv4 / DDNS / Tailscale DNS
+        <input name="remoteHost" autoComplete="off" maxLength={253} defaultValue={config.remoteHost}/>
+      </label>
+      <div className="remote-ports">
+        <label>Companion 外部端口<input name="remoteCompanionPort" type="number" required min={1} max={65535} defaultValue={config.remoteCompanionPort}/></label>
+        <label>Apollo 外部端口<input name="remoteApolloPort" type="number" required min={1} max={65535} defaultValue={config.remoteApolloPort}/></label>
+        <label>Companion 协议<select name="remoteScheme" defaultValue={config.remoteScheme}>
+          <option value="http">HTTP</option><option value="https">HTTPS</option>
+        </select></label>
+      </div>
+      <p>公网连接请使用 HTTPS 代理，保留原始 Host 并设置转发头。可信 LAN 或 VPN 可使用 HTTP。</p>
+      <div><button className="primary" disabled={busy}>保存并更新二维码</button></div>
+    </form>
+    <details className="remote-checklist">
+      <summary>端口检查清单</summary>
+      <ul>{requiredPorts.map(rule => <li key={rule.purpose + rule.protocol}>
+        {rule.purpose === 'companion' ? 'Companion' : 'Apollo'} · {rule.protocol} {rule.ports.join('、')}
+      </li>)}</ul>
+      <p>检查 Windows 入站规则，以及所用路由器或 HTTPS 代理的端口映射。Apollo 管理端口 47990 保留在可信网络。</p>
+    </details>
+  </>
+}
+
+export function UpdateSettings({ manifest, busy, refresh, save }: {
+  manifest: UpdateManifest; busy: boolean; refresh: () => void; save: (config: UpdateConfig) => void
+}) {
+  return <>
+    {manifest.available ? <dl className="update-metadata">
+      <div><dt>版本</dt><dd>{manifest.versionName}（{manifest.versionCode}）{manifest.source && ' · ' + apkSources[manifest.source]}</dd></div>
+      <div><dt>大小</dt><dd>{(manifest.sizeBytes / 1048576).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} MiB</dd></div>
+      <div><dt>SHA-256</dt><dd><code title={manifest.sha256 ?? ''}>{manifest.sha256?.slice(0, 12)}…</code></dd></div>
+    </dl> : <p>未发现可用 APK。放入本机更新目录或完成 Android 构建后，刷新安装包信息。</p>}
+    <form onSubmit={e => {
+      e.preventDefault()
+      const fields = new FormData(e.currentTarget)
+      save({ releaseNotes: String(fields.get('releaseNotes')), externalFeedUrl: String(fields.get('externalFeedUrl')) })
+    }}>
+      <label>更新说明<textarea name="releaseNotes" rows={4} maxLength={10000} defaultValue={manifest.releaseNotes}/></label>
+      <label>可选云端 HTTPS 更新源
+        <input name="externalFeedUrl" type="url" maxLength={2048} defaultValue={manifest.externalFeedUrl}/>
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <button className="primary" disabled={busy}>保存更新设置</button>
+        <button type="button" disabled={busy} onClick={refresh}><RefreshCw/>刷新安装包信息</button>
+      </div>
+    </form>
+  </>
+}
+
 export function Pair({ hub, reload, busy, run }: Page) {
-  const [current, setCurrent] = useState<{ image: string; uri: string; end: number; ips: string[] }>()
+  const [current, setCurrent] = useState<{
+    modern: { image: string; uri: string }; legacy?: { image: string; uri: string }
+    end: number; hasEndpoints: boolean
+  }>()
+  const [legacyMode, setLegacyMode] = useState(false)
   const [tick, setTick] = useState(Date.now)
   const [generation, refresh] = useState(0)
   const [copied, setCopied] = useState(false)
   const [remove, setRemove] = useState<Device>()
   const [error, setError] = useState(false)
+  const [remote, setRemote] = useState<RemoteStatus>()
+  const [manifest, setManifest] = useState<UpdateManifest>()
+  const [remoteError, setRemoteError] = useState(false)
+  const [updateError, setUpdateError] = useState(false)
+  useEffect(() => {
+    let active = true
+    void api<RemoteStatus>('/network/remote')
+      .then(value => { if (active) setRemote(value) }).catch(() => { if (active) setRemoteError(true) })
+    void api<UpdateManifest>('/app/update/manifest')
+      .then(value => { if (active) setManifest(value) }).catch(() => { if (active) setUpdateError(true) })
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     let active = true
     setCurrent(undefined); setError(false); setCopied(false)
-    void Promise.all([api<Session>('/pair/session', 'POST'), import('qrcode')]).then(async ([{ qr, uri }, { default: QRCode }]) => {
-      const image = await QRCode.toDataURL(uri, { width: 800, margin: 3, errorCorrectionLevel: 'L' })
-      if (active) { setTick(Date.now()); setCurrent({ image, uri, end: qr.expiresAt, ips: qr.ips }) }
+    void Promise.all([api<Session>('/pair/session', 'POST'), import('qrcode')]).then(async ([{ qr, uri, legacyUri }, { default: QRCode }]) => {
+      const toImage = async (link: string) => ({
+        image: await QRCode.toDataURL(link, { width: 800, margin: 3, errorCorrectionLevel: 'L' }), uri: link,
+      })
+      const [modern, legacy] = await Promise.all([toImage(uri), legacyUri ? toImage(legacyUri) : undefined])
+      if (active) {
+        setTick(Date.now())
+        setCurrent({ modern, ...(legacy && { legacy }), end: qr.expiresAt, hasEndpoints: !!(qr.endpoints?.length || qr.ips.length) })
+      }
     }).catch(() => { if (active) setError(true) })
     const timer = setInterval(() => setTick(Date.now()), 300)
     return () => { active = false; clearInterval(timer) }
   }, [generation])
   const remaining = current ? secondsLeft(current.end, tick) : 0
   const paired = current && hub.devices.some(d => d.pairedAt >= current.end - 120000)
+  const showingLegacy = !!(legacyMode && current?.legacy)
+  const code = showingLegacy ? current?.legacy : current?.modern
   const copyUri = async () => {
-    if (!current) return
-    try { await navigator.clipboard.writeText(current.uri); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* clipboard optional */ }
+    if (!code) return
+    try { await navigator.clipboard.writeText(code.uri); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* clipboard optional */ }
   }
   return <>
     <Heading title="手机配对"/>
     <div className="split">
       <section className="panel pair">
         <h2><QrCode/>扫码连接本机</h2>
-        <p>手机和电脑需接入同一可信局域网。</p>
+        <p>通过局域网、VPN 或已配置的远程地址扫码绑定。</p>
         <div className="qr">
-          {paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : !current ? '正在生成…' :
-            !remaining ? '二维码已过期' : <img alt="本机一次性配对二维码" src={current.image}/>}
+          {paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : !code ? '正在生成…' :
+            !remaining ? '二维码已过期' : <img alt={showingLegacy ? '旧版局域网配对二维码' : '本机一次性配对二维码'} src={code.image}/>}
         </div>
         {current && !paired && !!remaining && <div className="countdown">剩余 <b>{remaining}</b> 秒</div>}
-        {current && !current.ips.length && <p className="warn">未检测到局域网地址，联网后请刷新。</p>}
+        {current && !current.hasEndpoints && <p className="warn">未检测到可用地址，联网后请刷新。</p>}
         <div className="flex flex-wrap justify-center gap-2">
-          <button disabled={!current && !error} onClick={() => refresh(n => n + 1)}><RefreshCw/>刷新二维码</button>
+          <button disabled={busy || (!current && !error)} onClick={() => {
+            refresh(n => n + 1)
+            void run(async () => {
+              setRemote(await api<RemoteStatus>('/network/remote'))
+              setRemoteError(false)
+            })
+          }}><RefreshCw/>刷新二维码</button>
+          {current?.legacy && !paired && !!remaining && <button onClick={() => {
+            setLegacyMode(!showingLegacy)
+            setCopied(false)
+          }}>{showingLegacy ? '切换跨网配对码' : '使用旧版局域网码'}</button>}
           {current && !paired && !!remaining && <button onClick={() => void copyUri()}><Copy/>{copied ? '已复制链接' : '复制配对链接'}</button>}
         </div>
       </section>
@@ -50,6 +163,27 @@ export function Pair({ hub, reload, busy, run }: Page) {
           <strong>{p.width}×{p.height} <span>@ {p.fps}Hz</span></strong>
           <p>{p.codec} {p.bitDepth}-bit {p.hdr && 'HDR'} · {p.bitrateMbps} Mbps</p>
         </div>)}
+      </section>
+    </div>
+    <div className="split mt-5">
+      <section className="panel pair-settings">
+        <h2><Network/>跨网与远程连接</h2>
+        {remote ? <RemoteSettings status={remote} busy={busy} save={config => void run(async () => {
+          setRemote(await api<RemoteStatus>('/network/remote', 'PUT', config))
+          setLegacyMode(false)
+          refresh(n => n + 1)
+          return '远程连接设置已保存，正在更新二维码。'
+        })}/> : <p>{remoteError ? '无法读取跨网设置。' : '正在读取网络地址…'}</p>}
+      </section>
+      <section className="panel pair-settings">
+        <h2><Download/>手机端在线升级 (OTA)</h2>
+        {manifest ? <UpdateSettings manifest={manifest} busy={busy} refresh={() => void run(async () => {
+          setManifest(await api<UpdateManifest>('/app/update/manifest'))
+          return '安装包信息已刷新。'
+        })} save={config => void run(async () => {
+          setManifest(await api<UpdateManifest>('/app/update/config', 'PUT', config))
+          return '更新设置已保存。'
+        })}/> : <p>{updateError ? '无法读取安装包信息。' : '正在读取安装包信息…'}</p>}
       </section>
     </div>
     <section className="panel mt-5">

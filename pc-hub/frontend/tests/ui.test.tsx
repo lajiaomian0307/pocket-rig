@@ -3,8 +3,46 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
 import { Library } from '../src/Library'
+import { Pair, RemoteSettings, UpdateSettings } from '../src/Pair'
 import { TelemetryStrip } from '../src/ui'
 import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
+
+it('shows both V10 settings cards and the existing pairing controls', () => {
+  const props: Page = { hub: { games: [], layouts: [], devices: [], presets: [] }, reload: async () => {},
+    run: async () => {}, scan: async () => {}, busy: false, scanning: false }
+  const markup = renderToStaticMarkup(<Pair {...props}/>)
+  for (const label of ['跨网与远程连接', '手机端在线升级 (OTA)', '刷新二维码', '已配对设备'])
+    expect(markup).toContain(label)
+})
+
+it('renders ordered LAN, VPN and remote destinations with the preset ports and HTTPS selection', () => {
+  const markup = renderToStaticMarkup(<RemoteSettings busy={false} save={() => {}}
+    status={{ config: { enabled: true, remoteHost: 'pc.example.net', remoteCompanionPort: 443, remoteApolloPort: 48989,
+      remoteScheme: 'https', updateFeedUrl: '' }, endpoints: [
+      { address: '192.168.2.9', kind: 'lan', companionPort: 19527, apolloPort: 47989, scheme: 'http' },
+      { address: '100.64.2.9', kind: 'vpn', companionPort: 19527, apolloPort: 47989, scheme: 'http' },
+      { address: 'pc.example.net', kind: 'remote', companionPort: 443, apolloPort: 48989, scheme: 'https' },
+    ], requiredPorts: [{ protocol: 'UDP', purpose: 'apollo', ports: ['47998-48000', 48010] }] }}/>)
+  expect(markup.indexOf('192.168.2.9')).toBeLessThan(markup.indexOf('100.64.2.9'))
+  expect(markup.indexOf('100.64.2.9')).toBeLessThan(markup.indexOf('pc.example.net'))
+  for (const label of ['VPN / 组网', '端口检查清单', 'UDP 47998-48000、48010', 'name="remoteHost"',
+    'option value="https" selected=""', '保存并更新二维码'])
+    expect(markup).toContain(label)
+})
+
+it('renders installed APK details, edits, a refresh action and an unavailable state', () => {
+  const manifest = { available: true, versionName: '20.3.0', versionCode: 58, sha256: 'a'.repeat(64),
+    sizeBytes: 2 * 1048576, source: 'hosted' as const, releaseNotes: '修复远程连接', externalFeedUrl: 'https://example.net/ota.json' }
+  const props = { busy: false, refresh: () => {}, save: () => {} }
+  const markup = renderToStaticMarkup(<UpdateSettings manifest={manifest} {...props}/>)
+  for (const label of ['20.3.0（58）', '2 MiB', 'aaaaaaaaaaaa…', '刷新安装包信息', '保存更新设置',
+    '修复远程连接', 'https://example.net/ota.json'])
+    expect(markup).toContain(label)
+  const missing = renderToStaticMarkup(<UpdateSettings manifest={{ ...manifest, available: false }} {...props} busy/>)
+  expect(missing).toContain('未发现可用 APK')
+  expect(missing).toContain('disabled=""')
+  expect(missing).not.toContain('SHA-256')
+})
 
 it('shows current GPU load, temperature, VRAM, isolated display mode and the emergency action', () => {
   const telemetry: HostTelemetry = {

@@ -22,6 +22,14 @@ export class ApiError extends Error {
   constructor(readonly statusCode: number, code: string) { super(code) }
 }
 
+export function readJson(file: string): unknown {
+  try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
 export function atomicWrite(path: string, content: string | Buffer) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = path + '.' + randomUUID() + '.tmp'

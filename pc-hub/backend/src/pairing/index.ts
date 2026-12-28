@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Config } from '../config/index.js'
 import { ajv, ApiError, atomicWrite, schema, Table } from '../core.js'
+import type { Endpoint } from '../network/remote.js'
 
 export interface Claim { pairToken: string; deviceId: string; deviceName: string; model: string }
 interface Device extends Omit<Claim, 'pairToken'> { pairedAt: number; tokenHash: string }
@@ -15,9 +16,9 @@ const validHash = /^[a-f0-9]{64}$/
 export class Pairing {
   readonly hostId: string
   private readonly devices: Table<Device>
-  private session?: { hash: string; expiresAt: number; ips: string[] }
+  private session?: { hash: string; expiresAt: number; ips: string[]; endpoints: Endpoint[] }
 
-  constructor(private cfg: Config, private now: () => number, private ips: () => string[]) {
+  constructor(private cfg: Config, private now: () => number, private endpoints: () => Endpoint[]) {
     const path = join(cfg.dataDir, 'host-id')
     if (!existsSync(path)) atomicWrite(path, randomUUID())
     this.hostId = readFileSync(path, 'utf8').trim()
@@ -26,14 +27,27 @@ export class Pairing {
   }
 
   create() {
+    const endpoints = this.endpoints()
+    const ips = endpoints.filter(endpoint => endpoint.kind !== 'remote').map(endpoint => endpoint.address)
     const qr = {
-      v: 1, hostId: this.hostId, hostName: this.cfg.hostName, ips: this.ips(),
+      v: 1, hostId: this.hostId, hostName: this.cfg.hostName, ips: [...ips], endpoints: [...endpoints],
       companionPort: this.cfg.port, apolloHttpPort: 47989, pairToken: token(),
       expiresAt: this.now() + 120_000,
     }
     if (!isQR(qr)) throw new Error('Invalid QR')
-    this.session = { hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips: qr.ips }
-    return { qr, uri: 'gc://pair?d=' + Buffer.from(JSON.stringify(qr)).toString('base64url') }
+    const encoded = (value: object) => 'gc://pair?d=' + Buffer.from(JSON.stringify(value)).toString('base64url')
+    let uri = encoded(qr)
+    // The QR encoder supports 2953 bytes at level L. Keep the configured remote endpoint
+    // and the preferred local addresses in the QR, with the full list available on claim.
+    while (uri.length > 2953 && qr.ips.length) {
+      const removed = qr.ips.pop()
+      qr.endpoints = qr.endpoints.filter(endpoint => endpoint.address !== removed || endpoint.kind === 'remote')
+      uri = encoded(qr)
+    }
+    this.session = { hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips, endpoints }
+    const { endpoints: _endpoints, ...legacy } = qr
+    const lan = endpoints.filter(endpoint => endpoint.kind === 'lan').map(endpoint => endpoint.address)
+    return { qr, uri, legacyUri: lan.length ? encoded({ ...legacy, ips: lan }) : null }
   }
 
   claim({ pairToken, deviceId, deviceName, model }: Claim) {
@@ -49,8 +63,11 @@ export class Pairing {
     this.devices.write(rows)
     return {
       deviceToken,
-      hostInfo: { hostId: this.hostId, hostName: this.cfg.hostName, ips: current.ips, companionPort: this.cfg.port },
-      apolloHost: { ips: current.ips, apolloHttpPort: 47989 },
+      hostInfo: {
+        hostId: this.hostId, hostName: this.cfg.hostName, ips: current.ips,
+        endpoints: current.endpoints, companionPort: this.cfg.port,
+      },
+      apolloHost: { ips: current.ips, endpoints: current.endpoints, apolloHttpPort: 47989 },
     }
   }
 

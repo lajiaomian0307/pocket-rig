@@ -31,7 +31,9 @@ import { createGameScanner, markImported, type GameCandidate } from './games/sca
 import { Telemetry } from './telemetry/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
+import { RemoteNetwork } from './network/remote.js'
 import { Pairing, type Claim } from './pairing/index.js'
+import { Updates } from './updates/index.js'
 
 interface Dependencies {
   displayRunner?: typeof powershell
@@ -41,6 +43,8 @@ interface Dependencies {
   cfg?: Config
   now?: () => number
   ips?: () => string[]
+  networkInterfaces?: ConstructorParameters<typeof RemoteNetwork>[1]
+  androidDir?: string
   supervisor?: ManagedEngineSupervisor
   apollo?: ApolloClient
   apolloRoots?: string[]
@@ -116,7 +120,12 @@ export function buildApp(deps: Dependencies = {}) {
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
   })
   const ips = deps.ips ?? lanIPs
-  const pairing = new Pairing(cfg, now, ips)
+  const interfaces = deps.networkInterfaces ?? (deps.ips && (() => ({
+    Ethernet: ips().map(address => ({ address, family: 'IPv4', internal: false })),
+  })))
+  const remote = new RemoteNetwork(cfg, interfaces)
+  const pairing = new Pairing(cfg, now, () => remote.endpoints())
+  const updates = new Updates(cfg.dataDir, () => remote.read().updateFeedUrl, deps.androidDir)
   const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
   const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
   const probe = createGameStatusChecker(now)
@@ -165,7 +174,7 @@ export function buildApp(deps: Dependencies = {}) {
   const doctor = deps.doctor ?? new Doctor(cfg)
   const mdns = discovery(cfg, pairing.hostId, ips)
   const publish = () => mdns.publish(pairing.list().length)
-  installAuth(app, pairing)
+  installAuth(app, pairing, now)
   installUI(app, deps.frontend)
   const credentialFile = join(cfg.dataDir, 'apollo.dpapi')
   let saving = false
@@ -225,9 +234,23 @@ export function buildApp(deps: Dependencies = {}) {
       status: 'ok', hostId: pairing.hostId, hostName: cfg.hostName, version: '0.1.0',
     }))
     api.get('/network/ping', shared, async () => ({ ok: true, serverTimeMs: now() }))
+    api.get('/network/remote', local, async () => remote.status())
+    api.put('/network/remote', local, async req => remote.save(req.body))
+    api.get('/network/endpoints', shared, async () => ({
+      hostId: pairing.hostId, hostName: cfg.hostName, endpoints: remote.endpoints(),
+    }))
+    api.get('/app/update/manifest', shared, async () => updates.manifest())
+    api.get('/app/update/apk', shared, async (_req, reply) => {
+      const apk = await updates.download()
+      return reply.type('application/vnd.android.package-archive')
+        .header('Content-Length', apk.sizeBytes)
+        .header('X-Apk-Sha256', apk.sha256)
+        .send(apk.stream)
+    })
+    api.put('/app/update/config', local, async req => updates.save(req.body))
     api.get('/host/telemetry', shared, async () => telemetry.read())
     api.post('/pair/session', local, async () => pairing.create())
-    api.post('/pair/claim', open, async req => {
+    api.post('/pair/claim', { config: { access: 'public', pairClaim: true } }, async req => {
       if (!isClaim(req.body)) throw new ApiError(400, 'invalid_claim')
       const result = pairing.claim(req.body)
       publish()

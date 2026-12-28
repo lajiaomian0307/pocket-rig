@@ -34,6 +34,26 @@
       "minItems": 0,
       "uniqueItems": true
     },
+    "endpoints": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "companionPort", "apolloPort", "scheme", "kind"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "anyOf": [{"format": "ipv4"}, {"format": "hostname"}]
+          },
+          "companionPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "apolloPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "scheme": {"enum": ["http", "https"]},
+          "kind": {"enum": ["lan", "vpn", "remote"]}
+        }
+      }
+    },
     "companionPort": {
       "type": "integer",
       "minimum": 1,

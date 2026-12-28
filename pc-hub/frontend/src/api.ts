@@ -37,7 +37,26 @@ export interface Layout {
   layoutId: string; gameId: string; name: string; updatedAt: number; controls: Control[]
   version: number; settings: Record<string, number | boolean>
 }
-export interface Session { qr: { expiresAt: number; ips: string[] }; uri: string }
+export interface Endpoint {
+  address: string; companionPort: number; apolloPort: number
+  kind: 'lan' | 'vpn' | 'remote'; scheme: 'http' | 'https'
+}
+export interface RemoteConfig {
+  enabled: boolean; remoteHost: string; remoteCompanionPort: number; remoteApolloPort: number
+  remoteScheme: Endpoint['scheme']; updateFeedUrl: string
+}
+export interface RemoteStatus {
+  config: RemoteConfig; endpoints: Endpoint[]
+  requiredPorts: Array<{ protocol: 'TCP' | 'UDP'; ports: Array<number | string>; purpose: 'companion' | 'apollo' }>
+}
+export interface UpdateConfig { releaseNotes: string; externalFeedUrl: string }
+export interface UpdateManifest extends UpdateConfig {
+  available: boolean; versionCode: number | null; versionName: string | null
+  sizeBytes: number; sha256: string | null; source: 'hosted' | 'release' | 'debug' | null
+}
+export interface Session {
+  qr: { expiresAt: number; ips: string[]; endpoints?: Endpoint[] }; uri: string; legacyUri?: string | null
+}
 export type Status = 'ok' | 'warn' | 'error'
 export interface Check { id: string; title: string; status: Status; summary: string; fixActionId?: string }
 export interface Doctor { overall: Status; checkedAt: number; checks: Check[] }
@@ -119,6 +138,11 @@ const errors: Record<string,string> = {
   doctor_unavailable: '体检暂不可用，请检查 Windows PowerShell。',
   display_restore_failed: '无法确认电脑单屏已恢复，请检查物理屏幕连接和管理员权限。',
   encoding_profile_failed: '无法写入编码预设，请检查 Apollo 配置目录和写入权限。',
+  invalid_remote_config: '请检查远程连接设置，端口须为 1 至 65535 的整数。',
+  invalid_remote_host: '请输入公网 IPv4 或有效的 DDNS 域名，例如 Tailscale DNS 名称。',
+  invalid_update_feed_url: '更新源须为 HTTPS 地址，也可以留空。',
+  invalid_update_config: '请检查更新说明和更新源的长度。',
+  too_many_requests: '尝试次数过多，请稍后再试。',
 }
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api/v1' + path, {

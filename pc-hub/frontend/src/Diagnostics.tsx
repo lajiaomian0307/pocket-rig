@@ -298,7 +298,7 @@ export function About({ hub, run, busy }: Page) {
       <h2>Game Connector <span className="badge">v{hub.health?.version}</span></h2>
       <p>PC Hub 一体化管理串流引擎、游戏库、手机扫码配对和虚拟手柄布局，桌面快捷方式支持无终端黑框直启。</p>
       <dl>{rows.map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '读取中'}</dd></div>)}</dl>
-      <p>仅在可信专用网络启用局域网访问。Companion 控制面使用 HTTP，请勿向公网转发。</p>
+      <p>在「手机配对」中查看局域网、VPN 和远程地址。公网访问 Companion 请由 HTTPS 代理接入。</p>
     </section>
   </>
 }
