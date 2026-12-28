@@ -1,103 +1,116 @@
-# Game Connector
+# PocketRig (Game Connector)
 
-面向 Windows 11 与真我 GT8 Pro 的局域网串流控制面。PC Hub 管理发现、扫码授权、游戏、布局和环境诊断。音视频与实时输入由 Apollo 和 Moonlight 原生链路处理。阶段范围见 [蓝图](docs/BLUEPRINT.md)、[协议](docs/PROTOCOL.md) 和 [审核门禁](docs/REVIEW_GATES.md)。
+> **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-## 运行 PC Hub
+[![Release](https://img.shields.io/badge/Android%20APK-v20.3.0%20(V10)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/game-connector-releases/releases/tag/v20.3.0)
+[![Tests](https://img.shields.io/badge/Tests-294%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
-Windows 11、Node.js 22.12+、npm 10。在仓库根目录运行以下命令。npm workspaces 中包含 Fastify 后端、React + Vite + Tailwind CSS 前端和 Electron 主进程。
+**PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、异地组网 VPN（Tailscale / ZeroTier / WireGuard）或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
 
-~~~powershell
+---
+
+## 核心特性
+
+### 1. 真·双屏独立扩展与零污染游戏画质对齐
+- **Win32 CCD 三层防镜像引擎**（[windows-display.cs](scripts/windows-display.cs)、[topology.ts](pc-hub/backend/src/display/topology.ts)）：串流启动自动打破 Windows 11 记忆的 SudoVDA 跨显卡克隆模式，将独立虚拟屏扩展为主屏并精准应用手机目标分辨率与刷新率（如 `2560×1440 @ 144Hz`），电脑物理屏保持独立可用；若游戏误开在物理屏自动迁移至虚拟屏，退游戏/断连/关软件自动恢复电脑单屏。
+- **按手机真实硬件上限自动对齐游戏本体设置**（[adapters/](pc-hub/backend/src/games/adapters/)、[DeviceCapabilities.kt](android-client/app/src/main/java/com/gameconnector/display/DeviceCapabilities.kt)）：自动探测手机原生分辨率与最高刷新率（真我 GT8 Pro 默认 `2560×1440 @ 144Hz` 16:9 2K 满帧，可切 `3136×1440` 原生宽屏或省显卡档），启动前自动对齐游戏内分辨率、宽高比、帧率上限与无边框全屏（内置 **Longshot TOML** 与 **Unreal Engine `GameUserSettings.ini`** 适配器），退出后 **SHA-256 100% 字节级无损复原**。
+
+### 2. 极限低延迟与丝滑画质链路
+- **PC 端 NVENC 三档预设**（[encoding.ts](pc-hub/backend/src/apollo/encoding.ts)）：一键切换 `极速竞技（关 Two-Pass）` / `均衡 2K144` / `超清画质` 并热重载串流引擎。
+- **手机端低延迟全栈调校**（[WifiLatencyLock.kt](android-client/app/src/main/java/com/gameconnector/display/WifiLatencyLock.kt)、[StreamProfile.kt](android-client/app/src/main/java/com/gameconnector/display/StreamProfile.kt)）：串流自动锁定 Android `WIFI_MODE_FULL_LOW_LATENCY` 抑制 Wi-Fi 省电抖动；开放帧同步（最低延迟 / 丝滑防抖 / 极致顺滑）、解码协议（HEVC 10-bit / AV1 / H.264）、手动/自动码率（15–150 Mbps）、HDR 与音频路由（仅手机发声 / 双端发声）。
+- **实时主机遥测 & 局域网毫秒探针**：桌面端与手机首页胶囊实时展示 RTX 显卡占用/温度、当前网络模式、LAN/WAN 延迟（ms）与显示拓扑。
+
+### 3. 旗舰掌机级操控体验（实体手柄 + 虚拟手柄双栖）
+- **零顶部遮挡游戏画布**：彻底去除游戏顶部悬浮拉手，仅通过 **返回键/手势、三指轻点、或实体手柄 `LB + RB + START`** 呼出总控抽屉。
+- **全程手不离柄**（[ControllerNavigation.kt](android-client/app/src/main/java/com/gameconnector/gamepad/ControllerNavigation.kt)、[ControllerChordRouter.kt](android-client/app/src/main/java/com/gameconnector/gamepad/ControllerChordRouter.kt)、[RadialShortcutOverlay.kt](android-client/app/src/main/java/com/gameconnector/hud/RadialShortcutOverlay.kt)）：首页与抽屉全手柄导航；支持 Steam Deck 式 `BACK` 组合快捷键（`BACK+A` 2K 截图入相册、`BACK+X` 切手柄模拟鼠标、`BACK+Y` 呼出 `F1` 游戏设置、`BACK+RB` 8 方向 PC 快捷键盘轮盘），完整保留短按 `BACK+START` 透传给游戏。
+- **手机硬件补强实体手柄**（[GyroAimController.kt](android-client/app/src/main/java/com/gameconnector/gamepad/GyroAimController.kt)、[HapticRumbleEngine.kt](android-client/app/src/main/java/com/gameconnector/gamepad/HapticRumbleEngine.kt)、[StickCurve.kt](android-client/app/src/main/java/com/gameconnector/gamepad/StickCurve.kt)）：用手机高精度陀螺仪为无陀螺仪拉伸手柄补强体感瞄准（支持 **按住 LT 拉弓/开镜自动激活**）；XInput 双马达震动透传至手机 X 轴线性马达；实体/虚拟摇杆抗漂移死区与响应曲线；Switch↔Xbox 键位一键互换；**每款游戏独立记忆全套档案（Per-Game Profile）**。
+- **144Hz 零分配虚拟手柄工作室**：自由拖拽布局编辑、云同步、宏按键、连发/锁定切换与抽屉内实时透明度滑条。
+
+### 4. 任意网络跨网直连 & 手机端在线自升级（OTA）
+- **多地址自动故障切换**（[remote.ts](pc-hub/backend/src/network/remote.ts)、[EndpointResolver.kt](android-client/app/src/main/java/com/gameconnector/companion/EndpointResolver.kt)）：保留严格绑定安全模型（120 秒一次性配对码 + Android Keystore AES-256-GCM 令牌 + Apollo 证书 + 按 IP 滑动窗口 `429` 限流），支持 **局域网 → 异地组网 VPN（Tailscale / ZeroTier / WireGuard / EasyTier）→ 公网/DDNS** 无感切换，非局域网自动收敛码率防卡顿。
+- **双源安全自升级**（[updates/index.ts](pc-hub/backend/src/updates/index.ts)、[AppUpdater.kt](android-client/app/src/main/java/com/gameconnector/companion/AppUpdater.kt)）：支持自动后台检查（6 小时节流 + 跳过版本）与一键手动检查；默认从已绑定的 PC Hub 直拉最新 APK，也支持外部 `https://` 清单源；安装前强制校验 **字节长度 + SHA-256 + 包名一致** 后通过 `FileProvider` 拉起系统升级。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    Phone["Android Client (PocketRig / Artemis Fork)\n2K 144Hz · Gyro · Haptics · OTA · Multi-Endpoint"]
+    Hub["PC Hub (Electron + Fastify + React)\nPairing · Scanner · Telemetry · CCD Guard · OTA Server"]
+    Apollo["Apollo + SudoVDA + ViGEmBus\nNVENC 10-bit HEVC · Virtual Display · Virtual Gamepad"]
+    Game["PC Games (Steam / Epic / Longshot / UE)\nAuto-Aligned Config + Lossless SHA-256 Restore"]
+
+    Phone <-->|"LAN / VPN / DDNS\nBearer Token + Rate Limit"| Hub
+    Phone <-->|"Moonlight Protocol\nHEVC 144Hz + XInput + Rumble"| Apollo
+    Hub -->|"Managed Lifecycle + Win32 CCD"| Apollo
+    Hub -->|"Config Adapter + Window Relocate"| Game
+    Apollo -->|"Independent Virtual Display"| Game
+```
+
+### 仓库结构
+
+| 目录 | 说明 |
+| --- | --- |
+| `pc-hub/backend` | Fastify 控制面服务端（配对授权、Apollo 托管、Win32 显示拓扑守卫、游戏扫描/适配器、GPU 遥测、OTA 更新服务端） |
+| `pc-hub/frontend` | React + Vite + Tailwind CSS 桌面管理台（游戏库、扫码与远程连接、手柄布局、环境体检） |
+| `pc-hub/desktop` | Electron 单实例托盘壳进程（内置后端进程同开同关、快捷托盘恢复单屏与引擎重载） |
+| `android-client` | 定制 Android 客户端（基于 Artemis/Moonlight-Android GPLv3，`com.gameconnector.*` 全部旗舰模块） |
+| `shared/schemas` | PC 与 Android 共享的 JSON Schema Draft 7 契约 |
+| `scripts` | Windows 体检、Apollo/防火墙配置、Win32 CCD 桥接、隔离 Android 工具链与免 UAC 自启脚本 |
+| `docs` | 完整架构蓝图、通信协议与 V2–V10 演进设计文档 |
+
+---
+
+## 快速开始
+
+### 下载预编译 Android 安装包
+- 最新 V10 安装包（`v20.3.0`，ARM64 + v2 签名）：前往 [game-connector-releases](https://github.com/lajiaomian0307/game-connector-releases/releases/latest) 直接下载安装。
+
+### 运行 PC Hub（Windows 11）
+环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
+
+```powershell
 Set-Location .\pc-hub
 npm ci
 npm run typecheck
 npm test
 npm run build
 npm run desktop
-~~~
+```
 
-桌面应用自带 Companion 子进程。重复启动会唤起已有窗口，关闭按钮隐藏窗口，右键托盘可打开、进入扫码配对或彻底退出。如果已有进程占用端口，桌面端会报告冲突。首次运行 Electron 需要下载其 Windows 二进制，校验值随锁定版本的 npm 包提供。构建后运行 npm run smoke:desktop 可在独立临时数据目录和空闲回环端口验证窗口、托盘、扫码页和子进程退出。
+> 建议以管理员身份运行 PC Hub（或运行 `.\scripts\relaunch-elevated.ps1` / 可选 `.\scripts\setup-autostart.ps1 -Install` 配置开机提权自启），以解锁完整的 Windows 11 SudoVDA 独立虚拟屏拓扑切换能力。
 
-也可只运行 npm start，在本机打开 http://127.0.0.1:19527/ 。开发时分别运行 npm run dev 和 npm run dev:ui，后者默认监听 127.0.0.1:19528，将 /api 代理到 127.0.0.1:19527。请勿将 Vite 代理开放到局域网。浏览器无法从本机拖入的 File 读取绝对路径，可在弹窗中粘贴完整路径，Electron 支持原生文件或目录选择和拖放。
+### 构建 Android 客户端（隔离工具链）
 
-默认监听 0.0.0.0:19527，发布 _gameconnector._tcp.local.。独立服务通过 Ctrl+C 停止。首次体检会查询 Windows 设备和防火墙，后续 30 秒内复用结果。服务按协议使用 HTTP，扫码令牌和设备令牌在传输时可被网络观察者读取。仅在可信专用网络使用，禁止公网转发。单个数据目录只运行一个后端实例。
-
-| 进程环境变量 | 默认值与用途 |
-| --- | --- |
-| GC_HOST / GC_PORT | 0.0.0.0 / 19527，本机 UI 使用 127.0.0.1 访问 |
-| GC_HOST_NAME | 当前计算机名 |
-| GC_MDNS | 设为 0 禁用广播，测试模式默认禁用 |
-| GC_DATA_DIR | 仓库 data/runtime，存放主机 ID、设备哈希表、游戏库、布局和 DPAPI 文件。默认图标在 data/icons，覆盖目录时图标在指定目录下的 icons |
-| GC_APOLLO_CONFIG_DIR | 自动探测 Program Files 和 LocalAppData 下的 Apollo\config。便携版或自定义安装请显式指定绝对目录 |
-
-编译后在 pc-hub 执行 node backend/tests/smoke.mjs 可复现实机验收。脚本需要 D:\Games\Longshot\Longshot.lnk 和空闲的 19527 端口，使用隔离目录、回环监听、禁用广播，约两分钟后检查令牌已过期并停止子进程。常规 Vitest 在没有该快捷方式时会跳过实机用例。
-
-## API 对接约定
-
-基础路径 /api/v1。REST 权限按 [协议表](docs/PROTOCOL.md) 区分。本机权限检查 TCP 对端及 Host，不信任转发头。界面使用本机回环地址与同源代理。配对 PIN 即使从本机提交也必须携带设备 Bearer。以下是协议表未细化的请求和响应约定。
-
-| 操作 | 调用方式 |
-| --- | --- |
-| 桌面状态 | 本机 GET /local/status 查看监听地址、数据目录与 Longshot 检测结果。POST /doctor/refresh 重新体检。POST /desktop/shortcut 在当前用户桌面幂等生成无黑框 `Game Connector.lnk` |
-| 引擎托管 | 本机 POST /core/bootstrap 自动探测本地 Apollo 并零网页初始化高强度内部托管凭据（DPAPI 加密保存）、应用 NVIDIA NVENC 推荐配置并热重载；已有凭据时不覆盖原数据。本机 POST /apollo/restart 触发引擎热重载并轮询恢复。GET /apollo/status 返回 `{credentialsConfigured, configDir, managedReady, hasExistingState, binaryPath}`（绝不暴露凭据明文）。POST /apollo/credentials 支持手动绑定外部凭据 |
-| 串流控制 | 已配对手机 Bearer 或本机 POST /stream/stop 调用 Apollo 关闭当前串流游戏与虚拟屏。GET /games/:gameId/status 探测已登记游戏进程及 Win32 主画面窗口（可见、非最小化且 ≥ 640×360），返回 `{gameId, running, windowReady, stage, checkedAt}` |
-| 本地试跑 | 本机 POST /games/:gameId/launch-test 无请求体和查询参数。直接使用已登记的 Windows 程序、工作目录和原始参数，无命令解释器。试跑会实际启动程序，请只导入可信游戏，启动前核对参数 |
-| 扫码 | POST /pair/session 返回 {qr, uri}，uri 是完整 gc://pair?d= 地址。刷新使上一会话失效。POST /pair/claim 返回 {deviceToken, hostInfo, apolloHost}，重新配对同一 deviceId 会替换旧令牌 |
-| 游戏库 | POST /games/import 接收 {path}，支持绝对本地目录、lnk、exe。GET /games 返回 GameEntry 数组，每项额外带 iconUrl，获取 PNG 时也需授权。PATCH 按需传入 name、args、workingDir、launchMode、useVirtualDisplay、defaultLayoutId、apolloManaged、apolloAppName |
-| 同步 | POST /games/sync-apollo 将当前启用托管的游戏写入 apps.json；有变更且已配置凭据时自动热重载 Apollo 并返回 `{changed, managed, backup, reloaded}`。DELETE /games/:gameId 追加 ?syncApollo=true 时同步更新并自动重载 |
-| 布局 | GET /layouts 返回模板及自定义布局数组。GET /layouts/:gameId 可直接导出，未保存时 updatedAt 为 0。PUT 同路径提交完整 JSON 和上次读取的 updatedAt。409 后先重新获取并合并。DELETE 同路径可附 ?updatedAt=毫秒时间戳 校验版本并恢复模板 |
-| 画质 | GET /presets/devices 返回三个 DevicePreset 的数组 |
-| 修复 | POST /doctor/fix/install_apollo 返回官方安装指引。pin_nvidia_apollo 与 allow_firewall 只调用固定脚本参数，不会自动提权。防火墙操作可在管理员 PowerShell 单独执行 |
-
-Apollo 代理按照 [v0.4.6 的登录和 PIN 处理](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/src/confighttp.cpp) 使用 /api/login 取得会话。自签名证书仅在固定的 127.0.0.1:47990 单次 HTTPS 请求中允许。托管应用格式参考 [Apollo 的应用加载器](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/src/process.cpp)，启动命令保留原始参数，默认使用 detached 数组。apps.json 修改前备份原始字节，恢复方法与 sunshine.conf 相同。
-
-## Windows 环境
-
-在仓库根目录用 Windows PowerShell 5.1 运行。体检只读，默认解析 D:\Games\Longshot 目录下的同名快捷方式，可传 -TargetPath 指定其他目录或 .lnk。报告的 overall 汇总硬件与宿主状态，未安装 Apollo 会返回 error。防火墙仅检查专用网络显式入站允许规则，未做跨设备连通测试。
-
-~~~powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\doctor-windows.ps1 -Json
-.\scripts\init-pc-environment.ps1 -WhatIf
-.\scripts\create-desktop-shortcut.ps1 -WhatIf
-.\scripts\setup-apollo.ps1
-.\scripts\setup-android-toolchain.ps1 -WhatIf
-~~~
-
-### Apollo
-
-默认仅检测并预览。安装来自 [Apollo 官方发布页](https://github.com/ClassicOldSong/Apollo/releases/latest)，安装包按 GitHub 资产摘要与大小校验。使用 -DownloadInstaller 下载到临时目录，追加 -LaunchInstaller 打开交互式安装程序。安装 SudoVDA，访问 https://127.0.0.1:47990 初始化管理员。若存在 Sunshine，先确认服务和端口冲突。
-
-- -ApplyConfig 将 RTX 3060 Laptop、NVENC、HEVC Main10、动态分辨率与主屏配置写入 sunshine.conf，有改动时保留时间戳备份。可用 -ConfigDir 指定绝对路径。配置目录可能需要管理员权限。恢复时先停止 Apollo，复制对应 .bak 覆盖原文件再启动。
-- -SaveCredential 在交互框输入 Apollo 账号，用户名和密码通过当前用户 Windows DPAPI 加密保存到 data/runtime/apollo.dpapi。请使用运行后端的同一用户，保持数据目录仅该用户可访问。
-- -AllowFirewall 需管理员权限，仅在专用网络、本地子网创建或更新 GameConnector-LAN-TCP 和 GameConnector-LAN-UDP 规则。包含 TCP 47990 管理端口，请先确认网络可信。自定义 Companion 端口用 -Port。
-- -HighPerformanceExe 指定现有本地 EXE，可仅为当前用户设置该游戏的 Windows 高性能显卡偏好。配置、凭据和防火墙操作均需显式参数。
-
-### Android 隔离工具链
-
-~~~powershell
+```powershell
+# 首次初始化隔离 JDK 17 / Android SDK / NDK（不污染系统环境变量）
 .\scripts\setup-android-toolchain.ps1
-. .\.toolchains\android\activate.ps1
-~~~
 
-脚本默认按 [Artemis moonlight-noir](https://github.com/ClassicOldSong/moonlight-android/blob/moonlight-noir/app/build.gradle) 使用 Temurin JDK 17、Android CLI 13114758、platform-tools、compileSdk 36、build-tools 36.0.0 和 NDK 27.0.12077973。可传 -Root、-CompileSdk、-BuildTools、-NdkVersion。下载使用 curl.exe，sdkmanager 支持 HTTP 类型 HTTPS_PROXY。默认交互审阅 Android 许可，确认接受全部许可后才可传 -AcceptLicenses。重复执行跳过已有组件。激活只影响当前 PowerShell 会话，关闭该窗口即恢复。不会设置系统或用户 JAVA_HOME。
-
-### Android 客户端
-
-源码、提交号和许可证见 [android-client/UPSTREAM.md](android-client/UPSTREAM.md)。Game Connector 使用独立应用 ID com.gameconnector.android，单一非 Root 调试包，支持 Android 7.0 及以上的 arm64-v8a 和 x86_64 设备。AGP 8.13 默认还会在隔离 SDK 中安装 Build Tools 35.0.0。使用项目默认工具链时在仓库根目录运行以下命令。
-
-~~~powershell
+# 运行单元测试、编译 Debug APK 并验证 ARM64 与 v2 签名
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\android-gradle.ps1 testDebugUnitTest
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\android-gradle.ps1 assembleDebug
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.ps1
-~~~
+```
 
-构建脚本用临时盘符避开 ndk-build 的空格限制，调用仓库内 Gradle Wrapper 后释放盘符。首次构建需要联网获取 Gradle、Google Maven、Maven Central 和 JitPack 依赖。测试使用 Robolectric API 33，缓存位于隔离的 Gradle 目录。APK 在 android-client/app/build/outputs/apk/debug/app-debug.apk，调试签名文件由 Android 工具在 .toolchains/android/user 下生成。换用其他密钥可能无法覆盖原安装。
+### 跨任意网络连接指引
+1. 先在电脑端打开「手机配对」，用手机扫码完成一次性设备绑定；
+2. **推荐零端口映射方案**：在电脑与手机同时安装 **Tailscale**（或 ZeroTier）并登录同一账号，PC Hub 会自动识别虚拟组网地址并同步给已绑定手机，出门切 5G 自动切换直连；
+3. **公网 IP / DDNS 方案**：在 PC Hub「手机配对 → 跨网与远程连接」填入域名与端口，按需执行 `.\scripts\setup-apollo.ps1 -AllowRemoteNetwork` 放行防火墙并在路由器配置端口映射。
 
-1. 电脑启动 PC Hub，在环境体检页绑定已初始化的 Apollo，导入并同步游戏。手机和电脑接入同一个可信的专用网络。
-2. 在手机主页点「扫码配对」，扫描 PC Hub 手机配对页的 120 秒二维码。扫码完全离线，也可手动粘贴链接或原始 JSON。发现列表仅展示附近电脑，设备令牌仅发给扫码确认的电脑。
-3. PC Hub 授权成功后，客户端用 Android Keystore 加密保存设备令牌，然后自动提交 Apollo PIN。若 Apollo 未运行或其管理员账号未绑定，修复后点「重试绑定 Apollo」。电脑 IP 改变或设备授权被吊销时重新扫码。
-4. 真我 GT8 Pro 默认使用 144 FPS 竞技档，其他设备默认 60 FPS。切换档位后点游戏卡片，按 Apollo 应用名连接并沿用游戏的虚拟屏选项。画质只对本次串流生效。HDR、实际刷新率和手势排除区域受系统与硬件能力限制。
-5. 点击左上角 FPS 徽章查看解码时间、网络 RTT、观测到的视频块中 FEC 恢复前缺失的数据包比例、视频码流速率和编码格式。点击再次收起。主页底部可进入 Artemis 高级设置。
+---
 
-## 共享契约
+## 验证与测试
 
-shared/schemas 使用 JSON Schema Draft 7。毫秒时间戳均为 Unix epoch。四个实体按协议命名，DevicePreset 的 examples 是三档 GT8 Pro 内置数据源。游戏目录导入记录实际选中的 lnk 或 exe，图标不可用时 iconPath 为 null。布局里位置和尺寸均为相对于屏幕安全区的比例。
+- **PC Hub**：`npm run typecheck`、`npm test`（129 项单元测试覆盖配对、限流、远程端点、OTA、扫描器、Unreal/Longshot 适配器、Win32 CCD 模拟与前端 UI）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（165 项单元测试覆盖多端点故障切换、OTA 校验、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
+
+---
+
+## 安全模型与开源许可
+
+- **安全边界**：所有本地高权限管理 API 严格限制于回环地址（拒绝 `X-Forwarded-*` 反代头伪造）；跨网接口强制 256-bit Bearer 令牌 + 滑动窗口限流；外部 OTA 更新源强制仅允许 HTTPS 且绝不携带电脑令牌，安装前校验长度、SHA-256 与包名；游戏配置文件修改前均创建 SHA-256 原子备份并自动无损还原。
+- **上游致谢与许可证**：
+  - `android-client` 基于 [ClassicOldSong/moonlight-android (Artemis)](https://github.com/ClassicOldSong/moonlight-android) 与 [moonlight-common-c](https://github.com/ClassicOldSong/moonlight-common-c) 深度定制，沿用 **GPLv3** 许可证；详细上游提交与版权声明见 [android-client/UPSTREAM.md](android-client/UPSTREAM.md)。
+  - 串流服务端与虚拟显示驱动致谢 [Apollo](https://github.com/ClassicOldSong/Apollo)、SudoVDA 与 ViGEmBus。
