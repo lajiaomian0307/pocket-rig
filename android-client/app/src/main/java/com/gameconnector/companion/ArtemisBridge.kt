@@ -26,8 +26,9 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
     private val identity by lazy { IdentityManager(context).uniqueId }
     private fun HostSession.address() =
         ComputerDetails.AddressTuple(activeEndpoint.address, activeEndpoint.apolloPort)
+    private val HostSession.isP2p get() = activeEndpoint.kind == EndpointKind.P2P
     private fun HostSession.http(cert: X509Certificate? = null) =
-        NvHTTP(address(), 0, identity, cert, PlatformBinding.getCryptoProvider(context))
+        NvHTTP(address(), if (isP2p) 47984 else 0, identity, cert, PlatformBinding.getCryptoProvider(context))
 
     private fun <T> database(block: (ComputerDatabaseManager) -> T): T {
         val db = ComputerDatabaseManager(context)
@@ -115,9 +116,7 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
             putExtra("gc.gameName", game.name)
             putExtra("gc.hasIcon", game.hasIcon)
             putExtra("gc.defaultLayout", game.defaultLayoutId)
-            putExtra(Game.EXTRA_HOST, host.activeEndpoint.address)
-            putExtra(Game.EXTRA_PORT, host.activeEndpoint.apolloPort)
-            putExtra(Game.EXTRA_HTTPS_PORT, pc.httpsPort)
+            StreamProfile.attachEndpoint(this, host.activeEndpoint, pc.httpsPort)
             putExtra(Game.EXTRA_UNIQUEID, identity)
             putExtra(Game.EXTRA_PC_UUID, pc.uuid)
             putExtra(Game.EXTRA_PC_NAME, pc.name)

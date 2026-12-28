@@ -13,7 +13,7 @@ import java.io.StringReader
 class PairQr(val hostId: String, val hostName: String, val ips: List<String>,
              val companionPort: Int, val apolloHttpPort: Int, val pairToken: String, val expiresAt: Long,
              val endpoints: List<HostEndpoint> = ips.mapNotNull { HostEndpoint.legacy(it, companionPort, apolloHttpPort) },
-             val tlsCertSha256: String? = null)
+             val tlsCertSha256: String? = null, val p2p: P2pDescriptor? = null)
 
 internal fun JsonObject.string(key: String) = get(key).asJsonPrimitive.run {
     require(isString && asString.isNotBlank()); asString
@@ -39,7 +39,7 @@ object QrPairParser {
     private val label = Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
     private val numeric = Regex("(?i)(?:[0-9]+|0x[0-9a-f]+)")
 
-    private fun ipv4(host: String): List<Int>? {
+    internal fun ipv4(host: String): List<Int>? {
         val parts = host.split('.')
         if (parts.size != 4) return null
         return parts.map { part ->
@@ -68,17 +68,19 @@ object QrPairParser {
         reader.beginArray()
         while (reader.hasNext()) {
             require(size() < 32)
-            reader.beginObject()
-            val endpoint = JsonObject()
-            while (reader.hasNext()) {
-                val key = reader.nextName()
-                require(!endpoint.has(key))
-                endpoint.add(key, JsonParser.parseReader(reader))
-            }
-            reader.endObject()
-            add(endpoint)
+            add(readObject(reader))
         }
         reader.endArray()
+    }
+
+    private fun readObject(reader: JsonReader) = JsonObject().apply {
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(!has(key))
+            add(key, JsonParser.parseReader(reader))
+        }
+        reader.endObject()
     }
 
     fun parse(input: String, now: Long = System.currentTimeMillis()): PairQr {
@@ -98,8 +100,12 @@ object QrPairParser {
                 reader.beginObject()
                 while (reader.hasNext()) {
                     val key = reader.nextName()
-                    require((key in fields || key == "endpoints" || key == "tlsCertSha256") && !obj.has(key))
-                    obj.add(key, if (key == "endpoints") readEndpoints(reader) else JsonParser.parseReader(reader))
+                    require((key in fields || key in setOf("endpoints", "tlsCertSha256", "p2p")) && !obj.has(key))
+                    obj.add(key, when (key) {
+                        "endpoints" -> readEndpoints(reader)
+                        "p2p" -> readObject(reader)
+                        else -> JsonParser.parseReader(reader)
+                    })
                 }
                 reader.endObject()
                 require(reader.peek() == JsonToken.END_DOCUMENT)
@@ -114,11 +120,13 @@ object QrPairParser {
             val advertised = obj.getAsJsonArray("endpoints")?.let { HostEndpoint.fromArray(it) }.orEmpty()
             val endpoints = (advertised + ips.filter { ip -> advertised.none { it.address == ip } }
                 .mapNotNull { HostEndpoint.legacy(it, port, apolloPort) }).sortedBy { it.kind }
-            require(endpoints.isNotEmpty())
+            val pin = obj.readTlsFingerprint()
+            val p2p = obj.getAsJsonObject("p2p")?.let(P2pDescriptor::fromJson)
+            require(endpoints.isNotEmpty() || (p2p != null && pin != null))
             val expiry = obj["expiresAt"].asJsonPrimitive
             require(expiry.isNumber)
             PairQr(obj.string("hostId"), obj.string("hostName"), ips, port,
-                apolloPort, obj.string("pairToken"), expiry.asString.toLong(), endpoints, obj.readTlsFingerprint()).also {
+                apolloPort, obj.string("pairToken"), expiry.asString.toLong(), endpoints, pin, p2p).also {
                 require(hostPattern.matches(it.hostId) && it.hostName.length <= 255)
                 require(it.companionPort in 1..65535 && it.apolloHttpPort in 1..65535)
                 require(token.matches(it.pairToken))

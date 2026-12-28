@@ -445,7 +445,7 @@ class HomeActivity : AppCompatActivity() {
                 apolloCheck?.status == "ok" -> "引擎就绪"
                 else -> "主机在线"
             }
-            hostMetaText.text = listOfNotNull(pc.ip.takeUnless { state.connected },
+            hostMetaText.text = listOfNotNull(pc.ip.takeUnless { state.connected || it == "127.0.0.1" },
                 state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
                 state.telemetry?.gpuName?.let { name ->
                     state.telemetry.gpuTempC?.let { "$name $it°C" } ?: name

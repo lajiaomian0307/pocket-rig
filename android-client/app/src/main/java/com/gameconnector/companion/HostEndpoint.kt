@@ -4,7 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import java.util.Locale
 
-enum class EndpointKind { LAN, VPN, REMOTE }
+enum class EndpointKind { LAN, VPN, P2P, REMOTE }
 
 data class HostEndpoint(
     val address: String,
@@ -14,9 +14,10 @@ data class HostEndpoint(
     val kind: EndpointKind
 ) {
     init {
-        require(QrPairParser.validHost(address) && companionPort in 1..65535 && apolloPort in 1..65535)
+        require(if (kind == EndpointKind.P2P) address == "127.0.0.1" && apolloPort == 47989 else QrPairParser.validHost(address))
+        require(companionPort in 1..65535 && apolloPort in 1..65535)
         require(scheme == "http" || scheme == "https")
-        require(kind != EndpointKind.REMOTE || scheme == "https")
+        require((kind != EndpointKind.REMOTE && kind != EndpointKind.P2P) || scheme == "https")
     }
 
     internal val origin get() = "$scheme://$address:$companionPort"
@@ -30,11 +31,15 @@ data class HostEndpoint(
     }
 
     companion object {
+        internal fun p2p(companionPort: Int = 19528) =
+            HostEndpoint("127.0.0.1", companionPort, 47989, "https", EndpointKind.P2P)
+
         private val fields = setOf("address", "companionPort", "apolloPort", "scheme", "kind")
 
         internal fun fromJson(value: JsonObject): HostEndpoint {
             require(value.keySet() == fields)
             val kind = EndpointKind.entries.first { it.name.lowercase(Locale.ROOT) == value.string("kind") }
+            require(kind != EndpointKind.P2P)
             return HostEndpoint(value.string("address").lowercase(Locale.ROOT), value.number("companionPort"),
                 value.number("apolloPort"), value.string("scheme"), kind)
         }

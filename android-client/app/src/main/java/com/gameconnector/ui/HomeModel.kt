@@ -49,7 +49,8 @@ internal sealed interface UpdateUi {
 }
 
 class HomeModel(private val app: Application) : AndroidViewModel(app) {
-    private val api = CompanionClient()
+    private val api = CompanionClient(p2pTunnel = EmbeddedP2pTunnel.shared(app))
+    private val deviceId by lazy { IdentityManager(app).uniqueId }
     private val sessions = DeviceCredentialStore(app)
     private val artemis = ArtemisBridge(app)
     private val name = runCatching { Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
@@ -117,7 +118,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         val qr = try { QrPairParser.parse(raw) } catch (e: IllegalArgumentException) {
             throw HubFailure(400, e.message.orEmpty())
         }
-        val result = pairing.claim(qr, IdentityManager(app).uniqueId, Build.MODEL, ::stage)
+        val result = pairing.claim(qr, deviceId, Build.MODEL, ::stage)
         load(result.session, result.warning)
     }
 
@@ -139,7 +140,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun connect(host: HostSession): HostSession {
-        val connected = api.connect(host)
+        val connected = api.connect(host, deviceId)
         if (connected !== host) sessions.save(connected)
         return connected
     }
@@ -185,7 +186,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         updateCheck = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val connected = snapshot.host?.takeIf { snapshot.connected }
-                val host = if (manual && connected == null) snapshot.host?.let { runCatching { api.connect(it) }.getOrNull() }
+                val host = if (manual && connected == null) snapshot.host?.let { runCatching { api.connect(it, deviceId) }.getOrNull() }
                     else connected
                 updater.check(host, manual)
             }
@@ -202,7 +203,7 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) {
-                    val resolved = if (manifest.apk is ApkSource.Hub && host?.hostId == manifest.apk.hostId) api.connect(host)
+                    val resolved = if (manifest.apk is ApkSource.Hub && host?.hostId == manifest.apk.hostId) api.connect(host, deviceId)
                         else null
                     updater.download(manifest, resolved, download) { bytes, total ->
                         updateState.update { if (it is UpdateUi.Downloading) UpdateUi.Downloading(bytes, total) else it }

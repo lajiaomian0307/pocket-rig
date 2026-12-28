@@ -18,8 +18,8 @@ android {
         resValue 'string', 'obtainium_app_url', 'https://github.com/ClassicOldSong/moonlight-android'
         targetSdk 34
 
-        versionName "20.3.1"
-        versionCode = 59
+        versionName "20.4.0"
+        versionCode = 60
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
@@ -54,6 +54,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols.add('**/libeasytier_core.so')
+        }
         resources {
             pickFirsts.add('META-INF/versions/9/OSGI-INF/MANIFEST.MF')
         }

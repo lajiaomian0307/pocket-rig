@@ -23,6 +23,7 @@ class DeviceCredentialStore internal constructor(context: Context, private val t
     constructor(context: Context) : this(context, null)
 
     private val file = AtomicFile(File(context.noBackupFilesDir, "hub.bin"))
+    private val tunnel by lazy { EmbeddedP2pTunnel.shared(context.applicationContext) }
     private val alias = "com.gameconnector.companion.v1"
 
     private fun key(): SecretKey {
@@ -40,15 +41,18 @@ class DeviceCredentialStore internal constructor(context: Context, private val t
     @Synchronized override fun save(s: HostSession) {
         val bytes = JsonObject().apply {
             addProperty("hostId", s.hostId)
-            addProperty("ip", s.ip)
-            addProperty("port", s.port)
-            addProperty("apolloPort", s.apolloPort)
+            if (s.activeEndpoint.kind != EndpointKind.P2P) {
+                addProperty("ip", s.ip)
+                addProperty("port", s.port)
+                addProperty("apolloPort", s.apolloPort)
+                add("activeEndpoint", s.activeEndpoint.toJson())
+            }
             addProperty("name", s.name)
             addProperty("token", s.deviceToken)
             s.tlsCertSha256?.let { addProperty("tlsCertSha256", it) }
             s.apolloId?.let { addProperty("apolloId", it) }
             add("endpoints", JsonArray().apply { s.knownEndpoints.forEach { add(it.toJson()) } })
-            add("activeEndpoint", s.activeEndpoint.toJson())
+            s.p2p?.let { add("p2p", it.toJson()) }
             s.customEndpoint?.let { add("customEndpoint", it.toJson()) }
         }.toString().toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -82,10 +86,18 @@ class DeviceCredentialStore internal constructor(context: Context, private val t
                     HostEndpoint.fromArray(endpoints, dropLegacyRemote = true)
                 }
                 val custom = getAsJsonObject("customEndpoint")?.let(HostEndpoint::migrated)
-                val active = getAsJsonObject("activeEndpoint")?.let(HostEndpoint::migrated)
-                    ?: (known + listOfNotNull(custom)).minByOrNull { it.kind } ?: return null
-                HostSession(string("hostId"), string("name"), known.ifEmpty { listOf(active) },
-                    active, string("token"), apolloId, custom, readTlsFingerprint())
+                val p2p = getAsJsonObject("p2p")?.let(P2pDescriptor::fromJson)
+                val pin = readTlsFingerprint()
+                // Gameplay reads hub.bin too. Reuse only a live, verified forward for this room.
+                val active = getAsJsonObject("activeEndpoint")
+                    ?.takeUnless { p2p != null && it.string("kind") == "p2p" }
+                    ?.let(HostEndpoint::migrated)
+                    ?: p2p?.let { tunnel.activeEndpointFor(it) }
+                    ?: (known + listOfNotNull(custom)).minByOrNull { it.kind }
+                    ?: if (p2p != null && pin != null) HostEndpoint.p2p() else return null
+                val routes = if (p2p == null && known.isEmpty()) listOf(active) else known
+                HostSession(string("hostId"), string("name"), routes, active, string("token"),
+                    apolloId, custom, pin, p2p)
             }
         } finally { bytes.fill(0) }
     }

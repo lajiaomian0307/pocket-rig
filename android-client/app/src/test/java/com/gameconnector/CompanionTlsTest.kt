@@ -53,6 +53,38 @@ class CompanionTlsTest {
     private fun MockWebServer.health() =
         enqueue(MockResponse().setBody("""{"status":"ok","hostId":"$hostId"}"""))
 
+    @Test fun p2pOnlyClaimAndAllPingSamplesUsePinnedLoopbackTls() {
+        server().use { server ->
+            val local = HostEndpoint.p2p(server.port)
+            val tunnel = TestTunnel(local)
+            val client = CompanionClient(transport, tunnel)
+            val raw = payload(System.currentTimeMillis() + 100_000).replace("\"$ip\"", "").dropLast(1) +
+                ""","endpoints":[],"p2p":${descriptor.toJson()},"tlsCertSha256":"$pin"}"""
+            server.health()
+            server.enqueue(MockResponse().setBody("""{"deviceToken":"$secret",
+                "hostInfo":{"hostId":"$hostId","hostName":"PC","companionPort":19527,"endpoints":[],"tlsCertSha256":"$pin"},
+                "apolloHost":{"apolloHttpPort":47989,"endpoints":[]}}"""))
+            val paired = client.claim(QrPairParser.parse(raw), "phone", "Phone", "Test")
+            assertEquals(local, paired.activeEndpoint)
+            assertTrue(paired.knownEndpoints.isEmpty())
+            assertEquals(descriptor, paired.p2p)
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            assertEquals("/api/v1/pair/claim", server.takeRequest().path)
+            server.health()
+            repeat(3) { server.enqueue(MockResponse().setBody("""{"ok":true,"serverTimeMs":1}""")) }
+            assertTrue(client.ping(paired).medianMs > 0)
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            repeat(3) {
+                val request = server.takeRequest()
+                assertEquals("/api/v1/network/ping", request.path)
+                assertEquals("Bearer $secret", request.getHeader("Authorization"))
+            }
+            val wrong = QrPairParser.parse(raw.replace(pin, "00".repeat(32)))
+            assertThrows(IOException::class.java) { client.claim(wrong, "phone", "Phone", "Test") }
+            assertEquals(6, server.requestCount)
+        }
+    }
+
     @Test fun matchingSelfSignedPinAllowsRemoteClaimAndBearerRequestsDespiteDifferentHostname() {
         server().use { server ->
             val endpoint = endpoint(server)

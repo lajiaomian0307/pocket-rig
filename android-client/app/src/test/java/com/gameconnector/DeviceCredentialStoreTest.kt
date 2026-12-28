@@ -10,6 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
@@ -23,6 +24,49 @@ class DeviceCredentialStoreTest {
     private fun writeEncrypted(json: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
         file.writeBytes(cipher.iv + cipher.doFinal(json.toByteArray()))
+    }
+
+    @Test fun encryptsDescriptorAndNeverStoresLoopbackOrEphemeralPort() {
+        val store = DeviceCredentialStore(app) { key }
+        val pin = "d0".repeat(32)
+        val local = HostEndpoint.p2p(59123)
+        val session = HostSession(hostId, "PC", listOf(local, vpn, session().activeEndpoint), local,
+            secret, tlsCertSha256 = pin, p2p = descriptor)
+        store.save(session.bound("apollo").withCustomEndpoint(vpn))
+        val data = file.readBytes()
+        assertFalse(data.decodeToString().contains(descriptor.networkSecret))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, 12))
+        val plaintext = cipher.doFinal(data, 12, data.size - 12).decodeToString()
+        assertFalse(plaintext.contains("127.0.0.1"))
+        assertFalse(plaintext.contains("59123"))
+        val restored = requireNotNull(store.read())
+        assertEquals(descriptor, restored.p2p)
+        assertEquals(descriptor, restored.connected(vpn).p2p)
+        assertEquals(EndpointKind.LAN, restored.activeEndpoint.kind)
+        assertEquals("apollo", restored.apolloId)
+        assertEquals(pin, restored.tlsCertSha256)
+        assertEquals(vpn, restored.customEndpoint)
+        assertTrue(restored.knownEndpoints.none { it.kind == EndpointKind.P2P })
+    }
+
+    @Test fun restoresP2pOnlySessionsAndExistingV101WithoutDescriptor() {
+        val store = DeviceCredentialStore(app) { key }
+        val pin = "bb".repeat(32)
+        val route = session().activeEndpoint.toJson()
+        writeEncrypted("""{"hostId":"$hostId","name":"PC","token":"$secret","tlsCertSha256":"$pin",
+            "endpoints":[$route],"activeEndpoint":$route}""")
+        val legacy = requireNotNull(store.read())
+        assertNull(legacy.p2p)
+        assertEquals(pin, legacy.tlsCertSha256)
+        assertEquals(ip, legacy.ip)
+        store.save(HostSession(hostId, "PC", emptyList(), HostEndpoint.p2p(59123), secret,
+            tlsCertSha256 = pin, p2p = descriptor))
+        val restored = requireNotNull(store.read())
+        assertTrue(restored.knownEndpoints.isEmpty())
+        assertEquals(HostEndpoint.p2p(), restored.activeEndpoint)
+        assertEquals(descriptor, restored.p2p)
+        assertEquals(descriptor, restored.withCustomEndpoint(vpn).connected(vpn).withCustomEndpoint(null).p2p)
     }
 
     @Test fun dropsLegacyRemoteHttpFromKnownActiveAndCustomEntries() {

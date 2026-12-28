@@ -1,12 +1,27 @@
 package com.gameconnector.display
 
 import android.content.Intent
+import com.gameconnector.companion.EndpointKind
+import com.gameconnector.companion.HostEndpoint
+import com.limelight.Game
 import com.limelight.preferences.PreferenceConfiguration
 
 object StreamProfile {
     private const val KEY = "com.gameconnector.quality"
     private const val KEY_SCALE = "com.gameconnector.scale_mode"
     private const val KEY_ASPECT = "com.gameconnector.aspect_mode"
+    private const val KEY_P2P = "gc.p2p"
+    internal const val WAN_BITRATE_MBPS = 35
+
+    internal fun attachEndpoint(intent: Intent, endpoint: HostEndpoint, httpsPort: Int) {
+        val p2p = endpoint.kind == EndpointKind.P2P
+        intent.putExtra(Game.EXTRA_HOST, endpoint.address)
+        intent.putExtra(Game.EXTRA_PORT, endpoint.apolloPort)
+        intent.putExtra(Game.EXTRA_HTTPS_PORT, if (p2p) 47984 else httpsPort)
+        intent.putExtra(KEY_P2P, p2p)
+    }
+
+    internal fun usesP2p(intent: Intent) = intent.getBooleanExtra(KEY_P2P, false)
 
     fun attach(intent: Intent, preset: QualityPreset) {
         intent.putExtra(KEY, intArrayOf(preset.width, preset.height, preset.fps, preset.bitrateMbps,

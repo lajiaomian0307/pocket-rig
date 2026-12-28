@@ -10,6 +10,24 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
+
+internal class TestTunnel(private val local: HostEndpoint = HostEndpoint.p2p()) : P2pTunnel {
+    val starts = mutableListOf<Pair<P2pDescriptor, String>>()
+    var stops = 0
+    private var active: HostEndpoint? = null
+    override fun ensureStarted(descriptor: P2pDescriptor, deviceId: String, verifyReady: (HostEndpoint) -> Boolean): HostEndpoint? {
+        starts.add(descriptor to deviceId)
+        active = local.takeIf(verifyReady)
+        return active
+    }
+    override fun activeEndpoint() = active
+    override fun stop() {
+        stops++
+        active = null
+    }
+    override fun isBinaryAvailable() = true
+}
 
 class CompanionClientTest {
     private val server = MockWebServer().apply { start() }
@@ -34,6 +52,106 @@ class CompanionClientTest {
         respond("""{"status":"ok","hostId":"$hostId"}""")
     }
     private fun claim() = api.claim(qr, "phone", "客厅手机", "GT8")
+
+    @Test fun failsOverInPriorityOrderAndResyncsRotatedRoomOnReturningToLan() {
+        val lan = session().activeEndpoint
+        val vpn = HostEndpoint("100.64.0.1", 19527, 47989, "http", EndpointKind.VPN)
+        val remote = HostEndpoint("home.example", 443, 47989, "https", EndpointKind.REMOTE)
+        val local = HostEndpoint.p2p()
+        val initial = HostSession(hostId, "PC", listOf(remote, vpn, lan), remote, secret,
+            tlsCertSha256 = "33".repeat(32), p2p = descriptor)
+        val tunnel = TestTunnel()
+        val visits = mutableListOf<String>()
+        val rotated = descriptor.copy(networkSecret = "ef".repeat(32))
+        var reachable = remote
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/health")) {
+                visits.add(req.url.host)
+                assertNull(req.header("Authorization"))
+                val id = if (req.url.host == reachable.address) hostId else "wrong"
+                reply(req, """{"status":"ok","hostId":"$id"}""")
+            } else {
+                assertEquals(reachable.address, req.url.host)
+                assertEquals("/api/v1/network/endpoints", req.url.encodedPath)
+                assertEquals("Bearer $secret", req.header("Authorization"))
+                val room = if (reachable == lan) rotated else descriptor
+                reply(req, """{"hostId":"$hostId","endpoints":[],"p2p":${room.toJson()}}""")
+            }
+        }.build(), tunnel)
+        val onRemote = client.connect(initial, "phone")
+        assertEquals(remote, onRemote.activeEndpoint)
+        assertEquals(listOf(ip, vpn.address, local.address, remote.address), visits)
+        visits.clear()
+        reachable = local
+        val onP2p = client.connect(onRemote, "phone")
+        assertEquals(local, onP2p.activeEndpoint)
+        assertEquals(listOf(ip, vpn.address, local.address), visits)
+        assertEquals(descriptor to "phone", tunnel.starts.last())
+        assertEquals(0, tunnel.stops)
+        visits.clear()
+        reachable = lan
+        val home = client.connect(onP2p, "phone")
+        assertEquals(listOf(ip), visits)
+        assertEquals(lan, home.activeEndpoint)
+        assertEquals(rotated, home.p2p)
+        assertEquals(1, tunnel.stops)
+        visits.clear()
+        reachable = vpn
+        assertEquals(vpn, client.connect(home, "phone").activeEndpoint)
+        assertEquals(listOf(ip, vpn.address), visits)
+        assertEquals(2, tunnel.stops)
+        reachable = local
+        assertEquals(local, client.reensureP2p(home, "phone"))
+        assertEquals(rotated to "phone", tunnel.starts.last())
+    }
+
+    @Test fun claimUsesP2pBeforeRemoteAndAcceptsOnlyTheMatchingAdvertisedPin() {
+        val pin = "bb".repeat(32)
+        val remote = HostEndpoint("public.example", 443, 47989, "https", EndpointKind.REMOTE)
+        val qr = PairQr(hostId, "PC", listOf(ip), 19527, 47989, token, System.currentTimeMillis() + 100_000,
+            listOf(remote, session().activeEndpoint), pin, descriptor)
+        val tunnel = TestTunnel()
+        val visits = mutableListOf<String>()
+        val updated = descriptor.copy(networkName = "pr-" + "01".repeat(12))
+        var responsePin = pin
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            visits.add(req.url.host)
+            if (req.url.host == ip) throw IOException()
+            assertTrue(req.url.isHttps)
+            assertEquals("127.0.0.1", req.url.host)
+            assertNull(req.header("Authorization"))
+            if (req.url.encodedPath.endsWith("/health")) {
+                reply(req, """{"status":"ok","hostId":"$hostId"}""")
+            } else {
+                assertEquals("/api/v1/pair/claim", req.url.encodedPath)
+                reply(req, """{"deviceToken":"$secret","hostInfo":{"hostId":"$hostId","hostName":"PC",
+                    "ips":[],"endpoints":[],"companionPort":19527,"tlsCertSha256":"$responsePin","p2p":${updated.toJson()}},
+                    "apolloHost":{"ips":[],"endpoints":[],"apolloHttpPort":47989}}""")
+            }
+        }.build(), tunnel)
+        val paired = client.claim(qr, "phone", "Phone", "Model")
+        assertEquals(listOf(ip, "127.0.0.1", "127.0.0.1"), visits)
+        assertEquals(HostEndpoint.p2p(), paired.activeEndpoint)
+        assertEquals(updated, paired.p2p)
+        assertTrue(paired.knownEndpoints.none { it.kind == EndpointKind.P2P })
+        responsePin = "aa".repeat(32)
+        assertThrows(IllegalArgumentException::class.java) { client.claim(qr, "phone", "Phone", "Model") }
+        assertNull(tunnel.activeEndpoint())
+        assertEquals(1, tunnel.stops)
+    }
+
+    @Test fun legacySessionLearnsP2pAndPinFromAuthorizedSyncOnly() {
+        val pin = "cc".repeat(32)
+        respond("""{"hostId":"$hostId","endpoints":[],"tlsCertSha256":"$pin","p2p":${descriptor.toJson()}}""")
+        val updated = api.connect(session())
+        assertEquals(pin, updated.tlsCertSha256)
+        assertEquals(descriptor, updated.p2p)
+        assertEquals("Bearer $secret", server.takeRequest().getHeader("Authorization"))
+        respond("""{"hostId":"other","endpoints":[],"tlsCertSha256":"$pin","p2p":${descriptor.toJson()}}""")
+        assertNull(api.connect(session()).p2p)
+    }
     @Test fun probesThreeAuthenticatedSamplesAndDecodesOptionalGpu() {
         repeat(3) { respond("""{"ok":true,"serverTimeMs":77}""") }
         val result = api.ping(session())

@@ -1,8 +1,10 @@
 package com.gameconnector
 
 import android.content.Intent
+import com.gameconnector.companion.HostEndpoint
 import com.gameconnector.display.*
 import com.gameconnector.gamepad.*
+import com.limelight.Game
 import com.limelight.preferences.PreferenceConfiguration
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,6 +17,25 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class Wave2ProfileTest {
     private val device = DeviceCapabilities(3136, 1440, listOf(60, 90, 120, 144), true)
+
+    @Test fun p2pLaunchKeepsLocalApolloPortsAndWanRateAcrossRetryIntent() {
+        val endpoint = HostEndpoint.p2p(53000)
+        val launch = Intent()
+        StreamProfile.attachEndpoint(launch, endpoint, 48984)
+        StreamProfile.attach(launch, StreamPerformanceConfig().resolve(device, endpoint.kind))
+        val retry = Intent(launch)
+        assertTrue(StreamProfile.usesP2p(retry))
+        assertEquals("127.0.0.1", retry.getStringExtra(Game.EXTRA_HOST))
+        assertEquals(47989, retry.getIntExtra(Game.EXTRA_PORT, 0))
+        assertEquals(47984, retry.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+        val config = PreferenceConfiguration()
+        assertTrue(StreamProfile.apply(retry, config))
+        assertEquals(35000, config.bitrate)
+        assertEquals(35000, config.meteredBitrate)
+        StreamProfile.attachEndpoint(retry, session().activeEndpoint, 48984)
+        assertFalse(StreamProfile.usesP2p(retry))
+        assertEquals(48984, retry.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+    }
 
     @Test fun streamIntentAppliesCodecPacingHdrAudioAndManualBitrate() {
         val default = StreamPerformanceConfig()

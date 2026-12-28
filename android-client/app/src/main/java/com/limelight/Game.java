@@ -4512,6 +4512,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private void retryConnectorStream() {
         if (!reconnectPending || !connectorForeground || isFinishing() || exiting) return;
+        reconnectBanner.removeCallbacks(reconnectTask);
+        prepareConnectorRetry(this::restartConnectorStream, this::cancelConnectorReconnect);
+    }
+
+    protected void prepareConnectorRetry(Runnable ready, Runnable failed) {
+        ready.run();
+    }
+
+    private void restartConnectorStream() {
+        if (!reconnectPending || !connectorForeground || isFinishing() || exiting) return;
         reconnectPending = false;
         exiting = true;
         Intent retry = new Intent(getIntent()).putExtra("gc.reconnectAttempt", true);

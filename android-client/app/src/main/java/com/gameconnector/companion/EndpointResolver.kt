@@ -14,6 +14,7 @@ class EndpointResolver(private val probe: (HostEndpoint, Long) -> String) {
         val timeoutMs = when (endpoint.kind) {
             EndpointKind.LAN -> 1500L
             EndpointKind.VPN -> 2500L
+            EndpointKind.P2P -> 1500L
             EndpointKind.REMOTE -> 4000L
         }
         return runCatching { probe(endpoint, timeoutMs) == hostId }.getOrDefault(false)

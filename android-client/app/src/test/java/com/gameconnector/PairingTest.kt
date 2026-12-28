@@ -15,6 +15,34 @@ internal fun session() = HostSession(hostId, "客厅 PC", ip, 19527, 47989, secr
 
 class QrPairParserTest {
     private val json = payload(120_100)
+    @Test fun acceptsLanAndPinnedP2pOnlyAndRejectsMalformedOrRepeatedDescriptorFields() {
+        val pin = "cd".repeat(32)
+        val extended = json.dropLast(1) + ""","endpoints":[],"p2p":${descriptor.toJson()},"tlsCertSha256":"$pin"}"""
+        assertEquals(descriptor, QrPairParser.parse(extended, 100).p2p)
+        assertEquals(ip, QrPairParser.parse(extended, 100).endpoints.single().address)
+        val p2pOnly = extended.replace("\"$ip\"", "")
+        val qr = QrPairParser.parse(p2pOnly, 100)
+        assertTrue(qr.endpoints.isEmpty())
+        assertEquals(pin, qr.tlsCertSha256)
+        assertEquals(descriptor, qr.p2p)
+        reject(p2pOnly.replace(""","tlsCertSha256":"$pin"""", ""))
+        reject(extended.replace("relay.example", "127.0.0.1"))
+        reject(extended.replace("\"provider\":", "\"provider\":\"easytier\",\"provider\":"))
+        reject(extended.replace(descriptor.toJson().toString(), "null"))
+    }
+
+    @Test fun loopbackAndP2pKindAreReservedForLocallySynthesizedHttpsEndpoints() {
+        val local = HostEndpoint.p2p()
+        assertEquals(EndpointKind.P2P, local.kind)
+        assertThrows(IllegalArgumentException::class.java) { local.copy(scheme = "http") }
+        assertThrows(IllegalArgumentException::class.java) { local.copy(address = ip) }
+        EndpointKind.entries.filter { it != EndpointKind.P2P }.forEach { kind ->
+            assertThrows(IllegalArgumentException::class.java) { local.copy(kind = kind) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { HostEndpoint.fromJson(local.toJson()) }
+        reject(json.dropLast(1) + ""","endpoints":[${local.toJson()}]}""")
+    }
+
     @Test fun offlineQrRoundTrip() {
         val uri = "gc://pair?d=" + json.encodeUtf8().base64Url().trimEnd('=')
         val pixels = com.google.zxing.qrcode.QRCodeWriter().encode(
