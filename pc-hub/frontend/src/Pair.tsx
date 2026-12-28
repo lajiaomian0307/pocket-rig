@@ -12,7 +12,7 @@ const apkSources = { hosted: '手动托管', release: 'Release 构建', debug: '
 export function RemoteSettings({ status, busy, save }: {
   status: RemoteStatus; busy: boolean; save: (config: RemoteConfig) => void
 }) {
-  const { config, endpoints, requiredPorts } = status
+  const { config, endpoints, requiredPorts, tlsPort, tlsCertSha256 } = status
   return <>
     {endpoints.length ? <ul className="endpoint-list">
       {endpoints.map(endpoint => <li key={JSON.stringify(endpoint)}>
@@ -29,7 +29,7 @@ export function RemoteSettings({ status, busy, save }: {
         enabled: fields.has('enabled'), remoteHost: String(fields.get('remoteHost')),
         remoteCompanionPort: Number(fields.get('remoteCompanionPort')),
         remoteApolloPort: Number(fields.get('remoteApolloPort')),
-        remoteScheme: fields.get('remoteScheme') === 'https' ? 'https' : 'http', updateFeedUrl: config.updateFeedUrl,
+        remoteScheme: 'https', updateFeedUrl: config.updateFeedUrl,
       })
     }}>
       <label className="remote-enable"><input name="enabled" type="checkbox" defaultChecked={config.enabled}/>在二维码中提供远程地址</label>
@@ -39,11 +39,10 @@ export function RemoteSettings({ status, busy, save }: {
       <div className="remote-ports">
         <label>Companion 外部端口<input name="remoteCompanionPort" type="number" required min={1} max={65535} defaultValue={config.remoteCompanionPort}/></label>
         <label>Apollo 外部端口<input name="remoteApolloPort" type="number" required min={1} max={65535} defaultValue={config.remoteApolloPort}/></label>
-        <label>Companion 协议<select name="remoteScheme" defaultValue={config.remoteScheme}>
-          <option value="http">HTTP</option><option value="https">HTTPS</option>
-        </select></label>
       </div>
-      <p>公网连接请使用 HTTPS 代理，保留原始 Host 并设置转发头。可信 LAN 或 VPN 可使用 HTTP。</p>
+      <p>优先使用 Tailscale 或 ZeroTier。公网连接请将 Companion 的外部端口映射到本机 HTTPS 端口{tlsPort ? ` ${tlsPort}` : '（当前未启用）'}，并使用支持证书固定的手机端扫码。</p>
+      {tlsCertSha256 && <p>本机 TLS 证书 SHA-256 <code title={tlsCertSha256}>{tlsCertSha256.slice(0, 16)}…</code></p>}
+      {config.remoteHost && config.remoteScheme === 'http' && <p className="warn">原有远程 HTTP 地址已暂停发布。确认 HTTPS 端口后保存。</p>}
       <div><button className="primary" disabled={busy}>保存并更新二维码</button></div>
     </form>
     <details className="remote-checklist">
@@ -68,10 +67,11 @@ export function UpdateSettings({ manifest, busy, refresh, save }: {
     <form onSubmit={e => {
       e.preventDefault()
       const fields = new FormData(e.currentTarget)
-      save({ releaseNotes: String(fields.get('releaseNotes')), externalFeedUrl: String(fields.get('externalFeedUrl')) })
+      const externalFeedUrl = String(fields.get('externalFeedUrl')).trim()
+      save({ releaseNotes: String(fields.get('releaseNotes')), externalFeedUrl, disableDefaultFeed: !externalFeedUrl })
     }}>
       <label>更新说明<textarea name="releaseNotes" rows={4} maxLength={10000} defaultValue={manifest.releaseNotes}/></label>
-      <label>可选云端 HTTPS 更新源
+      <label>云端 HTTPS 更新源（清空并保存可关闭）
         <input name="externalFeedUrl" type="url" maxLength={2048} defaultValue={manifest.externalFeedUrl}/>
       </label>
       <div className="flex flex-wrap gap-2">

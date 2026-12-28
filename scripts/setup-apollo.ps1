@@ -3,6 +3,7 @@ param(
     [switch]$DownloadInstaller, [switch]$LaunchInstaller,
     [switch]$ApplyConfig, [switch]$AllowFirewall, [switch]$AllowRemoteNetwork, [switch]$SaveCredential,
     [ValidateRange(1,65535)][int]$Port=19527,
+    [ValidateRange(1,65535)][int]$TlsPort=($Port + 1),
     [string]$ConfigDir=$env:GC_APOLLO_CONFIG_DIR,
     [string]$DataDir=$env:GC_DATA_DIR,
     [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
@@ -31,7 +32,7 @@ if (!$stream.Apollo.Count) {
             $asset.digest -notmatch '^sha256:([a-f0-9]{64})$') { throw 'Missing trusted release URL or SHA-256.' }
         $digest=$asset.digest.Substring(7)
         $target=Join-Path ([IO.Path]::GetTempPath()) $asset.name
-        if (!(Test-Path -LiteralPath $target) -or (Get-FileHash -LiteralPath $target).Hash -ne $digest) {
+        if (!(Test-Path -LiteralPath $target -PathType Leaf) -or (Get-Item -LiteralPath $target).Length -ne $asset.size -or (Get-FileHash -LiteralPath $target).Hash -ne $digest) {
             $tmp="$target.$([guid]::NewGuid()).tmp"
             try {
                 curl.exe -fLsS --retry 3 --proto '=https' --proto-redir '=https' -o $tmp $asset.browser_download_url
@@ -41,7 +42,12 @@ if (!$stream.Apollo.Count) {
             } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
         }
         Write-Output "SHA-256 已验证，安装包位于 $target"
-        if ($LaunchInstaller -and $PSCmdlet.ShouldProcess($target,'打开交互式安装程序')) { Start-Process -FilePath $target -Wait }
+        if ($LaunchInstaller -and $PSCmdlet.ShouldProcess($target,'打开交互式安装程序')) {
+            $existing = Get-StreamingHost $ConfigDir
+            if ($existing.Apollo.Count) { throw 'Apollo was installed while downloading the installer.' }
+            $installer = Start-Process -FilePath $target -Wait -PassThru
+            if ($installer.ExitCode -notin 0,3010) { throw 'Apollo installer did not complete.' }
+        }
     }
 } else { Write-Output "Apollo 已安装于 $($stream.Apollo -join ', ')" }
 
@@ -82,7 +88,8 @@ if ($AllowFirewall -and $PSCmdlet.ShouldProcess('Private / LocalSubnet','放行 
 }
 
 if ($AllowRemoteNetwork) {
-    $ports = @{TCP=@('47984','47989','47990','48010',"$Port");UDP=@('47998-48000','48010')}
+    if ($TlsPort -gt 65535) { throw 'Specify -TlsPort when -Port is 65535.' }
+    $ports = @{TCP=@('47984','47989','47990','48010',"$Port","$TlsPort" | Select-Object -Unique);UDP=@('47998-48000','48010')}
     foreach ($protocol in 'TCP','UDP') {
         $name = "GameConnector-Remote-$protocol"
         $target = "$name / Private, Public / $protocol $($ports[$protocol] -join ', ')"

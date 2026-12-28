@@ -8,6 +8,7 @@ import { Library } from './Library'
 import { Pair } from './Pair'
 import { Diagnostics, About } from './Diagnostics'
 import { Layouts } from './Layouts'
+import { Onboarding } from './Onboarding'
 import './styles.css'
 
 const tabs = [
@@ -26,9 +27,21 @@ function App() {
   const [message, notify] = useState('')
   const [failure, setFailure] = useState(false)
   const [telemetry, setTelemetry] = useState<HostTelemetry>()
+  const [onboarding, setOnboarding] = useState<boolean>()
+  const [scanRequested, requestScan] = useState(false)
   const lock = useRef(false)
   const revision = useRef(0)
   const tab = tabs.find(t => t.id === route) ?? tabs[0]!
+  useEffect(() => {
+    if (onboarding !== undefined || !hub.apollo) return
+    let dismissed = false
+    try { dismissed = localStorage.getItem('pocketrig-onboarding-dismissed') === '1' } catch { /* optional storage */ }
+    setOnboarding(!dismissed && (!hub.apollo.binaryPath || !hub.apollo.managedReady))
+  }, [hub.apollo, onboarding])
+  const dismissOnboarding = () => {
+    setOnboarding(false)
+    try { localStorage.setItem('pocketrig-onboarding-dismissed', '1') } catch { /* optional storage */ }
+  }
   const reload = useCallback(async () => {
     const request = ++revision.current
     const [health, local, apollo, devices, games, layouts, presets] = await Promise.all([
@@ -115,6 +128,7 @@ function App() {
   const alert = <div className={'notice ' + (failure ? 'error' : 'ok')} role="status">{message}
     <button className="icon" aria-label="关闭消息" onClick={() => notify('')}><X/></button></div>
   const dialog = document.getElementById('dialog-message')
+  const page = { hub, run, reload, scan, busy, scanning, openOnboarding: () => setOnboarding(true) }
   return <div className="shell">
     <aside>
       <div className="brand"><Gamepad2/><span>Game<br/>Connector</span></div>
@@ -139,7 +153,10 @@ function App() {
         return '已恢复电脑单屏显示。'
       })}/>
       <main><div className="content">
-        <tab.view hub={hub} run={run} reload={reload} scan={scan} busy={busy} scanning={scanning}/>
+        {onboarding && hub.apollo && <Onboarding apollo={hub.apollo} busy={busy} run={run} reload={reload}
+          dismiss={dismissOnboarding} scanGames={() => { requestScan(true); location.hash = 'games' }}/>}
+        {tab.id === 'games' ? <Library {...page} scanRequested={scanRequested} onScanHandled={() => requestScan(false)}/>
+          : <tab.view {...page}/>}
       </div></main>
     </div>
     {busy && <div className="working" aria-label="处理中"><LoaderCircle className="animate-spin"/></div>}

@@ -47,9 +47,13 @@ export interface RemoteConfig {
 }
 export interface RemoteStatus {
   config: RemoteConfig; endpoints: Endpoint[]
+  tlsPort: number; tlsCertSha256?: string
   requiredPorts: Array<{ protocol: 'TCP' | 'UDP'; ports: Array<number | string>; purpose: 'companion' | 'apollo' }>
 }
-export interface UpdateConfig { releaseNotes: string; externalFeedUrl: string }
+export interface UpdateConfig { releaseNotes: string; externalFeedUrl: string; disableDefaultFeed?: boolean }
+export interface DesktopUpdate {
+  currentVersion: string; latestVersion: string | null; hasUpdate: boolean; releaseUrl: string
+}
 export interface UpdateManifest extends UpdateConfig {
   available: boolean; versionCode: number | null; versionName: string | null
   sizeBytes: number; sha256: string | null; source: 'hosted' | 'release' | 'debug' | null
@@ -103,6 +107,7 @@ export interface Page {
   busy: boolean
   scan: () => Promise<void>
   scanning: boolean
+  openOnboarding?: () => void
 }
 declare global {
   interface Window {
@@ -115,6 +120,9 @@ declare global {
 const errors: Record<string,string> = {
   apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
   apollo_not_installed: '未检测到本地 Apollo 串流引擎，请先按体检指引安装 Apollo。',
+  apollo_already_installed: '检测到现有 Apollo，请刷新安装状态。',
+  apollo_install_in_progress: 'Apollo 安装正在进行，请完成安装程序中的操作。',
+  apollo_install_failed: '安装程序未完成。可以重试，或前往 Apollo 官方发布页。',
   apollo_unreachable: '本地串流引擎暂时不可达，请确认 Apollo 服务正在运行。',
   bootstrap_failed: '自动初始化串流引擎失败，请检查安装目录与写入权限。',
   save_in_progress: '正在保存或初始化引擎凭据，请稍候再试。',
@@ -140,6 +148,7 @@ const errors: Record<string,string> = {
   encoding_profile_failed: '无法写入编码预设，请检查 Apollo 配置目录和写入权限。',
   invalid_remote_config: '请检查远程连接设置，端口须为 1 至 65535 的整数。',
   invalid_remote_host: '请输入公网 IPv4 或有效的 DDNS 域名，例如 Tailscale DNS 名称。',
+  remote_https_required: '远程地址必须使用 HTTPS。',
   invalid_update_feed_url: '更新源须为 HTTPS 地址，也可以留空。',
   invalid_update_config: '请检查更新说明和更新源的长度。',
   too_many_requests: '尝试次数过多，请稍后再试。',

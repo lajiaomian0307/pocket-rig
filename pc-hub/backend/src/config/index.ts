@@ -7,6 +7,7 @@ export interface Config {
   host: string
   hostName: string
   port: number
+  tlsPort: number
   dataDir: string
   apolloDir: string
   managedEngine: boolean
@@ -24,11 +25,15 @@ export function config(env = process.env): Config {
     ?? paths.find(p => existsSync(p) || existsSync(join(p, '../sunshine.exe')))
   const port = Number(env.GC_PORT ?? 19527)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid GC_PORT')
+  const tlsPort = Number(env.GC_TLS_PORT ?? (env.NODE_ENV === 'test' ? 0 : port + 1))
+  if (!Number.isInteger(tlsPort) || tlsPort < 0 || tlsPort > 65535 || tlsPort === port)
+    throw new Error('Invalid GC_TLS_PORT')
   const defaultApollo = join(base, 'Apollo/config')
   return {
     host: env.GC_HOST || '0.0.0.0',
     hostName: env.GC_HOST_NAME || hostname(),
     port,
+    tlsPort,
     dataDir: resolve(env.GC_DATA_DIR || join(root, 'data/runtime')),
     apolloDir: resolve(env.GC_APOLLO_CONFIG_DIR || auto || defaultApollo),
     managedEngine: env.GC_MANAGED_ENGINE !== '0' && env.NODE_ENV !== 'test',

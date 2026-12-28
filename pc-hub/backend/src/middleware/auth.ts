@@ -60,7 +60,7 @@ export function installAuth(app: FastifyInstance, pairing: Pairing, now = Date.n
     const local = loopback.has(remoteAddress) && !forwarded && localHost.test(req.headers.host ?? '')
     // Prevent arbitrary browser origins and DNS rebinding from acting as the desktop UI.
     const origin = req.headers.origin
-    if (origin && (!local || origin !== 'http://' + req.headers.host)) {
+    if (origin && (!local || origin !== req.protocol + '://' + req.headers.host)) {
       throw new ApiError(403, 'origin_denied')
     }
     if (access === 'public') {

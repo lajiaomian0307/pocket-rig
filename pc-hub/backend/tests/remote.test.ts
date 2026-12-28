@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { ajv, schema } from '../src/core.js'
 import { SlidingWindow } from '../src/middleware/auth.js'
 import { detectEndpoints, validHttpsFeed, validRemoteHost } from '../src/network/remote.js'
@@ -52,8 +54,8 @@ describe('remote endpoints', () => {
     const headers = await pair(app)
     const initial = (await app.inject(remoteUrl)).json()
     expect(initial.config).toEqual({
-      enabled: true, remoteHost: '', remoteCompanionPort: 19527,
-      remoteApolloPort: 47989, remoteScheme: 'http', updateFeedUrl: '',
+      enabled: true, remoteHost: '', remoteCompanionPort: 19528,
+      remoteApolloPort: 47989, remoteScheme: 'https', updateFeedUrl: '',
     })
     expect(initial.requiredPorts).toEqual([
       { protocol: 'TCP', ports: [19527], purpose: 'companion' },
@@ -89,6 +91,22 @@ describe('remote endpoints', () => {
     }
     expect((await restarted.inject({ ...request, payload: { ...payload, enabled: false } })).json().endpoints)
       .toEqual(initial.endpoints)
+  })
+
+  it('rejects new public HTTP settings, including disabled ones, and stops advertising legacy HTTP settings', async () => {
+    const { app, cfg } = fixture()
+    const payload = { remoteHost: 'public.example.net', remoteScheme: 'http' }
+    for (const enabled of [true, false]) {
+      const result = await app.inject({ method: 'PUT', url: remoteUrl, payload: { ...payload, enabled } })
+      expect(result.statusCode).toBe(400)
+      expect(result.json()).toEqual({ error: 'remote_https_required' })
+    }
+    writeFileSync(join(cfg.dataDir, 'remote-network.json'), JSON.stringify(payload))
+    const status = (await app.inject(remoteUrl)).json()
+    expect(status.config).toMatchObject(payload)
+    expect(status.endpoints.map((endpoint: { kind: string }) => endpoint.kind)).toEqual(['lan'])
+    expect((await session(app)).qr.endpoints).toEqual(status.endpoints)
+    expect((await app.inject({ method: 'PUT', url: remoteUrl, payload: { remoteHost: '', remoteScheme: 'http' } })).statusCode).toBe(200)
   })
 
   it('retains v1 compatibility, caps endpoints, and keeps the QR encodable with many interfaces', async () => {

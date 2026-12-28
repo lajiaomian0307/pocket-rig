@@ -87,7 +87,8 @@ export function detectEndpoints(interfaces: Interfaces, companionPort: number): 
 export class RemoteNetwork {
   private readonly file: string
 
-  constructor(private readonly cfg: Config, private readonly interfaces = networkInterfaces as () => Interfaces) {
+  constructor(private readonly cfg: Config, private readonly interfaces = networkInterfaces as () => Interfaces,
+    private readonly tlsCertSha256?: string) {
     this.file = join(cfg.dataDir, 'remote-network.json')
   }
 
@@ -99,8 +100,8 @@ export class RemoteNetwork {
   private validate(value: unknown): RemoteConfig {
     if (!isConfig(value)) throw new ApiError(400, 'invalid_remote_config')
     const config: RemoteConfig = {
-      enabled: true, remoteHost: '', remoteCompanionPort: this.cfg.port,
-      remoteApolloPort: apolloPort, remoteScheme: 'http', updateFeedUrl: '', ...value,
+      enabled: true, remoteHost: '', remoteCompanionPort: this.cfg.tlsPort || Math.min(this.cfg.port + 1, 65535),
+      remoteApolloPort: apolloPort, remoteScheme: 'https', updateFeedUrl: '', ...value,
     }
     if (!validRemoteHost(config.remoteHost)) throw new ApiError(400, 'invalid_remote_host')
     if (!validHttpsFeed(config.updateFeedUrl)) throw new ApiError(400, 'invalid_update_feed_url')
@@ -109,6 +110,7 @@ export class RemoteNetwork {
 
   save(value: unknown) {
     const config = this.validate(value)
+    if (config.remoteHost && config.remoteScheme !== 'https') throw new ApiError(400, 'remote_https_required')
     atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n')
     return this.status(config)
   }
@@ -116,17 +118,22 @@ export class RemoteNetwork {
   endpoints(config = this.read()): Endpoint[] {
     const detected = detectEndpoints(this.interfaces(), this.cfg.port)
       .filter(endpoint => ['0.0.0.0', '::', endpoint.address].includes(this.cfg.host))
-    if (!config.enabled || !config.remoteHost) return detected.slice(0, 32)
+    // Legacy plaintext configurations remain editable, but stop advertising them immediately.
+    if (!config.enabled || !config.remoteHost || config.remoteScheme !== 'https') return detected.slice(0, 32)
     return [...detected.slice(0, 31), {
       address: config.remoteHost, companionPort: config.remoteCompanionPort, apolloPort: config.remoteApolloPort,
       scheme: config.remoteScheme, kind: 'remote',
     }]
   }
 
+  get tlsInfo() {
+    return { tlsPort: this.cfg.tlsPort, ...(this.tlsCertSha256 && { tlsCertSha256: this.tlsCertSha256 }) }
+  }
+
   status(config = this.read()) {
     return {
-      config, endpoints: this.endpoints(config), requiredPorts: [
-        { protocol: 'TCP', ports: [this.cfg.port], purpose: 'companion' },
+      config, endpoints: this.endpoints(config), ...this.tlsInfo, requiredPorts: [
+        { protocol: 'TCP', ports: [this.cfg.port, ...(this.cfg.tlsPort ? [this.cfg.tlsPort] : [])], purpose: 'companion' },
         { protocol: 'TCP', ports: [47984, 47989, 47990, 48010], purpose: 'apollo' },
         { protocol: 'UDP', ports: ['47998-48000', 48010], purpose: 'apollo' },
       ],

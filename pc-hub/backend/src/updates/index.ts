@@ -7,6 +7,51 @@ import { validHttpsFeed } from '../network/remote.js'
 
 const maxApkSize = 300 * 1024 * 1024
 const downloadPath = '/api/v1/app/update/apk'
+export const DEFAULT_EXTERNAL_FEED_URL = 'https://github.com/lajiaomian0307/pocket-rig/releases/latest/download/manifest.json'
+export const DESKTOP_VERSION = '20.3.1'
+const releases = 'https://github.com/lajiaomian0307/pocket-rig/releases'
+const latestReleaseApi = 'https://api.github.com/repos/lajiaomian0307/pocket-rig/releases/latest'
+
+function stableVersion(tag: unknown) {
+  return typeof tag === 'string' ? /^v?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.exec(tag) : null
+}
+
+export class DesktopUpdates {
+  private cached?: { expires: number; result: Promise<{
+    currentVersion: string; latestVersion: string | null; hasUpdate: boolean; releaseUrl: string
+  }> }
+
+  constructor(private readonly fetcher = fetch, private readonly now = Date.now) {}
+
+  check() {
+    if (!this.cached || this.now() >= this.cached.expires) {
+      this.cached = { expires: this.now() + 600_000, result: this.fetchRelease() }
+    }
+    return this.cached.result
+  }
+
+  private async fetchRelease() {
+    const signal = AbortSignal.timeout(4000)
+    try {
+      const response = await this.fetcher(latestReleaseApi, {
+        signal, redirect: 'error', headers: { Accept: 'application/vnd.github+json' },
+      })
+      if (response.ok) {
+        const data = await response.json() as { tag_name?: unknown } | null
+        const version = stableVersion(data?.tag_name)
+        if (version && !signal.aborted) {
+          const latest = version.slice(1).map(Number)
+          const current = DESKTOP_VERSION.split('.').map(Number)
+          const difference = latest.map((part, i) => part - current[i]!).find(part => part !== 0)
+          return { currentVersion: DESKTOP_VERSION, latestVersion: version.slice(1).join('.'),
+            hasUpdate: (difference ?? 0) > 0, releaseUrl: releases + '/tag/' + version[0] }
+        }
+      }
+    } catch { /* The settings page remains usable offline. */ }
+    return { currentVersion: DESKTOP_VERSION, latestVersion: null, hasUpdate: false, releaseUrl: releases + '/latest' }
+  }
+}
+
 type Source = 'hosted' | 'release' | 'debug'
 interface Version {
   versionCode: number
@@ -18,7 +63,7 @@ interface Hosted extends Version {
   releaseNotes?: string
   publishedAt?: string
 }
-interface UpdateConfig { releaseNotes: string; externalFeedUrl: string }
+interface UpdateConfig { releaseNotes: string; externalFeedUrl?: string; disableDefaultFeed?: boolean }
 interface Candidate extends Version {
   dir: string
   apkFile: string
@@ -45,7 +90,7 @@ const isHosted = ajv.compile<Hosted>({
 })
 const isConfig = ajv.compile<Pick<UpdateConfig, 'releaseNotes'> & Partial<UpdateConfig>>({
   type: 'object', additionalProperties: false, required: ['releaseNotes'],
-  properties: { releaseNotes: notes, externalFeedUrl: { type: 'string', maxLength: 2048 } },
+  properties: { releaseNotes: notes, externalFeedUrl: { type: 'string', maxLength: 2048 }, disableDefaultFeed: { type: 'boolean' } },
 })
 
 function inside(parent: string, file: string) {
@@ -108,7 +153,7 @@ export class Updates {
     if (!isConfig(value)) throw new ApiError(400, 'invalid_update_config')
     const externalFeedUrl = value.externalFeedUrl ?? ''
     if (!validHttpsFeed(externalFeedUrl)) throw new ApiError(400, 'invalid_update_feed_url')
-    return { releaseNotes: value.releaseNotes, externalFeedUrl }
+    return { ...value }
   }
 
   save(value: unknown) {
@@ -200,7 +245,7 @@ export class Updates {
 
   async manifest() {
     const config = this.readConfig()
-    const externalFeedUrl = config?.externalFeedUrl || this.remoteFeed()
+    const externalFeedUrl = config?.externalFeedUrl || (config?.disableDefaultFeed ? '' : this.remoteFeed() || DEFAULT_EXTERNAL_FEED_URL)
     const apk = await this.findApk()
     await apk?.file.close()
     return {

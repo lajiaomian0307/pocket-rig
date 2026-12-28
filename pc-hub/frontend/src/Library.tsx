@@ -5,7 +5,9 @@ import { Heading, Modal } from './ui'
 
 const sources = { steam: 'Steam', epic: 'Epic', shortcut: '快捷方式', longshot: 'Longshot' }
 
-export function Library({ hub, run, busy, reload }: Page) {
+export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }: Page & {
+  scanRequested?: boolean; onScanHandled?: () => void
+}) {
   const [add, setAdd] = useState(false)
   const [path, setPath] = useState('')
   const [drag, setDrag] = useState(false)
@@ -77,6 +79,11 @@ export function Library({ hub, run, busy, reload }: Page) {
     setSyncDiscovery(false)
     setCandidates(games)
   })
+  useEffect(() => {
+    if (!scanRequested || busy) return
+    onScanHandled?.()
+    void discover()
+  }, [scanRequested, busy, onScanHandled, discover])
   const importFound = (paths: string[]) => run(async () => {
     const result = await api<BatchImport>('/games/import-batch', 'POST', { paths, syncApollo: syncDiscovery })
     const failed = new Set(result.failures.map(entry => entry.path))

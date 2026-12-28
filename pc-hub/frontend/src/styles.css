@@ -16,6 +16,13 @@
   --radius: 1rem;
 }
 * { box-sizing: border-box }
+.panel.onboarding { margin-bottom: 1.25rem; background: linear-gradient(115deg, #132c3a, var(--panel) 58%); border-color: #2e5660 }
+.onboarding-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem }
+.onboarding-steps { display: flex; flex-wrap: wrap; gap: .5rem; margin: .95rem 0; padding: 0; list-style: none }
+.onboarding-steps li { display: flex; align-items: center; gap: .5rem; padding: .38rem .65rem; border: 1px solid var(--border); border-radius: .6rem; color: var(--muted); font-size: .88rem }
+.onboarding-steps li[aria-current=step] { color: var(--mint); border-color: #348377; background: #123437 }
+.onboarding-steps span { display: grid; place-items: center; width: 1.45em; height: 1.45em; font-variant-numeric: tabular-nums }
+.onboarding .flex { margin-top: .8rem }
 html, body, #root, .shell { height: 100%; margin: 0 }
 body { overflow: hidden }
 h1,h2,h3,strong { font-weight: 650; line-height: 1.25; overflow-wrap: anywhere }

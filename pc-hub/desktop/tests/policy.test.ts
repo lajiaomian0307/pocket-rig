@@ -10,6 +10,15 @@ it('restricts external navigation to the canonical Apollo download page', () => 
   }
 })
 
+it('allows only canonical PocketRig release links for desktop update navigation', () => {
+  const releases = 'https://github.com/lajiaomian0307/pocket-rig/releases/'
+  expect(allowedExternal(releases + 'latest')).toBe(true)
+  expect(allowedExternal(releases + 'tag/v20.3.2')).toBe(true)
+  for (const url of [releases + 'tag/v20.3.2?redirect=x', releases + 'tag/v20.3.2/../../bad',
+    releases + 'download/v20.3.2/install.exe', releases.replace('github.com', 'github.com.evil.example') + 'latest',
+    releases.replace('pocket-rig', 'other-repo') + 'latest']) expect(allowedExternal(url)).toBe(false)
+})
+
 it('restricts bridge callers to the managed loopback renderer and hash routes', () => {
   const origin = 'http://127.0.0.1:19527'
   expect(allowedPage(origin + '/#pair', origin)).toBe(true)

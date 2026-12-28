@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
-import { api, timeText, type BootstrapResponse, type EncodingProfile, type Page, type ShortcutResponse } from './api'
+import { api, timeText, type BootstrapResponse, type DesktopUpdate, type EncodingProfile, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
 const switchCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\switch-to-single-app.ps1"`
@@ -30,7 +30,7 @@ async function copyCommand(command: string) {
   }
 }
 
-export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
+export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboarding }: Page) {
   const [action, show] = useState('')
   const [result, setResult] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -111,6 +111,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
 
   return <>
     <Heading title="环境体检" count={hub.doctor ? timeText(hub.doctor.checkedAt) : ''}>
+      {openOnboarding && <button onClick={openOnboarding}><Sparkles/>打开快速上手向导</button>}
       <button disabled={scanning || busy} onClick={() => run(async () => { await scan(); await reload(); return '体检完成。' })}>
         <RefreshCw className={scanning ? 'animate-spin' : ''}/>{scanning ? '体检中' : '重新体检'}</button>
     </Heading>
@@ -276,6 +277,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy }: Page) {
 }
 
 export function About({ hub, run, busy }: Page) {
+  const [update, setUpdate] = useState<DesktopUpdate>()
   const local = hub.local
   const rows = [
     ['本机名称', hub.health?.hostName],
@@ -297,8 +299,21 @@ export function About({ hub, run, busy }: Page) {
     <section className="panel about">
       <h2>Game Connector <span className="badge">v{hub.health?.version}</span></h2>
       <p>PC Hub 一体化管理串流引擎、游戏库、手机扫码配对和虚拟手柄布局，桌面快捷方式支持无终端黑框直启。</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button disabled={busy} onClick={() => void run(async () => {
+          setUpdate(await api<DesktopUpdate>('/desktop/update-check'))
+        })}><RefreshCw/>检查桌面端更新</button>
+        {update && <a className="button" href={update.releaseUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
+          if (window.gameConnector) {
+            event.preventDefault()
+            void run(() => window.gameConnector!.openExternal(update.releaseUrl))
+          }
+        }}><ExternalLink/>打开 GitHub 发布页</a>}
+      </div>
+      {update && <p role="status">{update.latestVersion === null ? '暂时无法读取最新版本。' : update.hasUpdate ?
+        `发现桌面端新版本 v${update.latestVersion}（当前 v${update.currentVersion}）。` : '当前桌面端已是最新版本。'}</p>}
       <dl>{rows.map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '读取中'}</dd></div>)}</dl>
-      <p>在「手机配对」中查看局域网、VPN 和远程地址。公网访问 Companion 请由 HTTPS 代理接入。</p>
+      <p>在「手机配对」中查看局域网、VPN 和 HTTPS 远程地址。</p>
     </section>
   </>
 }

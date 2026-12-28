@@ -58,12 +58,12 @@ export class Table<T> {
 
 // Pass external strings as environment data, never concatenate them into PowerShell source.
 export async function powershell(file: string, env: NodeJS.ProcessEnv = {}, args: string[] = [],
-  stdin?: string, signal?: AbortSignal): Promise<string> {
+  stdin?: string, signal?: AbortSignal, timeout = 90_000): Promise<string> {
   const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
   return new Promise((resolve, reject) => {
     const child = execFile(exe,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(scripts, file), ...args],
-      { env: { ...process.env, ...env }, windowsHide: true, timeout: 90_000,
+      { env: { ...process.env, ...env }, windowsHide: true, timeout,
         maxBuffer: 4 * 1024 * 1024, ...(signal ? { signal } : {}) },
       (error, stdout) => error ? reject(new Error('PowerShell operation failed')) : resolve(stdout.trim()))
     child.stdin?.on('error', () => reject(new Error('PowerShell input failed')))

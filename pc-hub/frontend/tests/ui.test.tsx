@@ -4,6 +4,7 @@ import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
 import { Library } from '../src/Library'
 import { Pair, RemoteSettings, UpdateSettings } from '../src/Pair'
+import { Onboarding } from '../src/Onboarding'
 import { TelemetryStrip } from '../src/ui'
 import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
 
@@ -18,7 +19,7 @@ it('shows both V10 settings cards and the existing pairing controls', () => {
 it('renders ordered LAN, VPN and remote destinations with the preset ports and HTTPS selection', () => {
   const markup = renderToStaticMarkup(<RemoteSettings busy={false} save={() => {}}
     status={{ config: { enabled: true, remoteHost: 'pc.example.net', remoteCompanionPort: 443, remoteApolloPort: 48989,
-      remoteScheme: 'https', updateFeedUrl: '' }, endpoints: [
+      remoteScheme: 'https', updateFeedUrl: '' }, tlsPort: 19528, tlsCertSha256: 'abcdef1234567890'.repeat(4), endpoints: [
       { address: '192.168.2.9', kind: 'lan', companionPort: 19527, apolloPort: 47989, scheme: 'http' },
       { address: '100.64.2.9', kind: 'vpn', companionPort: 19527, apolloPort: 47989, scheme: 'http' },
       { address: 'pc.example.net', kind: 'remote', companionPort: 443, apolloPort: 48989, scheme: 'https' },
@@ -26,7 +27,7 @@ it('renders ordered LAN, VPN and remote destinations with the preset ports and H
   expect(markup.indexOf('192.168.2.9')).toBeLessThan(markup.indexOf('100.64.2.9'))
   expect(markup.indexOf('100.64.2.9')).toBeLessThan(markup.indexOf('pc.example.net'))
   for (const label of ['VPN / 组网', '端口检查清单', 'UDP 47998-48000、48010', 'name="remoteHost"',
-    'option value="https" selected=""', '保存并更新二维码'])
+    'HTTPS 端口 19528', 'abcdef1234567890…', 'Tailscale', 'ZeroTier', '保存并更新二维码'])
     expect(markup).toContain(label)
 })
 
@@ -114,10 +115,12 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
     busy: false,
     scan: async () => {},
     scanning: false,
+    openOnboarding: () => {},
   })
 
   const unmanagedHtml = renderToStaticMarkup(<Diagnostics {...makePage({ credentialsConfigured: false, configDir: 'E:\\Apollo\\config' })}/>)
   expect(unmanagedHtml).toContain('内置串流引擎状态')
+  expect(unmanagedHtml).toContain('打开快速上手向导')
   expect(unmanagedHtml).toContain('一键自动初始化串流引擎')
   expect(unmanagedHtml).toContain('高级：修改外部引擎凭据')
 
@@ -155,7 +158,25 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
   expect(aboutHtml).toContain('生成桌面快捷方式')
+  expect(aboutHtml).toContain('检查桌面端更新')
 
   expect(syncApolloMessage({ changed: true, managed: 1, reloaded: true })).toContain('自动重载引擎，手机端立即可玩')
   expect(syncApolloMessage({ changed: false, managed: 1, reloaded: false })).toContain('已是最新配置')
+})
+
+it('renders the install, bootstrap and scan/pair onboarding stages from Apollo status', () => {
+  const apollo = { credentialsConfigured: false, configDir: 'C:/Apollo/config', binaryPath: null }
+  const props = { busy: false, run: async () => {}, reload: async () => {}, dismiss: () => {}, scanGames: () => {} }
+  const install = renderToStaticMarkup(<Onboarding {...props} apollo={apollo}/>)
+  for (const text of ['PocketRig 快速上手向导', '关闭向导', 'Apollo + SudoVDA', '下载、校验并打开安装程序',
+    'https://github.com/ClassicOldSong/Apollo/releases/latest', '刷新安装状态']) expect(install).toContain(text)
+  const installed = { ...apollo, binaryPath: 'C:/Apollo/sunshine.exe' }
+  const bootstrap = renderToStaticMarkup(<Onboarding {...props} apollo={installed} busy/>)
+  expect(bootstrap).toContain('一键初始化串流引擎')
+  expect(bootstrap).toContain('disabled=""')
+  expect(bootstrap).not.toContain('下载、校验并打开安装程序')
+  const finish = renderToStaticMarkup(<Onboarding {...props} apollo={{ ...installed, managedReady: true }}/>)
+  expect(finish).toContain('扫描本机游戏')
+  expect(finish).toContain('href="#pair"')
+  expect(finish).not.toContain('一键初始化串流引擎')
 })

@@ -18,7 +18,8 @@ export class Pairing {
   private readonly devices: Table<Device>
   private session?: { hash: string; expiresAt: number; ips: string[]; endpoints: Endpoint[] }
 
-  constructor(private cfg: Config, private now: () => number, private endpoints: () => Endpoint[]) {
+  constructor(private cfg: Config, private now: () => number, private endpoints: () => Endpoint[],
+    private readonly tlsInfo: { tlsPort: number; tlsCertSha256?: string }) {
     const path = join(cfg.dataDir, 'host-id')
     if (!existsSync(path)) atomicWrite(path, randomUUID())
     this.hostId = readFileSync(path, 'utf8').trim()
@@ -29,10 +30,13 @@ export class Pairing {
   create() {
     const endpoints = this.endpoints()
     const ips = endpoints.filter(endpoint => endpoint.kind !== 'remote').map(endpoint => endpoint.address)
+    const legacy = {
+      v: 1, hostId: this.hostId, hostName: this.cfg.hostName,
+      companionPort: this.cfg.port, apolloHttpPort: 47989, pairToken: token(), expiresAt: this.now() + 120_000,
+    }
     const qr = {
-      v: 1, hostId: this.hostId, hostName: this.cfg.hostName, ips: [...ips], endpoints: [...endpoints],
-      companionPort: this.cfg.port, apolloHttpPort: 47989, pairToken: token(),
-      expiresAt: this.now() + 120_000,
+      ...legacy, ips: [...ips], endpoints: [...endpoints],
+      ...(this.tlsInfo.tlsCertSha256 && { tlsCertSha256: this.tlsInfo.tlsCertSha256 }),
     }
     if (!isQR(qr)) throw new Error('Invalid QR')
     const encoded = (value: object) => 'gc://pair?d=' + Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -45,9 +49,8 @@ export class Pairing {
       uri = encoded(qr)
     }
     this.session = { hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips, endpoints }
-    const { endpoints: _endpoints, ...legacy } = qr
     const lan = endpoints.filter(endpoint => endpoint.kind === 'lan').map(endpoint => endpoint.address)
-    return { qr, uri, legacyUri: lan.length ? encoded({ ...legacy, ips: lan }) : null }
+    return { qr, uri, legacyUri: lan.length ? encoded({ ...legacy, ips: lan }) : null, ...this.tlsInfo }
   }
 
   claim({ pairToken, deviceId, deviceName, model }: Claim) {
@@ -65,7 +68,7 @@ export class Pairing {
       deviceToken,
       hostInfo: {
         hostId: this.hostId, hostName: this.cfg.hostName, ips: current.ips,
-        endpoints: current.endpoints, companionPort: this.cfg.port,
+        endpoints: current.endpoints, companionPort: this.cfg.port, ...this.tlsInfo,
       },
       apolloHost: { ips: current.ips, endpoints: current.endpoints, apolloHttpPort: 47989 },
     }

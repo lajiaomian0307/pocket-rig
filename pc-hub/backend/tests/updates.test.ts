@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
+import { DEFAULT_EXTERNAL_FEED_URL } from '../src/updates/index.js'
 
 const manifestUrl = base + '/app/update/manifest'
 const apkUrl = base + '/app/update/apk'
@@ -39,7 +40,7 @@ it('requires binding for remote manifest/download and streams exact bytes and he
     expect(manifest.json()).toEqual({
       available: true, versionCode: 58, versionName: '20.3.0', minSupportedCode: 57, sha256: sha256(file),
       sizeBytes: file.length, releaseNotes: hostedManifest.releaseNotes, downloadPath: apkUrl,
-      externalFeedUrl: '', publishedAt: hostedManifest.publishedAt, source: 'hosted',
+      externalFeedUrl: DEFAULT_EXTERNAL_FEED_URL, publishedAt: hostedManifest.publishedAt, source: 'hosted',
     })
     const apk = await app.inject({ url: apkUrl, ...access })
     expect(apk.statusCode).toBe(200)
@@ -71,6 +72,20 @@ it('persists editable settings locally and validates HTTPS, with remote feed fal
     releaseNotes: '', externalFeedUrl: updateFeedUrl,
   })
   expect((await other.inject(apkUrl)).statusCode).toBe(404)
+})
+
+it('ships the official feed on clean installs and persists an explicit opt-out', async () => {
+  const { app, cfg } = fixture({ androidDir: temp() })
+  expect((await app.inject(manifestUrl)).json().externalFeedUrl).toBe(DEFAULT_EXTERNAL_FEED_URL)
+  await app.inject({ method: 'PUT', url: base + '/network/remote', payload: { updateFeedUrl: 'https://fallback.example/manifest.json' } })
+  const save = { method: 'PUT' as const, url: configUrl, payload: { releaseNotes: '', disableDefaultFeed: true } }
+  expect((await app.inject(save)).json().externalFeedUrl).toBe('')
+  const restarted = fixture({ cfg, androidDir: temp() }).app
+  expect((await restarted.inject(manifestUrl)).json().externalFeedUrl).toBe('')
+  await restarted.inject({ method: 'PUT', url: base + '/network/remote', payload: {} })
+  expect((await restarted.inject(manifestUrl)).json().externalFeedUrl).toBe('')
+  expect((await restarted.inject({ ...save, payload: { releaseNotes: '', disableDefaultFeed: false } })).json().externalFeedUrl)
+    .toBe(DEFAULT_EXTERNAL_FEED_URL)
 })
 
 it('uses matching release output metadata first, then debug Gradle metadata, with hosted override', async () => {

@@ -14,6 +14,8 @@ export async function smokeWave1() {
     defaultLayoutId: 'preset_action_standard', launchMode: 'detached', lastPlayedAt: 12345, playCount: 2,
   }
   let imported = false
+  let apolloInstalled = false
+  let apolloInitialized = false
   window.fetch = async (input, init) => {
     const url = String(input)
     let body: unknown
@@ -42,6 +44,24 @@ export async function smokeWave1() {
       case '/api/v1/desktop/autostart':
         body = { installed: false }
         break
+      case '/api/v1/desktop/update-check':
+        body = { currentVersion: '20.3.1', latestVersion: '20.3.2', hasUpdate: true,
+          releaseUrl: 'https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.2' }
+        break
+      case '/api/v1/apollo/status':
+        body = { binaryPath: apolloInstalled ? 'C:\\Fixture\\Apollo\\sunshine.exe' : null,
+          managedReady: apolloInitialized, credentialsConfigured: apolloInitialized, configDir: 'C:\\Fixture\\Apollo\\config' }
+        break
+      case '/api/v1/apollo/install':
+        calls.push('install:' + init?.method)
+        apolloInstalled = true
+        body = { installed: true }
+        break
+      case '/api/v1/core/bootstrap':
+        calls.push('bootstrap:' + init?.method)
+        apolloInitialized = true
+        body = { ready: true, initialized: true, mode: 'managed' }
+        break
       case '/api/v1/apollo/encoding-profile':
         if (init?.method === 'POST') {
           const { profile } = JSON.parse(String(init.body))
@@ -67,8 +87,19 @@ export async function smokeWave1() {
     button('恢复单屏')?.click()
     await waitFor(() => calls.includes('restore:POST') && document.querySelector('.telemetry-display .badge')?.textContent === '单屏',
       'restore action not confirmed')
-    button('扫描本机游戏')?.click()
-    await waitFor(() => Boolean(document.querySelector('dialog[open]')), 'discovery dialog not opened')
+    window.location.hash = 'doctor'
+    await waitFor(() => Boolean(button('打开快速上手向导') && button('下载、校验并打开安装程序')), 'first-run wizard not visible')
+    document.querySelector<HTMLButtonElement>('.onboarding [aria-label="关闭向导"]')?.click()
+    await waitFor(() => !document.querySelector('.onboarding'), 'wizard did not dismiss')
+    button('打开快速上手向导')?.click()
+    await waitFor(() => Boolean(button('下载、校验并打开安装程序')), 'wizard did not reopen')
+    button('下载、校验并打开安装程序')?.click()
+    await waitFor(() => calls.includes('install:POST') && Boolean(button('一键初始化串流引擎')), 'mock install did not advance wizard')
+    button('一键初始化串流引擎')?.click()
+    await waitFor(() => calls.includes('bootstrap:POST') && Boolean(document.querySelector('.onboarding a[href="#pair"]')),
+      'mock bootstrap did not advance wizard')
+    document.querySelector<HTMLButtonElement>('.onboarding button.primary')?.click()
+    await waitFor(() => Boolean(document.querySelector('dialog[open]')), 'wizard scan did not open discovery dialog')
     const sync = Array.from(document.querySelectorAll<HTMLLabelElement>('dialog label'))
       .find(label => label.textContent?.includes('同时同步'))?.querySelector('input')
     sync?.click()
@@ -88,5 +119,13 @@ export async function smokeWave1() {
     await waitFor(() => calls.includes('profile:cinema_hq') && profile()?.checked === true &&
       document.querySelector('.autostart-card')?.textContent?.includes('未注册') === true,
       'NVENC preset result or task status not rendered')
+    document.querySelector<HTMLAnchorElement>('.onboarding a[href="#pair"]')?.click()
+    await waitFor(() => window.location.hash === '#pair' && Boolean(document.querySelector('.qr img')),
+      'wizard pairing link did not open the QR')
+    window.location.hash = 'settings'
+    await waitFor(() => Boolean(button('检查桌面端更新')), 'desktop update check action missing')
+    button('检查桌面端更新')?.click()
+    await waitFor(() => Boolean(document.querySelector('a[href="https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.2"]')) &&
+      document.body.textContent?.includes('发现桌面端新版本 v20.3.2') === true, 'desktop update result not rendered')
   } finally { window.fetch = fetchLocal }
 }

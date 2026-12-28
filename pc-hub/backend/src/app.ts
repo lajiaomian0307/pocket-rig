@@ -1,6 +1,7 @@
 import { ExtendedDisplayGuard } from './display/topology.js'
 import Fastify from 'fastify'
 import { existsSync, readFileSync } from 'node:fs'
+import { createServer as createHttpsServer } from 'node:https'
 import { join } from 'node:path'
 import {
   bootstrapCore,
@@ -32,8 +33,9 @@ import { Telemetry } from './telemetry/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
 import { RemoteNetwork } from './network/remote.js'
+import { loadOrCreateTlsIdentity } from './network/tls.js'
 import { Pairing, type Claim } from './pairing/index.js'
-import { Updates } from './updates/index.js'
+import { DESKTOP_VERSION, DesktopUpdates, Updates } from './updates/index.js'
 
 interface Dependencies {
   displayRunner?: typeof powershell
@@ -49,6 +51,8 @@ interface Dependencies {
   apollo?: ApolloClient
   apolloRoots?: string[]
   bootstrapExec?: BootstrapExec
+  installApollo?: () => Promise<void>
+  desktopUpdateFetcher?: typeof fetch
   closeGame?: (game: GameEntry) => Promise<boolean>
   focusGame?: (game: GameEntry) => Promise<GameFocusResult>
   gameStatus?: (game: GameEntry, opts?: { focus?: boolean }) => Promise<GameStatus>
@@ -123,9 +127,23 @@ export function buildApp(deps: Dependencies = {}) {
   const interfaces = deps.networkInterfaces ?? (deps.ips && (() => ({
     Ethernet: ips().map(address => ({ address, family: 'IPv4', internal: false })),
   })))
-  const remote = new RemoteNetwork(cfg, interfaces)
-  const pairing = new Pairing(cfg, now, () => remote.endpoints())
+  const tls = cfg.tlsPort > 0 ? loadOrCreateTlsIdentity(cfg.dataDir) : undefined
+  const https = tls && createHttpsServer({ key: tls.keyPem, cert: tls.certPem }, (req, res) => app.routing(req, res))
+  async function listenTls() {
+    if (!https) return
+    await app.ready()
+    await new Promise<void>((resolve, reject) => {
+      https.once('error', reject)
+      https.listen(cfg.tlsPort, cfg.host, () => {
+        https.off('error', reject)
+        resolve()
+      })
+    })
+  }
+  const remote = new RemoteNetwork(cfg, interfaces, tls?.sha256)
+  const pairing = new Pairing(cfg, now, () => remote.endpoints(), remote.tlsInfo)
   const updates = new Updates(cfg.dataDir, () => remote.read().updateFeedUrl, deps.androidDir)
+  const desktopUpdates = new DesktopUpdates(deps.desktopUpdateFetcher, now)
   const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
   const games = deps.games ?? new Games(cfg.dataDir, cfg.apolloDir)
   const probe = createGameStatusChecker(now)
@@ -178,12 +196,18 @@ export function buildApp(deps: Dependencies = {}) {
   installUI(app, deps.frontend)
   const credentialFile = join(cfg.dataDir, 'apollo.dpapi')
   let saving = false
+  let installing = false
+  const apolloBinary = () => findApolloBinary(cfg.apolloDir, deps.apolloRoots)
+  const installApollo = deps.installApollo ?? (async () => {
+    await powershell('setup-apollo.ps1', { GC_APOLLO_CONFIG_DIR: cfg.apolloDir, GC_DATA_DIR: cfg.dataDir },
+      ['-DownloadInstaller', '-LaunchInstaller'], undefined, undefined, 0)
+  })
   const initialize = () => bootstrapCore({
     apollo, apolloDir: cfg.apolloDir, credentialFile, apolloRoots: deps.apolloRoots, exec: deps.bootstrapExec,
   })
   const supervisor = deps.supervisor ?? new ManagedEngineSupervisor({
     managedEngine: cfg.managedEngine,
-    binaryPath: () => findApolloBinary(cfg.apolloDir, deps.apolloRoots),
+    binaryPath: apolloBinary,
     confPath: join(cfg.apolloDir, 'sunshine.conf'),
     gracefulQuit: () => (apollo.quit && (deps.apollo !== undefined || existsSync(credentialFile)))
       ? apollo.quit()
@@ -223,6 +247,7 @@ export function buildApp(deps: Dependencies = {}) {
     void doctor.report().catch(() => undefined)
   })
   app.addHook('preClose', async () => {
+    if (https?.listening) await new Promise<void>(resolve => https.close(() => resolve()))
     if (doctor instanceof Doctor) doctor.stop()
     await display.close()
     await supervisor.close()
@@ -231,13 +256,13 @@ export function buildApp(deps: Dependencies = {}) {
 
   app.register(async api => {
     api.get('/health', open, async () => ({
-      status: 'ok', hostId: pairing.hostId, hostName: cfg.hostName, version: '0.1.0',
+      status: 'ok', hostId: pairing.hostId, hostName: cfg.hostName, version: DESKTOP_VERSION,
     }))
     api.get('/network/ping', shared, async () => ({ ok: true, serverTimeMs: now() }))
     api.get('/network/remote', local, async () => remote.status())
     api.put('/network/remote', local, async req => remote.save(req.body))
     api.get('/network/endpoints', shared, async () => ({
-      hostId: pairing.hostId, hostName: cfg.hostName, endpoints: remote.endpoints(),
+      hostId: pairing.hostId, hostName: cfg.hostName, endpoints: remote.endpoints(), ...remote.tlsInfo,
     }))
     api.get('/app/update/manifest', shared, async () => updates.manifest())
     api.get('/app/update/apk', shared, async (_req, reply) => {
@@ -248,13 +273,14 @@ export function buildApp(deps: Dependencies = {}) {
         .send(apk.stream)
     })
     api.put('/app/update/config', local, async req => updates.save(req.body))
+    api.get('/desktop/update-check', local, async () => desktopUpdates.check())
     api.get('/host/telemetry', shared, async () => telemetry.read())
     api.post('/pair/session', local, async () => pairing.create())
     api.post('/pair/claim', { config: { access: 'public', pairClaim: true } }, async req => {
       if (!isClaim(req.body)) throw new ApiError(400, 'invalid_claim')
       const result = pairing.claim(req.body)
       publish()
-      return result
+      return { ...result, ...remote.tlsInfo }
     })
     api.post('/pair/apollo-pin', { config: { access: 'device' } }, async req => {
       if (!isPin(req.body)) throw new ApiError(400, 'invalid_pin')
@@ -278,7 +304,7 @@ export function buildApp(deps: Dependencies = {}) {
     api.get('/apollo/status', local, async (): Promise<ApolloStatusInfo> => {
       await startup
       const credentialsConfigured = existsSync(credentialFile)
-      const binaryPath = findApolloBinary(cfg.apolloDir, deps.apolloRoots)
+      const binaryPath = apolloBinary()
       const hasExistingState = hasExistingApolloState(cfg.apolloDir)
       const managedReady = credentialsConfigured && (verifiedState ?? (binaryPath !== null || hasExistingState))
       const elevated = Boolean(await checkElevated())
@@ -295,6 +321,16 @@ export function buildApp(deps: Dependencies = {}) {
         lastVirtualDisplayError,
         nonAsciiDevices,
       }
+    })
+    api.post('/apollo/install', local, async req => {
+      assertNoParams(req.body, req.query)
+      if (installing) throw new ApiError(409, 'apollo_install_in_progress')
+      if (apolloBinary() || hasExistingApolloState(cfg.apolloDir)) throw new ApiError(409, 'apollo_already_installed')
+      installing = true
+      try { await installApollo() }
+      catch { throw new ApiError(502, 'apollo_install_failed') }
+      finally { installing = false }
+      return { installed: Boolean(apolloBinary()) }
     })
     api.post('/apollo/sanitize-devices', local, async req => {
       assertNoParams(req.body, req.query)
@@ -583,5 +619,5 @@ export function buildApp(deps: Dependencies = {}) {
       return reply.code(204).send()
     })
   }, { prefix: '/api/v1' })
-  return app
+  return Object.assign(app, { listenTls })
 }

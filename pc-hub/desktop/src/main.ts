@@ -182,6 +182,7 @@ async function boot() {
     }
     await contents.executeJavaScript('(' + smokeWave1.toString() + ')()')
     console.log('GC_SMOKE_WAVE1 telemetry restore library search discovery batch NVENC autostart tray')
+    console.log('GC_SMOKE_V10_1 onboarding install bootstrap discovery QR desktop-update')
     main.close()
     if (main.isDestroyed() || main.isVisible()) throw Error('关闭至托盘失败。')
     await main.loadURL(origin + '/#pair')
