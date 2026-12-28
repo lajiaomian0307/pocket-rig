@@ -9,7 +9,7 @@ const mime: Record<string, string> = {
 }
 
 // Vite's single-page build has a fixed asset inventory. Never turn a URL into a disk path.
-export function installUI(app: FastifyInstance, directory = join(root, 'pc-hub/frontend/dist')) {
+export function installUI(app: FastifyInstance, directory = process.env.GC_UI_DIR || join(root, 'pc-hub/frontend/dist')) {
   const index = join(directory, 'index.html')
   if (!existsSync(index)) return
   const files = new Map<string, string>()

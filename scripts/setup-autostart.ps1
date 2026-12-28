@@ -10,6 +10,8 @@ $ErrorActionPreference = 'Stop'
 
 $taskName = 'GameConnectorElevatedAutostart'
 $repo = Split-Path -Parent $PSScriptRoot
+$packaged = (Split-Path $repo -Leaf) -eq 'app-assets' -and
+    (Split-Path (Split-Path $repo -Parent) -Leaf) -eq 'resources'
 $desktop = Join-Path $repo 'pc-hub\desktop'
 $electronRoot = Join-Path $repo 'pc-hub\node_modules\electron'
 $electron = Join-Path $electronRoot 'dist\electron.exe'
@@ -17,6 +19,10 @@ $pathFile = Join-Path $electronRoot 'path.txt'
 if (!(Test-Path -LiteralPath $electron -PathType Leaf) -and (Test-Path -LiteralPath $pathFile -PathType Leaf)) {
     $relative = [IO.File]::ReadAllText($pathFile).Trim()
     if ($relative -match '^[\w.-]+\.exe$') { $electron = Join-Path $electronRoot "dist\$relative" }
+}
+if ($packaged) {
+    $desktop = Split-Path (Split-Path $repo -Parent) -Parent
+    $electron = Join-Path $desktop 'PocketRig.exe'
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $result = [ordered]@{
@@ -44,10 +50,12 @@ try {
         }
         if ($Install) {
             if (!(Test-Path -LiteralPath $electron -PathType Leaf) -or
-                !(Test-Path -LiteralPath (Join-Path $desktop 'dist\main.js') -PathType Leaf)) {
+                (!$packaged -and !(Test-Path -LiteralPath (Join-Path $desktop 'dist\main.js') -PathType Leaf))) {
                 throw 'Electron desktop build is missing. Run npm ci and npm run build in pc-hub.'
             }
-            $action = New-ScheduledTaskAction -Execute $electron -Argument '.' -WorkingDirectory $desktop
+            $launchArgs = @{ Execute=$electron; WorkingDirectory=$desktop }
+            if (!$packaged) { $launchArgs.Argument = '.' }
+            $action = New-ScheduledTaskAction @launchArgs
             $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
             $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
             $settingsArgs = @{ AllowStartIfOnBatteries=$true; DontStopIfGoingOnBatteries=$true

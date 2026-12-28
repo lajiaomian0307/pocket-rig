@@ -6,7 +6,10 @@ import { allowedExternal, allowedPage } from './policy'
 import { smokeWave1 } from './smoke-wave1'
 
 const smoke = process.argv.includes('--gc-smoke')
-const iconPath = join(__dirname, '../tray.png')
+const assetsDir = app.isPackaged ? join(process.resourcesPath, 'app-assets') : undefined
+const backendFile = assetsDir ? join(assetsDir, 'backend/dist/server.js') : join(__dirname, '../../backend/dist/server.js')
+const uiDir = assetsDir ? join(assetsDir, 'frontend') : join(__dirname, '../../frontend/dist')
+const iconPath = assetsDir ? join(assetsDir, 'tray.png') : join(__dirname, '../tray.png')
 const port = Number(process.env.GC_PORT || 19527)
 const host = process.env.GC_HOST || '0.0.0.0'
 const loopback = host === '::1' || host === '::' ? '[::1]' : host === 'localhost' ? host : '127.0.0.1'
@@ -31,14 +34,15 @@ function startBackend() {
   if (!['127.0.0.1', '0.0.0.0', '::', '::1', 'localhost'].includes(host)) {
     throw Error('桌面模式要求后端可通过回环访问，请检查 GC_HOST。')
   }
-  const file = join(__dirname, '../../backend/dist/server.js')
-  if (!existsSync(file) || !existsSync(join(__dirname, '../../frontend/dist/index.html'))) {
+  if (!existsSync(backendFile) || !existsSync(join(uiDir, 'index.html'))) {
     throw Error('缺少构建产物，请先运行 npm run build。')
   }
   return new Promise<void>((resolve, reject) => {
-    const child = fork(file, [], {
+    const child = fork(backendFile, [], {
       execPath: process.execPath, windowsHide: true,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', GC_PORT: String(port), GC_HOST: host,
+        ...(assetsDir ? { GC_ROOT_DIR: assetsDir, GC_UI_DIR: uiDir,
+          GC_DATA_DIR: process.env.GC_DATA_DIR || join(app.getPath('userData'), 'runtime') } : {}),
         ...(smoke && process.env.GC_DATA_DIR ? { LOCALAPPDATA: process.env.GC_DATA_DIR } : {}) },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
@@ -132,7 +136,7 @@ async function boot() {
   main = new BrowserWindow({
     width: Math.min(1440, work.width), height: Math.min(930, work.height),
     minWidth: Math.min(840, work.width), minHeight: Math.min(580, work.height),
-    title: 'Game Connector', backgroundColor: '#060d1a', icon, show: false, autoHideMenuBar: true,
+    title: 'PocketRig', backgroundColor: '#060d1a', icon, show: false, autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false,
       sandbox: true, webSecurity: true, webviewTag: false,
@@ -151,7 +155,7 @@ async function boot() {
   })
   installIPC()
   tray = new Tray(icon.resize({ width: 32, height: 32 }))
-  tray.setToolTip('Game Connector')
+  tray.setToolTip('PocketRig')
   const trayMenu = Menu.buildFromTemplate([
     { label: '打开主界面', click: () => present() },
     { label: '扫码配对', click: () => present(true) },

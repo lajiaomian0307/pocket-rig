@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Ajv } from 'ajv'
 import formats from 'ajv-formats'
 
-export const root = resolve(import.meta.dirname, '../../..')
+export const root = resolve(process.env.GC_ROOT_DIR || join(import.meta.dirname, '../../..'))
 export const scripts = join(root, 'scripts')
 export const ajv = new Ajv({ strict: true, strictRequired: false })
 formats.default(ajv)

@@ -14,9 +14,13 @@
     "dev:ui": "npm run dev --workspace frontend",
     "desktop": "npm start --workspace desktop",
     "smoke:desktop": "npm run smoke --workspace desktop",
+    "dist:win": "npm run build && npm run dist:win --workspace desktop",
     "build": "npm run build --workspaces",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
     "start": "npm run start --workspace backend"
+  },
+  "devDependencies": {
+    "electron-builder": "26.18.0"
   }
 }

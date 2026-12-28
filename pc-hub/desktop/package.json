@@ -1,7 +1,9 @@
 {
   "name": "@game-connector/desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "20.3.0",
+  "description": "PocketRig PC Hub",
+  "author": "lajiaomian0307",
   "type": "commonjs",
   "main": "dist/main.js",
   "scripts": {
@@ -9,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "electron .",
-    "smoke": "node tests/smoke.cjs"
+    "smoke": "node tests/smoke.cjs",
+    "dist:win": "node scripts/stage-assets.mjs && electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$packaged = (Split-Path $repoRoot -Leaf) -eq 'app-assets' -and
+    (Split-Path (Split-Path $repoRoot -Parent) -Leaf) -eq 'resources'
 $desktopAppDir = Join-Path $repoRoot 'pc-hub\desktop'
 $electronExe = Join-Path $repoRoot 'pc-hub\node_modules\electron\dist\electron.exe'
 if (!(Test-Path -LiteralPath $electronExe -PathType Leaf)) {
@@ -12,6 +14,10 @@ if (!(Test-Path -LiteralPath $electronExe -PathType Leaf)) {
         $rel = (Get-Content -LiteralPath $pathTxt -Raw).Trim()
         if ($rel) { $electronExe = Join-Path $repoRoot "pc-hub\node_modules\electron\dist\$rel" }
     }
+}
+if ($packaged) {
+    $desktopAppDir = Split-Path (Split-Path $repoRoot -Parent) -Parent
+    $electronExe = Join-Path $desktopAppDir 'PocketRig.exe'
 }
 
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -49,11 +55,13 @@ try {
             $result.message = '已取消提权重启。'
         }
     } elseif ($PSCmdlet.ShouldProcess($electronExe, '优雅关闭非提权实例并以管理员身份启动 Game Connector')) {
-        $existing = @(Get-CimInstance Win32_Process -Filter "Name = 'electron.exe'" -ErrorAction SilentlyContinue |
+        $exeName = if ($packaged) { 'PocketRig.exe' } else { 'electron.exe' }
+        $existing = @(Get-CimInstance Win32_Process -Filter "Name = '$exeName'" -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.ExecutablePath -and
                 [string]::Equals($_.ExecutablePath, $electronExe, [StringComparison]::OrdinalIgnoreCase) -and
-                $_.CommandLine -notmatch '--type='
+                $_.CommandLine -notmatch '--type=' -and
+                (!$packaged -or $_.CommandLine -notmatch '[\\/]backend[\\/]dist[\\/]server\.js')
             })
         foreach ($item in $existing) {
             try {
@@ -65,7 +73,9 @@ try {
             } catch {}
         }
         Start-Sleep -Milliseconds 350
-        $started = Start-Process -FilePath $electronExe -ArgumentList '.' -WorkingDirectory $desktopAppDir -PassThru
+        $launchArgs = @{ FilePath=$electronExe; WorkingDirectory=$desktopAppDir; PassThru=$true }
+        if (!$packaged) { $launchArgs.ArgumentList = '.' }
+        $started = Start-Process @launchArgs
         $result.ok = $true
         $result.launched = [bool]$started
         $result.message = '已使用管理员权限启动 Game Connector，SudoVDA 独立虚拟屏隔离已解锁。'

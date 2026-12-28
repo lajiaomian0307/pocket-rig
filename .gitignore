@@ -37,3 +37,6 @@ logs/
 *token*.json
 Thumbs.db
 .DS_Store
+/pc-hub/release/
+/pc-hub/desktop/stage/
+*.exe
