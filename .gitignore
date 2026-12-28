@@ -39,4 +39,6 @@ Thumbs.db
 .DS_Store
 /pc-hub/release/
 /pc-hub/desktop/stage/
+/pc-hub/vendor/easytier/
+/android-client/app/src/main/jniLibs/arm64-v8a/libeasytier_core.so
 *.exe

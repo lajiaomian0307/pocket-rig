@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { TLSSocket } from 'node:tls'
 import { ApiError } from '../core.js'
 import type { Pairing } from '../pairing/index.js'
 
@@ -57,7 +58,9 @@ export function installAuth(app: FastifyInstance, pairing: Pairing, now = Date.n
     const ip = remoteAddress.replace(/^::ffff:(?=\d+\.)/i, '')
     const forwarded = Object.keys(req.headers).some(name =>
       name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-'))
-    const local = loopback.has(remoteAddress) && !forwarded && localHost.test(req.headers.host ?? '')
+    // EasyTier can forward HTTPS from loopback. Only the desktop HTTP listener grants local access.
+    const local = !(req.raw.socket as TLSSocket).encrypted &&
+      loopback.has(remoteAddress) && !forwarded && localHost.test(req.headers.host ?? '')
     // Prevent arbitrary browser origins and DNS rebinding from acting as the desktop UI.
     const origin = req.headers.origin
     if (origin && (!local || origin !== req.protocol + '://' + req.headers.host)) {

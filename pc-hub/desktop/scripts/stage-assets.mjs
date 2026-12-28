@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 
 const desktop = resolve(import.meta.dirname, '..')
@@ -63,6 +63,16 @@ try {
     if (file.endsWith('.schema.json')) copy(join(repo, 'shared/schemas', file), join(assets, 'shared/schemas', file))
   }
   for (const file of runtimeScripts) copy(join(repo, 'scripts', file), join(assets, 'scripts', file))
+  const vendor = join(hub, 'vendor/easytier')
+  if (existsSync(join(vendor, 'easytier-core.exe'))) {
+    const target = join(assets, 'vendor/easytier')
+    mkdirSync(target, { recursive: true })
+    for (const file of ['easytier-core.exe', 'easytier-cli.exe', 'Packet.dll']) {
+      const path = join(vendor, file)
+      if (!lstatSync(path).isFile()) throw Error('Invalid EasyTier binary: ' + file)
+      copyFileSync(path, join(target, file))
+    }
+  }
   copy(join(desktop, 'tray.png'), join(assets, 'tray.png'))
 } finally {
   rmSync(install, { recursive: true, force: true })

@@ -32,6 +32,7 @@ import { createGameScanner, markImported, type GameCandidate } from './games/sca
 import { Telemetry } from './telemetry/index.js'
 import { devicePresets, Layouts } from './layouts/index.js'
 import { installAuth } from './middleware/auth.js'
+import { P2pNetwork, type P2pService } from './network/p2p.js'
 import { RemoteNetwork } from './network/remote.js'
 import { loadOrCreateTlsIdentity } from './network/tls.js'
 import { Pairing, type Claim } from './pairing/index.js'
@@ -46,6 +47,8 @@ interface Dependencies {
   now?: () => number
   ips?: () => string[]
   networkInterfaces?: ConstructorParameters<typeof RemoteNetwork>[1]
+  p2p?: P2pService
+  p2pEnabled?: boolean
   androidDir?: string
   supervisor?: ManagedEngineSupervisor
   apollo?: ApolloClient
@@ -129,6 +132,13 @@ export function buildApp(deps: Dependencies = {}) {
   })))
   const tls = cfg.tlsPort > 0 ? loadOrCreateTlsIdentity(cfg.dataDir) : undefined
   const https = tls && createHttpsServer({ key: tls.keyPem, cert: tls.certPem }, (req, res) => app.routing(req, res))
+  let httpListening = false
+  let p2pStarting = false
+  function startP2p() {
+    if (!httpListening || (https && !https.listening) || p2pStarting) return
+    p2pStarting = true
+    void p2p.start().catch(() => undefined)
+  }
   async function listenTls() {
     if (!https) return
     await app.ready()
@@ -139,9 +149,14 @@ export function buildApp(deps: Dependencies = {}) {
         resolve()
       })
     })
+    startP2p()
   }
   const remote = new RemoteNetwork(cfg, interfaces, tls?.sha256)
-  const pairing = new Pairing(cfg, now, () => remote.endpoints(), remote.tlsInfo)
+  const p2p: P2pService = deps.p2p ?? new P2pNetwork({
+    dataDir: cfg.dataDir, hostId: (): string => pairing.hostId, httpPort: cfg.port, tlsPort: cfg.tlsPort,
+    ...(tls && { tlsCertSha256: tls.sha256 }), ips, active: deps.p2pEnabled ?? process.env.NODE_ENV !== 'test',
+  })
+  const pairing = new Pairing(cfg, now, () => remote.endpoints(), remote.tlsInfo, () => p2p.descriptor())
   const updates = new Updates(cfg.dataDir, () => remote.read().updateFeedUrl, deps.androidDir)
   const desktopUpdates = new DesktopUpdates(deps.desktopUpdateFetcher, now)
   const apollo = deps.apollo ?? apolloClient(cfg.dataDir)
@@ -240,6 +255,8 @@ export function buildApp(deps: Dependencies = {}) {
   let recovery = Promise.resolve()
   let startup: Promise<boolean> | undefined
   app.addHook('onListen', async () => {
+    httpListening = true
+    startP2p()
     publish()
     recovery = adapters.restoreAllPending().catch(() => undefined)
     startup = supervisor.start().catch(() => false)
@@ -247,6 +264,7 @@ export function buildApp(deps: Dependencies = {}) {
     void doctor.report().catch(() => undefined)
   })
   app.addHook('preClose', async () => {
+    await p2p.close()
     if (https?.listening) await new Promise<void>(resolve => https.close(() => resolve()))
     if (doctor instanceof Doctor) doctor.stop()
     await display.close()
@@ -261,8 +279,21 @@ export function buildApp(deps: Dependencies = {}) {
     api.get('/network/ping', shared, async () => ({ ok: true, serverTimeMs: now() }))
     api.get('/network/remote', local, async () => remote.status())
     api.put('/network/remote', local, async req => remote.save(req.body))
-    api.get('/network/endpoints', shared, async () => ({
+    api.get('/network/p2p', local, async () => p2p.status())
+    api.put('/network/p2p', local, async req => {
+      if (Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')
+      return p2p.save(req.body)
+    })
+    api.post('/network/p2p/rotate', local, async req => {
+      assertNoParams(req.body, req.query)
+      pairing.invalidateSession()
+      const status = await p2p.rotate()
+      pairing.invalidateSession()
+      return status
+    })
+    api.get('/network/endpoints', shared, async req => ({
       hostId: pairing.hostId, hostName: cfg.hostName, endpoints: remote.endpoints(), ...remote.tlsInfo,
+      ...(pairing.authorized(req.headers.authorization) && { p2p: p2p.descriptor() }),
     }))
     api.get('/app/update/manifest', shared, async () => updates.manifest())
     api.get('/app/update/apk', shared, async (_req, reply) => {

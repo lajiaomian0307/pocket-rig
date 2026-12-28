@@ -145,6 +145,9 @@ main { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #2a415d transpar
 .remote-ports { display: grid; grid-template-columns: repeat(auto-fit,minmax(8rem,1fr)); gap: .75rem }
 .remote-checklist summary { cursor: pointer }
 .remote-checklist ul,.remote-checklist p { margin-top: .55rem }
+.p2p-settings { display: grid; gap: .65rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem }
+.p2p-heading { display: flex; gap: .5rem; align-items: center; justify-content: space-between; flex-wrap: wrap }
+.p2p-settings details form { margin-top: .65rem }
 .update-metadata { display: grid; gap: .45rem; margin: 0 }
 .update-metadata div { display: grid; grid-template-columns: 6rem 1fr; gap: .5rem }
 .update-metadata dd { margin: 0 }

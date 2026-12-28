@@ -50,6 +50,11 @@ export interface RemoteStatus {
   tlsPort: number; tlsCertSha256?: string
   requiredPorts: Array<{ protocol: 'TCP' | 'UDP'; ports: Array<number | string>; purpose: 'companion' | 'apollo' }>
 }
+export interface P2pStatus {
+  enabled: boolean; running: boolean; binaryAvailable: boolean; relayConnected: boolean
+  natType: string | null; peerCount: number; networkName: string; relayPeers: string[]
+  hostIp: string; error: string | null
+}
 export interface UpdateConfig { releaseNotes: string; externalFeedUrl: string; disableDefaultFeed?: boolean }
 export interface DesktopUpdate {
   currentVersion: string; latestVersion: string | null; hasUpdate: boolean; releaseUrl: string
@@ -59,7 +64,8 @@ export interface UpdateManifest extends UpdateConfig {
   sizeBytes: number; sha256: string | null; source: 'hosted' | 'release' | 'debug' | null
 }
 export interface Session {
-  qr: { expiresAt: number; ips: string[]; endpoints?: Endpoint[] }; uri: string; legacyUri?: string | null
+  qr: { expiresAt: number; ips: string[]; endpoints?: Endpoint[]; p2p?: { networkName: string } }
+  uri: string; legacyUri?: string | null
 }
 export type Status = 'ok' | 'warn' | 'error'
 export interface Check { id: string; title: string; status: Status; summary: string; fixActionId?: string }
@@ -118,6 +124,8 @@ declare global {
   }
 }
 const errors: Record<string,string> = {
+  invalid_p2p_config: '请输入 1 到 4 个不同的中继地址。每行一个，格式如 tcp://public.easytier.top:11010。',
+  p2p_config_unavailable: '无法保存内置 P2P 设置，请检查本机数据目录权限。',
   apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
   apollo_not_installed: '未检测到本地 Apollo 串流引擎，请先按体检指引安装 Apollo。',
   apollo_already_installed: '检测到现有 Apollo，请刷新安装状态。',

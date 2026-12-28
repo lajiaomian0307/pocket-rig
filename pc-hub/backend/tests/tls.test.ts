@@ -64,14 +64,15 @@ it('shares a live pair session and device across HTTP and HTTPS, presenting the 
   const http = await app.listen({ port: 0, host: cfg.host })
   await app.listenTls()
 
-  const httpsJson = <T>(path: string, payload?: object, host = '127.0.0.1') => new Promise<{
+  const httpsJson = <T>(path: string, payload?: object, host = '127.0.0.1', authorization?: string) => new Promise<{
     status: number; fingerprint: string; data: T
   }>((resolve, reject) => {
     const body = payload && JSON.stringify(payload)
     const req = request({ hostname: cfg.host, servername: 'localhost', port: tlsPort, path: base + path, ca, agent: false,
-      method: payload ? 'POST' : 'GET', headers: body ? {
-        Host: host, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
-      } : { Host: host } }, response => {
+      method: payload ? 'POST' : 'GET', headers: {
+        Host: host, ...(authorization && { authorization }),
+        ...(body && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }),
+      } }, response => {
       const peer = (response.socket as TLSSocket).getPeerCertificate()
       const fingerprint = createHash('sha256').update(peer.raw).digest('hex')
       let text = ''
@@ -83,16 +84,19 @@ it('shares a live pair session and device across HTTP and HTTPS, presenting the 
   })
   const session = await (await fetch(http + base + '/pair/session', { method: 'POST' })).json()
   expect(session).toMatchObject({ tlsPort, tlsCertSha256: session.qr.tlsCertSha256 })
-  const claim = await httpsJson<{ hostInfo: object }>('/pair/claim', { ...device, pairToken: session.qr.pairToken })
+  const claim = await httpsJson<{ hostInfo: object; deviceToken: string }>('/pair/claim', { ...device, pairToken: session.qr.pairToken })
   expect(claim.status).toBe(200)
   expect(session.qr.tlsCertSha256).toBe(claim.fingerprint)
   const pin = { tlsCertSha256: claim.fingerprint, tlsPort }
   expect(claim.data.hostInfo).toMatchObject(pin)
   expect(claim.data).toMatchObject(pin)
-  expect((await httpsJson('/network/endpoints')).data).toMatchObject(pin)
+  expect((await httpsJson('/network/endpoints')).status).toBe(401)
+  expect((await httpsJson('/network/endpoints', undefined, cfg.host, 'Bearer ' + claim.data.deviceToken)).data).toMatchObject(pin)
   const remote = await (await fetch(http + base + '/network/remote')).json()
   expect(remote).toMatchObject({ ...pin, config: { remoteScheme: 'https', remoteCompanionPort: tlsPort } })
   expect((await httpsJson('/devices', undefined, 'public.example.net')).status).toBe(403)
+  expect((await httpsJson('/devices')).status).toBe(403)
+  expect((await httpsJson('/network/p2p')).status).toBe(403)
   expect((await (await fetch(http + base + '/devices')).json())[0]).toMatchObject(device)
   await expect(fetch(`https://127.0.0.1:${tlsPort}${base}/health`)).rejects.toThrow()
   await app.close()

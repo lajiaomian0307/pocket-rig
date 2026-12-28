@@ -1,13 +1,62 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download } from 'lucide-react'
 import {
-  api, secondsLeft, timeText, type Device, type Endpoint, type Page, type RemoteConfig, type RemoteStatus,
+  api, secondsLeft, timeText, type Device, type Endpoint, type Page, type P2pStatus, type RemoteConfig, type RemoteStatus,
   type Session, type UpdateConfig, type UpdateManifest,
 } from './api'
 import { Heading, Modal } from './ui'
 
 const endpointLabels = { lan: '局域网', vpn: 'VPN / 组网', remote: '远程' }
 const apkSources = { hosted: '手动托管', release: 'Release 构建', debug: 'Debug 构建' }
+
+const p2pErrors: Record<string, string> = {
+  p2p_tls_unavailable: '请启用可用于穿透的 Companion HTTPS 端口。',
+  p2p_target_unavailable: '无法在本机地址上确认 Companion HTTPS 服务。',
+  p2p_start_failed: '内置 P2P 核心启动失败。',
+  p2p_core_exited: '内置 P2P 核心已退出。',
+  p2p_config_unavailable: '无法读取内置 P2P 设置。',
+}
+
+export function P2pSettings({ status, busy, unavailable, save, rotate }: {
+  status?: P2pStatus; busy: boolean; unavailable?: boolean
+  save: (change: { enabled?: boolean; relayPeers?: string[] }) => void; rotate: () => void
+}) {
+  const ready = status?.running && status.relayConnected
+  const badge = !status ? (unavailable ? '状态暂不可用' : '正在读取状态…') :
+    !status.enabled ? '已关闭' : !status.binaryAvailable ? '未安装内置内核' :
+      ready ? '5G 穿透就绪' : status.error ? '连接异常' : '正在连接信令节点'
+  return <div className="p2p-settings">
+    <div className="p2p-heading">
+      <h3>内置 5G 穿透 (免配置 P2P)</h3>
+      <span className={'badge' + (ready ? ' ok' : '')}>{badge}</span>
+    </div>
+    {status && <>
+      <p>NAT 类型 · {status.natType ?? '未知'}　在线对等数 · {status.peerCount}</p>
+      {status.error && <p className="warn">{p2pErrors[status.error] ?? '内置 P2P 状态暂不可用。'}</p>}
+      <label className="remote-enable">
+        <input type="checkbox" role="switch" disabled={busy} checked={status.enabled}
+          onChange={e => save({ enabled: e.target.checked })}/>启用内置 5G 穿透
+      </label>
+      <details className="remote-checklist">
+        <summary>高级：自定义中继节点与重置密钥</summary>
+        <form onSubmit={e => {
+          e.preventDefault()
+          const peers = String(new FormData(e.currentTarget).get('relayPeers'))
+          save({ relayPeers: peers.split(/\r?\n/).map(peer => peer.trim()).filter(Boolean) })
+        }}>
+          <label>中继节点（每行一个）
+            <textarea key={status.relayPeers.join('\n')} name="relayPeers" defaultValue={status.relayPeers.join('\n')}
+              rows={4} maxLength={1063} required spellCheck={false}/>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button className="primary" disabled={busy}>保存并刷新二维码</button>
+            <button type="button" className="danger" disabled={busy} onClick={rotate}>重置 P2P 房间密钥</button>
+          </div>
+        </form>
+      </details>
+    </>}
+  </div>
+}
 
 export function RemoteSettings({ status, busy, save }: {
   status: RemoteStatus; busy: boolean; save: (config: RemoteConfig) => void
@@ -94,6 +143,11 @@ export function Pair({ hub, reload, busy, run }: Page) {
   const [remove, setRemove] = useState<Device>()
   const [error, setError] = useState(false)
   const [remote, setRemote] = useState<RemoteStatus>()
+  const [p2p, setP2p] = useState<P2pStatus>()
+  const [p2pError, setP2pError] = useState(false)
+  const [rotateP2p, setRotateP2p] = useState(false)
+  const publishedRoom = useRef<string | undefined>(undefined)
+  const sessionRequests = useRef(Promise.resolve())
   const [manifest, setManifest] = useState<UpdateManifest>()
   const [remoteError, setRemoteError] = useState(false)
   const [updateError, setUpdateError] = useState(false)
@@ -106,16 +160,55 @@ export function Pair({ hub, reload, busy, run }: Page) {
     return () => { active = false }
   }, [])
   useEffect(() => {
+    if (busy) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const status = await api<P2pStatus>('/network/p2p')
+        if (!active) return
+        setP2p(status)
+        setP2pError(false)
+        const room = status.running ? status.networkName : undefined
+        if (publishedRoom.current !== room) {
+          publishedRoom.current = room
+          refresh(n => n + 1)
+        }
+      } catch { if (active) setP2pError(true) }
+      if (active) timer = setTimeout(poll, 3000)
+    }
+    void poll()
+    return () => { active = false; clearTimeout(timer) }
+  }, [busy])
+  function mutateP2p(change?: { enabled?: boolean; relayPeers?: string[] }) {
+    void run(async () => {
+      const status = change ? await api<P2pStatus>('/network/p2p', 'PUT', change) :
+        await api<P2pStatus>('/network/p2p/rotate', 'POST')
+      publishedRoom.current = status.running ? status.networkName : undefined
+      setP2p(status)
+      setP2pError(false)
+      setRotateP2p(false)
+      setLegacyMode(false)
+      refresh(n => n + 1)
+      return change ? '内置 P2P 设置已保存，正在刷新二维码。' : 'P2P 房间密钥已重置，正在刷新二维码。'
+    })
+  }
+  useEffect(() => {
     let active = true
     setCurrent(undefined); setError(false); setCopied(false)
-    void Promise.all([api<Session>('/pair/session', 'POST'), import('qrcode')]).then(async ([{ qr, uri, legacyUri }, { default: QRCode }]) => {
+    const request = sessionRequests.current.then(() => active ? api<Session>('/pair/session', 'POST') : undefined)
+    sessionRequests.current = request.then(() => undefined, () => undefined)
+    void Promise.all([request, import('qrcode')]).then(async ([data, { default: QRCode }]) => {
+      if (!active || !data) return
+      const { qr, uri, legacyUri } = data
       const toImage = async (link: string) => ({
         image: await QRCode.toDataURL(link, { width: 800, margin: 3, errorCorrectionLevel: 'L' }), uri: link,
       })
       const [modern, legacy] = await Promise.all([toImage(uri), legacyUri ? toImage(legacyUri) : undefined])
       if (active) {
         setTick(Date.now())
-        setCurrent({ modern, ...(legacy && { legacy }), end: qr.expiresAt, hasEndpoints: !!(qr.endpoints?.length || qr.ips.length) })
+        setCurrent({ modern, ...(legacy && { legacy }), end: qr.expiresAt,
+          hasEndpoints: !!(qr.p2p || qr.endpoints?.length || qr.ips.length) })
       }
     }).catch(() => { if (active) setError(true) })
     const timer = setInterval(() => setTick(Date.now()), 300)
@@ -134,7 +227,7 @@ export function Pair({ hub, reload, busy, run }: Page) {
     <div className="split">
       <section className="panel pair">
         <h2><QrCode/>扫码连接本机</h2>
-        <p>通过局域网、VPN 或已配置的远程地址扫码绑定。</p>
+        <p>通过局域网、内置 P2P、VPN 或已配置的远程地址扫码绑定。</p>
         <div className="qr">
           {paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : !code ? '正在生成…' :
             !remaining ? '二维码已过期' : <img alt={showingLegacy ? '旧版局域网配对二维码' : '本机一次性配对二维码'} src={code.image}/>}
@@ -168,6 +261,7 @@ export function Pair({ hub, reload, busy, run }: Page) {
     <div className="split mt-5">
       <section className="panel pair-settings">
         <h2><Network/>跨网与远程连接</h2>
+        <P2pSettings status={p2p} busy={busy} unavailable={p2pError} save={mutateP2p} rotate={() => setRotateP2p(true)}/>
         {remote ? <RemoteSettings status={remote} busy={busy} save={config => void run(async () => {
           setRemote(await api<RemoteStatus>('/network/remote', 'PUT', config))
           setLegacyMode(false)
@@ -193,6 +287,10 @@ export function Pair({ hub, reload, busy, run }: Page) {
         <Smartphone/><div className="flex-1"><h3>{d.deviceName}</h3><p>{d.model} · {timeText(d.pairedAt)}</p></div>
         <button className="danger" onClick={() => setRemove(d)}><Unlink2/>吊销权限</button></div>)}
     </section>
+    {rotateP2p && <Modal title="重置 P2P 房间密钥" close={() => setRotateP2p(false)}>
+      <p>当前 P2P 连接将断开。手机可通过局域网重新获取连接信息，或扫描新的二维码。</p>
+      <button className="danger" disabled={busy} onClick={() => mutateP2p()}>确认重置</button>
+    </Modal>}
     {remove && <Modal title="吊销设备权限" close={() => setRemove(undefined)}>
       <p>「{remove.deviceName}」将立即失去 Companion 访问权限，重新扫码后才能连接。</p>
       <button disabled={busy} className="danger" onClick={() => run(async () => {

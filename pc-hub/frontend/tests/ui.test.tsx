@@ -3,17 +3,35 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
 import { Library } from '../src/Library'
-import { Pair, RemoteSettings, UpdateSettings } from '../src/Pair'
+import { Pair, P2pSettings, RemoteSettings, UpdateSettings } from '../src/Pair'
 import { Onboarding } from '../src/Onboarding'
 import { TelemetryStrip } from '../src/ui'
 import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
 
-it('shows both V10 settings cards and the existing pairing controls', () => {
+it('shows built-in P2P, remote access, OTA and the existing pairing controls', () => {
   const props: Page = { hub: { games: [], layouts: [], devices: [], presets: [] }, reload: async () => {},
     run: async () => {}, scan: async () => {}, busy: false, scanning: false }
   const markup = renderToStaticMarkup(<Pair {...props}/>)
+  expect(markup).toContain('内置 5G 穿透 (免配置 P2P)')
   for (const label of ['跨网与远程连接', '手机端在线升级 (OTA)', '刷新二维码', '已配对设备'])
     expect(markup).toContain(label)
+})
+
+it('renders P2P readiness, NAT, peers and the local management controls', () => {
+  const status = { enabled: true, running: true, binaryAvailable: true, relayConnected: true,
+    natType: 'FullCone', peerCount: 2, networkName: 'pr-' + 'a'.repeat(24),
+    relayPeers: ['tcp://public.easytier.top:11010'], hostIp: '10.126.127.1', error: null }
+  const props = { status, busy: false, save: () => {}, rotate: () => {} }
+  const markup = renderToStaticMarkup(<P2pSettings {...props}/>)
+  for (const label of ['5G 穿透就绪', 'FullCone', '在线对等数 · 2', 'role="switch"',
+    '高级：自定义中继节点与重置密钥', 'tcp://public.easytier.top:11010', '保存并刷新二维码', '重置 P2P 房间密钥']) {
+    expect(markup).toContain(label)
+  }
+  for (const [change, label] of [
+    [{ relayConnected: false }, '正在连接信令节点'],
+    [{ running: false, relayConnected: false, binaryAvailable: false }, '未安装内置内核'],
+    [{ running: false, relayConnected: false, enabled: false }, '已关闭'],
+  ] as const) expect(renderToStaticMarkup(<P2pSettings {...props} status={{ ...status, ...change }}/>)).toContain(label)
 })
 
 it('renders ordered LAN, VPN and remote destinations with the preset ports and HTTPS selection', () => {
