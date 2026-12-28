@@ -2,6 +2,9 @@ package com.gameconnector
 
 import com.gameconnector.companion.*
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -10,15 +13,26 @@ import org.junit.Test
 
 class CompanionClientTest {
     private val server = MockWebServer().apply { start() }
+    private var probeOnServer = 0
     private val api = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         assertEquals(ip, request.url.host)
         assertEquals(19527, request.url.port)
-        chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+        if (request.url.encodedPath == "/api/v1/health" && probeOnServer == 0) {
+            assertNull(request.header("Authorization"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"status":"ok","hostId":"$hostId"}""".toResponseBody()).build()
+        } else {
+            if (request.url.encodedPath == "/api/v1/health") probeOnServer--
+            chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+        }
     }.build())
     private val qr = QrPairParser.parse(payload(System.currentTimeMillis() + 100_000))
     private fun respond(body: String, status: Int = 200) = server.enqueue(MockResponse().setResponseCode(status).setBody(body))
-    private fun health() = respond("""{"status":"ok","hostId":"$hostId"}""")
+    private fun health() {
+        probeOnServer++
+        respond("""{"status":"ok","hostId":"$hostId"}""")
+    }
     private fun claim() = api.claim(qr, "phone", "客厅手机", "GT8")
     @Test fun probesThreeAuthenticatedSamplesAndDecodesOptionalGpu() {
         repeat(3) { respond("""{"ok":true,"serverTimeMs":77}""") }
@@ -94,8 +108,16 @@ class CompanionClientTest {
         assertTrue(pin.body.readUtf8().contains("\"0032\""))
     }
     @Test fun mismatchedHostNeverReceivesPairToken() {
+        probeOnServer++
         respond("""{"status":"ok","hostId":"different"}""")
         assertThrows(HubFailure::class.java) { claim() }
+        assertEquals(1, server.requestCount)
+    }
+    @Test fun authenticatedRequestStopsWhenTheAddressNowBelongsToAnotherHub() {
+        probeOnServer++
+        respond("""{"status":"ok","hostId":"different"}""")
+        assertThrows(java.io.IOException::class.java) { api.games(session()) }
+        assertEquals("/api/v1/health", server.takeRequest().also { assertNull(it.getHeader("Authorization")) }.path)
         assertEquals(1, server.requestCount)
     }
     @Test fun parsesLibraryAndNeverFollowsIconUrl() {

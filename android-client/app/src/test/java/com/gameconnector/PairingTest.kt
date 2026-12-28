@@ -40,10 +40,32 @@ class QrPairParserTest {
         listOf(99L, 120100L, 120101L).forEach { reject(json, it) }
         assertEquals(token, QrPairParser.parse(json, 120099).pairToken)
     }
-    @Test fun rejectsNonLanAndAmbiguousAddresses() {
-        listOf("127.0.0.1","10.0.0.256","192.168.00.5","169.254.4.2","172.32.1.1","8.8.8.8",
-            "10.0.0.1@remote", "localhost", "::1", "192.168.1.4:80").forEach { reject(json.replace(ip, it)) }
+    @Test fun rejectsMalformedAndAmbiguousAddresses() {
+        listOf("127.0.0.1", "10.0.0.256", "192.168.00.5", "169.254.4.2", "10.0.0.1@remote",
+            "localhost", "::1", "192.168.1.4:80").forEach { reject(json.replace(ip, it)) }
         listOf("172.16.1.2","172.31.2.3","10.99.1.1").forEach { assertTrue(QrPairParser.lan(it)) }
+    }
+    @Test fun acceptsLanVpnPublicAndDnsNames() {
+        listOf("192.168.1.4", "172.16.0.1", "100.64.0.0", "100.127.255.255", "8.8.8.8",
+            "pc.tail1234.ts.net", "home.example.com", "PC01").forEach { assertTrue(it, QrPairParser.validHost(it)) }
+        listOf("0.0.0.0", "127.23.3.4", "169.254.1.2", "224.0.0.1", "255.255.255.255", "01.2.3.4",
+            "2130706433", "0x7f000001", "127.1", "pc.123", "localhost", "foo.localhost", "pc\n.example.com",
+            " pc.example.com", "https://pc.example.com", "pc.example.com/path", "a@pc.example.com",
+            "pc.example.com?query", "-host.example.com", "host..example.com", "host.example.com.",
+            "${"a".repeat(64)}.example.com").forEach { assertFalse(it, QrPairParser.validHost(it)) }
+    }
+    @Test fun synthesizesLegacyEndpointsAndPrefersAdvertisedSchemeAndPorts() {
+        val legacy = QrPairParser.parse(json.replace(ip, "$ip\",\"100.64.0.1\",\"8.8.8.8"), 100)
+        assertEquals(EndpointKind.entries, legacy.endpoints.map { it.kind })
+        val endpoint = """{"address":"pc.tail1234.ts.net","scheme":"https","kind":"vpn","companionPort":443,"apolloPort":47989}"""
+        val extended = json.replace("\"$ip\"", "").dropLast(1) + ",\"endpoints\":[$endpoint]}"
+        val qr = QrPairParser.parse(extended, 100)
+        assertTrue(qr.ips.isEmpty())
+        assertEquals(HostEndpoint("pc.tail1234.ts.net", 443, 47989, "https", EndpointKind.VPN), qr.endpoints.single())
+        reject(extended.replace("https", "ftp"))
+        reject(extended.replace("\"vpn\"", "\"local\""))
+        reject(extended.replace("443", "0"))
+        reject(extended.replace(endpoint, "$endpoint,$endpoint"))
     }
     @Test fun rejectsMalformedTypesAndDuplicateFields() {
         listOf(json.replace("19527","0"), json.replace("47989","65536"), json.replace("19527","\"19527\""),

@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
@@ -18,11 +19,14 @@ interface Sessions {
     fun read(): HostSession?
 }
 
-class DeviceCredentialStore(context: Context) : Sessions {
+class DeviceCredentialStore internal constructor(context: Context, private val testKey: (() -> SecretKey)?) : Sessions {
+    constructor(context: Context) : this(context, null)
+
     private val file = AtomicFile(File(context.noBackupFilesDir, "hub.bin"))
     private val alias = "com.gameconnector.companion.v1"
 
     private fun key(): SecretKey {
+        testKey?.let { return it() }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
@@ -42,6 +46,9 @@ class DeviceCredentialStore(context: Context) : Sessions {
             addProperty("name", s.name)
             addProperty("token", s.deviceToken)
             s.apolloId?.let { addProperty("apolloId", it) }
+            add("endpoints", JsonArray().apply { s.knownEndpoints.forEach { add(it.toJson()) } })
+            add("activeEndpoint", s.activeEndpoint.toJson())
+            s.customEndpoint?.let { add("customEndpoint", it.toJson()) }
         }.toString().toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -66,8 +73,16 @@ class DeviceCredentialStore(context: Context) : Sessions {
         val bytes = cipher.doFinal(raw, 12, raw.size - 12)
         return try {
             with(JsonParser.parseString(bytes.decodeToString()).asJsonObject) {
-                HostSession(string("hostId"), string("name"), string("ip"), number("port"),
-                    number("apolloPort"), string("token"), get("apolloId")?.asString)
+                val apolloId = get("apolloId")?.asString
+                val endpoints = getAsJsonArray("endpoints")
+                if (endpoints == null) {
+                    HostSession(string("hostId"), string("name"), string("ip"), number("port"),
+                        number("apolloPort"), string("token"), apolloId)
+                } else {
+                    HostSession(string("hostId"), string("name"), HostEndpoint.fromArray(endpoints),
+                        HostEndpoint.fromJson(getAsJsonObject("activeEndpoint")), string("token"), apolloId,
+                        getAsJsonObject("customEndpoint")?.let(HostEndpoint::fromJson))
+                }
             }
         } finally { bytes.fill(0) }
     }

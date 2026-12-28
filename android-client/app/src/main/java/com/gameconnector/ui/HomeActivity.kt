@@ -25,6 +25,7 @@ import android.widget.Space
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -52,6 +53,7 @@ class HomeActivity : AppCompatActivity() {
     private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) it.data?.getStringExtra("pair")?.let(model::claim)
     }
+    private lateinit var updateDialog: UpdateDialog
 
     private val wide get() = resources.configuration.screenWidthDp >= 640
 
@@ -59,6 +61,7 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var statusGlow: View
     private lateinit var hostNameText: TextView
     private lateinit var hostMetaText: TextView
+    private lateinit var endpointBadge: TextView
     private lateinit var scanBtn: MaterialButton
     private lateinit var refreshBtn: ImageButton
     private lateinit var settingsBtn: ImageButton
@@ -80,6 +83,7 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        updateDialog = UpdateDialog(this, model)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ConnectorDesign.BG_OBSIDIAN)
@@ -152,6 +156,7 @@ class HomeActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.ui.collect { render(it) } }
                 launch { model.intents.collect { startActivity(it) } }
+                launch { model.updates.collect(updateDialog::render) }
                 launch {
                     while (isActive) {
                         model.sampleHost()
@@ -202,11 +207,13 @@ class HomeActivity : AppCompatActivity() {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
-                hostMetaText = label("扫码即可自动完成局域网配对", 11.5f, ConnectorDesign.TEXT_MUTED, false).apply {
-                    maxLines = 1
+                hostMetaText = label("扫码即可自动配对", 11.5f, ConnectorDesign.TEXT_MUTED, false).apply {
+                    maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                 }
+                endpointBadge = label("", 11.5f, ConnectorDesign.EMERALD, true)
                 addView(hostNameText)
+                addView(endpointBadge)
                 addView(hostMetaText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
             }
             addView(infoCol, flex())
@@ -234,8 +241,25 @@ class HomeActivity : AppCompatActivity() {
             refreshBtn = buildIconActionButton(R.drawable.ic_gc_refresh, "刷新") { model.refresh() }
             addView(refreshBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
 
-            settingsBtn = buildIconActionButton(R.drawable.ic_gc_settings, "Artemis 高级设置") {
-                startActivity(Intent(this@HomeActivity, StreamSettings::class.java))
+            settingsBtn = buildIconActionButton(R.drawable.ic_gc_settings, "设置") {
+                val state = model.ui.value
+                PopupMenu(this@HomeActivity, settingsBtn).apply {
+                    menu.add("检查更新").setOnMenuItemClickListener {
+                        model.checkUpdates(manual = true)
+                        true
+                    }
+                    state.host?.let { host ->
+                        menu.add("远程地址").setOnMenuItemClickListener {
+                            this@HomeActivity.showRemoteEndpointDialog(host) { model.setCustomEndpoint(host.hostId, it) }
+                            true
+                        }
+                    }
+                    menu.add("Artemis 高级设置").setOnMenuItemClickListener {
+                        startActivity(Intent(this@HomeActivity, StreamSettings::class.java))
+                        true
+                    }
+                    show()
+                }
             }
             addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
         }
@@ -340,6 +364,11 @@ class HomeActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        updateDialog.clear()
+        super.onDestroy()
+    }
+
     private fun startBreathingPulse() {
         if (pulseAnimator != null) return
         pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -399,6 +428,8 @@ class HomeActivity : AppCompatActivity() {
         }
         (statusDot.background as? GradientDrawable)?.setColor(dotColor)
         statusGlow.visibility = if (state.connected) View.VISIBLE else View.INVISIBLE
+        endpointBadge.text = pc?.activeEndpoint?.kind?.badge.orEmpty()
+        endpointBadge.visibility = if (state.connected && pc != null) View.VISIBLE else View.GONE
 
         if (pc == null) {
             hostNameText.text = "未配对游戏电脑"
@@ -412,9 +443,9 @@ class HomeActivity : AppCompatActivity() {
                 !state.connected -> "主机离线"
                 pc.apolloId == null -> "待完成引擎授权"
                 apolloCheck?.status == "ok" -> "引擎就绪"
-                else -> "局域网在线"
+                else -> "主机在线"
             }
-            hostMetaText.text = listOfNotNull(pc.ip,
+            hostMetaText.text = listOfNotNull(pc.ip.takeUnless { state.connected },
                 state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
                 state.telemetry?.gpuName?.let { name ->
                     state.telemetry.gpuTempC?.let { "$name $it°C" } ?: name

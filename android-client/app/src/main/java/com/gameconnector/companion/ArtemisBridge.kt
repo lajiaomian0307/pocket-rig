@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicReference
 /** Called only on the IO dispatcher. Never keep the Game or Home activity alive. */
 class ArtemisBridge(private val context: Context) : ApolloPairing {
     private val identity by lazy { IdentityManager(context).uniqueId }
-    private fun HostSession.address() = ComputerDetails.AddressTuple(ip, apolloPort)
+    private fun HostSession.address() =
+        ComputerDetails.AddressTuple(activeEndpoint.address, activeEndpoint.apolloPort)
     private fun HostSession.http(cert: X509Certificate? = null) =
         NvHTTP(address(), 0, identity, cert, PlatformBinding.getCryptoProvider(context))
 
@@ -114,8 +115,8 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
             putExtra("gc.gameName", game.name)
             putExtra("gc.hasIcon", game.hasIcon)
             putExtra("gc.defaultLayout", game.defaultLayoutId)
-            putExtra(Game.EXTRA_HOST, host.ip)
-            putExtra(Game.EXTRA_PORT, host.apolloPort)
+            putExtra(Game.EXTRA_HOST, host.activeEndpoint.address)
+            putExtra(Game.EXTRA_PORT, host.activeEndpoint.apolloPort)
             putExtra(Game.EXTRA_HTTPS_PORT, pc.httpsPort)
             putExtra(Game.EXTRA_UNIQUEID, identity)
             putExtra(Game.EXTRA_PC_UUID, pc.uuid)

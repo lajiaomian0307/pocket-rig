@@ -23,6 +23,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +49,12 @@ class StreamControlDrawerTest {
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"stopped":true}"""))
             val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
                 val req = chain.request()
-                chain.proceed(req.newBuilder().url(server.url(req.url.encodedPath)).build())
+                if (req.url.encodedPath == "/api/v1/health") {
+                    assertNull(req.header("Authorization"))
+                    reply(req, """{"status":"ok","hostId":"$hostId"}""")
+                } else {
+                    chain.proceed(req.newBuilder().url(server.url(req.url.encodedPath)).build())
+                }
             }.build())
 
             val controller = Robolectric.buildActivity(Activity::class.java).create().start().resume()

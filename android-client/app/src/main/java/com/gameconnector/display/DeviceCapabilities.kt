@@ -2,6 +2,7 @@ package com.gameconnector.display
 
 import android.content.Context
 import android.view.WindowManager
+import com.gameconnector.companion.EndpointKind
 import kotlin.math.roundToInt
 
 data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
@@ -45,14 +46,15 @@ data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int 
                                    val hdr: HdrMode = HdrMode.OFF,
                                    val autoBitrate: Boolean = true, val bitrateMbps: Int = 100,
                                    val audioMode: StreamAudioMode = StreamAudioMode.PHONE_ONLY) {
-    fun resolve(device: DeviceCapabilities): QualityPreset {
+    fun resolve(device: DeviceCapabilities, endpointKind: EndpointKind = EndpointKind.LAN): QualityPreset {
         val rate = if (autoMax || fps !in device.supportedRefreshRates) device.supportedRefreshRates.last() else fps
         val h = (if (autoMax) device.maxShortSide
             else height.takeIf { it in device.heights } ?: device.maxShortSide).coerceAtMost(2160) and -2
         val w = ((h.toDouble() * device.nativeWidth / device.nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
         val bitrate = (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, 120)
         return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate,
-            if (autoBitrate) bitrate else bitrateMbps.coerceIn(15, 150),
+            if (autoBitrate) bitrate.coerceAtMost(if (endpointKind == EndpointKind.LAN) 120 else 35)
+            else bitrateMbps.coerceIn(15, 150),
             hdr == HdrMode.ON || (hdr == HdrMode.AUTO && device.hdr))
     }
 

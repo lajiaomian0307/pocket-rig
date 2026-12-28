@@ -1,6 +1,7 @@
 package com.gameconnector.companion
 
 import com.google.gson.JsonObject
+import com.google.gson.JsonArray
 import com.google.gson.JsonParser
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
@@ -10,7 +11,8 @@ import java.io.StringReader
 
 // Tokens must not appear in generated toString(), exceptions, activity extras or logs.
 class PairQr(val hostId: String, val hostName: String, val ips: List<String>,
-             val companionPort: Int, val apolloHttpPort: Int, val pairToken: String, val expiresAt: Long)
+             val companionPort: Int, val apolloHttpPort: Int, val pairToken: String, val expiresAt: Long,
+             val endpoints: List<HostEndpoint> = ips.map { HostEndpoint.legacy(it, companionPort, apolloHttpPort) })
 
 internal fun JsonObject.string(key: String) = get(key).asJsonPrimitive.run {
     require(isString && asString.isNotBlank()); asString
@@ -28,11 +30,49 @@ object QrPairParser {
     internal val token = Regex("[a-f0-9]{64}")
     private val fields = setOf("v", "hostId", "hostName", "ips", "companionPort", "apolloHttpPort", "pairToken", "expiresAt")
 
-    fun lan(ip: String): Boolean {
-        val parts = ip.split('.')
-        if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 || it.toInt().toString() != it }) return false
-        return parts[0] == "10" || parts[0] == "192" && parts[1] == "168" ||
-            parts[0] == "172" && parts[1].toInt() in 16..31
+    private val label = Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+    private val numeric = Regex("(?i)(?:[0-9]+|0x[0-9a-f]+)")
+
+    private fun ipv4(host: String): List<Int>? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        return parts.map { part ->
+            val value = part.toIntOrNull() ?: return null
+            if (value !in 0..255 || value.toString() != part) return null
+            value
+        }
+    }
+
+    fun validHost(host: String): Boolean {
+        if (host.length !in 1..253) return false
+        ipv4(host)?.let { return it[0] in 1..223 && it[0] != 127 && !(it[0] == 169 && it[1] == 254) }
+        val labels = host.split('.')
+        return !host.equals("localhost", ignoreCase = true) &&
+            !labels.last().equals("localhost", ignoreCase = true) &&
+            !numeric.matches(labels.last()) && labels.all(label::matches)
+    }
+
+    fun lan(ip: String): Boolean = ipv4(ip)?.let {
+        it[0] == 10 || it[0] == 192 && it[1] == 168 || it[0] == 172 && it[1] in 16..31
+    } ?: false
+
+    internal fun vpn(ip: String): Boolean = ipv4(ip)?.let { it[0] == 100 && it[1] in 64..127 } ?: false
+
+    private fun readEndpoints(reader: JsonReader): JsonArray = JsonArray().apply {
+        reader.beginArray()
+        while (reader.hasNext()) {
+            require(size() < 32)
+            reader.beginObject()
+            val endpoint = JsonObject()
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                require(!endpoint.has(key))
+                endpoint.add(key, JsonParser.parseReader(reader))
+            }
+            reader.endObject()
+            add(endpoint)
+        }
+        reader.endArray()
     }
 
     fun parse(input: String, now: Long = System.currentTimeMillis()): PairQr {
@@ -52,27 +92,33 @@ object QrPairParser {
                 reader.beginObject()
                 while (reader.hasNext()) {
                     val key = reader.nextName()
-                    require(key in fields && !obj.has(key))
-                    obj.add(key, JsonParser.parseReader(reader))
+                    require((key in fields || key == "endpoints") && !obj.has(key))
+                    obj.add(key, if (key == "endpoints") readEndpoints(reader) else JsonParser.parseReader(reader))
                 }
                 reader.endObject()
                 require(reader.peek() == JsonToken.END_DOCUMENT)
             }
-            require(obj.keySet() == fields && obj.number("v") == 1)
+            require(obj.keySet().containsAll(fields) && obj.number("v") == 1)
             val ips = obj.getAsJsonArray("ips").map {
-                require(it.asJsonPrimitive.isString && lan(it.asString)); it.asString
+                require(it.asJsonPrimitive.isString && ipv4(it.asString) != null && validHost(it.asString)); it.asString
             }
-            require(ips.size in 1..32 && ips.distinct().size == ips.size)
+            require(ips.size <= 32 && ips.distinct().size == ips.size)
+            val port = obj.number("companionPort")
+            val apolloPort = obj.number("apolloHttpPort")
+            val advertised = obj.getAsJsonArray("endpoints")?.let(HostEndpoint::fromArray).orEmpty()
+            val endpoints = (advertised + ips.filter { ip -> advertised.none { it.address == ip } }
+                .map { HostEndpoint.legacy(it, port, apolloPort) }).sortedBy { it.kind }
+            require(endpoints.isNotEmpty())
             val expiry = obj["expiresAt"].asJsonPrimitive
             require(expiry.isNumber)
-            PairQr(obj.string("hostId"), obj.string("hostName"), ips, obj.number("companionPort"),
-                obj.number("apolloHttpPort"), obj.string("pairToken"), expiry.asString.toLong()).also {
+            PairQr(obj.string("hostId"), obj.string("hostName"), ips, port,
+                apolloPort, obj.string("pairToken"), expiry.asString.toLong(), endpoints).also {
                 require(hostPattern.matches(it.hostId) && it.hostName.length <= 255)
                 require(it.companionPort in 1..65535 && it.apolloHttpPort in 1..65535)
                 require(token.matches(it.pairToken))
             }
         } catch (_: Exception) {
-            throw IllegalArgumentException("配对码无效。请扫描 PC Hub 的配对二维码，并确认电脑已连接局域网。")
+            throw IllegalArgumentException("配对码无效。请扫描 PC Hub 的配对二维码。")
         }
         require(qr.expiresAt > now) { "配对码已过期，请在电脑上刷新。" }
         require(qr.expiresAt <= now + 120_000) { "有效期异常，请检查手机与电脑时间。" }

@@ -1,0 +1,80 @@
+package com.gameconnector.ui
+
+import android.content.Context
+import android.text.InputType
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import com.gameconnector.companion.EndpointKind
+import com.gameconnector.companion.HostEndpoint
+import com.gameconnector.companion.HostSession
+import com.gameconnector.companion.QrPairParser
+import com.gameconnector.gamepad.dialog
+
+internal val EndpointKind.badge: String
+    get() = when (this) {
+        EndpointKind.LAN -> "局域网直连"
+        EndpointKind.VPN -> "异地组网 (VPN)"
+        EndpointKind.REMOTE -> "公网直连 (远程)"
+    }
+
+internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndpoint?) -> Unit) {
+    val custom = host.customEndpoint
+    val body = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val inset = ConnectorDesign.dp(context, 24)
+        setPadding(inset, inset, inset, 0)
+    }
+    body.addView(TextView(this).apply {
+        text = host.endpoints.sortedBy { it.kind }.joinToString("\n") { endpoint ->
+            val kind = when (endpoint.kind) {
+                EndpointKind.LAN -> "LAN"
+                EndpointKind.VPN -> "VPN"
+                EndpointKind.REMOTE -> "远程"
+            }
+            val tags = listOfNotNull(kind, "自定义".takeIf { endpoint == custom },
+                "当前".takeIf { endpoint == host.activeEndpoint })
+            "${tags.joinToString(" · ")}  ${endpoint.origin}  /  Apollo ${endpoint.apolloPort}"
+        }
+    })
+    fun field(hint: String, value: String, type: Int) = EditText(this).apply {
+        this.hint = hint
+        inputType = type
+        setSingleLine()
+        setText(value)
+        body.addView(this)
+    }
+    val address = field("公网 IP、DDNS 或 Tailscale IP", custom?.address.orEmpty(),
+        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+    val companion = field("PC Hub 端口", (custom?.companionPort ?: 19527).toString(), InputType.TYPE_CLASS_NUMBER)
+    val apollo = field("Apollo 端口", (custom?.apolloPort ?: 47989).toString(), InputType.TYPE_CLASS_NUMBER)
+    val https = CheckBox(this).apply {
+        text = "使用 HTTPS 连接 PC Hub"
+        isChecked = custom?.scheme == "https"
+        body.addView(this)
+    }
+    val builder = dialog().setTitle("远程地址").setView(ScrollView(this).apply { addView(body) })
+        .setPositiveButton("保存", null)
+        .setNegativeButton("取消", null)
+    if (custom != null) builder.setNeutralButton("移除自定义") { _, _ -> save(null) }
+    val shown = builder.show()
+    shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val value = address.text.toString().trim()
+        val port = companion.text.toString().toIntOrNull()
+        val apolloPort = apollo.text.toString().toIntOrNull()
+        when {
+            !QrPairParser.validHost(value) -> address.error = "请输入有效的 IP 或域名"
+            port == null || port !in 1..65535 -> companion.error = "请输入 1–65535 范围内的端口"
+            apolloPort == null || apolloPort !in 1..65535 -> apollo.error = "请输入 1–65535 范围内的端口"
+            else -> {
+                val kind = if (QrPairParser.vpn(value)) EndpointKind.VPN else EndpointKind.REMOTE
+                save(HostEndpoint(value.lowercase(java.util.Locale.ROOT), port, apolloPort,
+                    if (https.isChecked) "https" else "http", kind))
+                shown.dismiss()
+            }
+        }
+    }
+}

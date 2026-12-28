@@ -7,18 +7,56 @@ import com.google.gson.JsonParser
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Call
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
-class HostSession(val hostId: String, val name: String, val ip: String, val port: Int,
-                  val apolloPort: Int, val deviceToken: String, val apolloId: String? = null) {
+class HostSession(
+    val hostId: String,
+    val name: String,
+    endpoints: List<HostEndpoint>,
+    val activeEndpoint: HostEndpoint,
+    val deviceToken: String,
+    val apolloId: String? = null,
+    val customEndpoint: HostEndpoint? = null
+) {
+    constructor(hostId: String, name: String, ip: String, port: Int, apolloPort: Int,
+                deviceToken: String, apolloId: String? = null) : this(
+        hostId, name, listOf(HostEndpoint.legacy(ip, port, apolloPort)),
+        HostEndpoint.legacy(ip, port, apolloPort), deviceToken, apolloId
+    )
+
+    internal val knownEndpoints = endpoints.toList()
+    val endpoints: List<HostEndpoint> = (knownEndpoints + listOfNotNull(customEndpoint)).distinct()
+    val ip get() = activeEndpoint.address
+    val port get() = activeEndpoint.companionPort
+    val apolloPort get() = activeEndpoint.apolloPort
+
     init {
-        require(QrPairParser.lan(ip) && port in 1..65535 && apolloPort in 1..65535)
+        require(knownEndpoints.size in 1..32 && activeEndpoint in this.endpoints)
+        require(customEndpoint == null || customEndpoint.kind != EndpointKind.LAN)
         require(QrPairParser.token.matches(deviceToken))
     }
-    fun bound(id: String) = HostSession(hostId, name, ip, port, apolloPort, deviceToken, id)
+    fun bound(id: String) = HostSession(hostId, name, knownEndpoints, activeEndpoint, deviceToken, id, customEndpoint)
+
+    internal fun connected(endpoint: HostEndpoint, synced: List<HostEndpoint> = emptyList()): HostSession {
+        val active = customEndpoint?.takeIf { it.origin == endpoint.origin }
+            ?: synced.firstOrNull { it.origin == endpoint.origin }
+            ?: endpoint
+        val verified = listOf(active).filter { it != customEndpoint }
+        val known = (verified + synced + knownEndpoints).distinctBy { it.origin }.take(32)
+        if (active == activeEndpoint && known.toSet() == knownEndpoints.toSet()) return this
+        return HostSession(hostId, name, known, active, deviceToken, apolloId, customEndpoint)
+    }
+
+    fun withCustomEndpoint(endpoint: HostEndpoint?): HostSession {
+        val active = endpoint?.takeIf { it.origin == activeEndpoint.origin }
+            ?: activeEndpoint.takeIf { it in knownEndpoints }
+            ?: (knownEndpoints + listOfNotNull(endpoint)).minBy { it.kind }
+        return HostSession(hostId, name, knownEndpoints, active, deviceToken, apolloId, endpoint)
+    }
 }
 
 data class LibraryGame(val id: String, val name: String, val apolloAppName: String,
@@ -46,26 +84,30 @@ interface PairApi {
     fun submitPin(session: HostSession, pin: String, name: String)
 }
 
-// Only send a credential to the LAN IP and port chosen during claim. Never follow redirects
-// or use arbitrary icon URLs / mDNS records as authenticated endpoints.
 class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
     private val http = transport.newBuilder().proxy(Proxy.NO_PROXY).retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).connectTimeout(2, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS).build()
 
-    private fun request(ip: String, port: Int, path: String, token: String? = null,
-                        payload: JsonObject? = null, method: String = if (payload == null) "GET" else "POST"): ByteArray {
-        require(QrPairParser.lan(ip) && port in 1..65535)
-        val builder = Request.Builder().url("http://$ip:$port/api/v1/$path")
+    private val resolver = EndpointResolver(::health)
+
+    private fun request(endpoint: HostEndpoint, path: String, token: String? = null,
+                        payload: JsonObject? = null, method: String = if (payload == null) "GET" else "POST",
+                        probeTimeout: Long? = null): ByteArray {
+        val builder = Request.Builder().url("${endpoint.origin}/api/v1/$path")
         if (token != null) builder.header("Authorization", "Bearer $token")
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
         val timeoutMs = when {
-            path == "health" || path.substringBefore('?').endsWith("/status") -> 2500L
+            probeTimeout != null -> probeTimeout
+            path.substringBefore('?').endsWith("/status") -> 2500L
             path == "stream/prepare" -> 1800L
             path == "stream/stop" || path.endsWith("/focus") -> 3000L
             else -> null
         }
-        val client = if (timeoutMs != null) http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else http
+        val client = if (timeoutMs == null) http else http.newBuilder().apply {
+            callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            if (probeTimeout != null) connectTimeout(probeTimeout, TimeUnit.MILLISECONDS)
+        }.build()
         return client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 val code = response.code
@@ -88,45 +130,84 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         }
     }
 
-    fun health(ip: String, port: Int): String {
-        val obj = JsonParser.parseString(request(ip, port, "health").decodeToString()).asJsonObject
+    private fun health(endpoint: HostEndpoint, timeoutMs: Long): String {
+        val obj = JsonParser.parseString(request(endpoint, "health", probeTimeout = timeoutMs).decodeToString()).asJsonObject
         require(obj.string("status") == "ok")
         return obj.string("hostId")
     }
 
+    fun connect(session: HostSession): HostSession {
+        val endpoint = resolver.resolve(session)
+        val synced = runCatching {
+            val response = JsonParser.parseString(request(endpoint, "network/endpoints", session.deviceToken)
+                .decodeToString()).asJsonObject
+            require(response.string("hostId") == session.hostId)
+            HostEndpoint.fromArray(response.getAsJsonArray("endpoints"))
+        }.getOrDefault(emptyList())
+        return session.connected(endpoint, synced)
+    }
+
+    private fun requireVerified(s: HostSession) {
+        if (!resolver.verifies(s.hostId, s.activeEndpoint)) throw IOException("无法验证已配对的 PC Hub")
+    }
+
+    private fun request(s: HostSession, path: String, payload: JsonObject? = null,
+                        method: String = if (payload == null) "GET" else "POST"): ByteArray {
+        requireVerified(s)
+        return request(s.activeEndpoint, path, s.deviceToken, payload, method)
+    }
+
+    internal fun updateManifest(s: HostSession) = get(s, "app/update/manifest").asJsonObject
+
+    internal fun updateDownload(s: HostSession): Call {
+        requireVerified(s)
+        return http.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build().newCall(
+            Request.Builder().url(s.activeEndpoint.origin + HUB_APK_PATH)
+                .header("Authorization", "Bearer ${s.deviceToken}").build()
+        )
+    }
+
     override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
-        val ip = qr.ips.firstOrNull {
+        val endpoint = qr.endpoints.firstOrNull {
             if (System.currentTimeMillis() >= qr.expiresAt) throw HubFailure(401, "请刷新配对码。")
-            runCatching { health(it, qr.companionPort) == qr.hostId }.getOrDefault(false)
-        } ?: throw HubFailure(0, "未找到对应电脑。请确认处于同一局域网，并检查防火墙。")
+            resolver.verifies(qr.hostId, it)
+        } ?: throw HubFailure(0, "未找到对应电脑。请检查网络和 PC Hub。")
+        if (System.currentTimeMillis() >= qr.expiresAt) throw HubFailure(401, "请刷新配对码。")
         val payload = JsonObject().apply {
             addProperty("pairToken", qr.pairToken)
             addProperty("deviceId", deviceId)
             addProperty("deviceName", name)
             addProperty("model", model)
         }
-        val obj = JsonParser.parseString(request(ip, qr.companionPort, "pair/claim", payload = payload)
+        val obj = JsonParser.parseString(request(endpoint, "pair/claim", payload = payload)
             .decodeToString()).asJsonObject
         val info = obj.getAsJsonObject("hostInfo")
         val apollo = obj.getAsJsonObject("apolloHost")
         require(info.string("hostId") == qr.hostId && info.number("companionPort") == qr.companionPort)
         require(apollo.number("apolloHttpPort") == qr.apolloHttpPort)
-        require(listOf(info, apollo).all { it.getAsJsonArray("ips").any { item -> item.asString == ip } })
-        return HostSession(qr.hostId, info.string("hostName"), ip, qr.companionPort,
-            qr.apolloHttpPort, obj.string("deviceToken"))
+        val advertised = listOf(info, apollo).map { row ->
+            val endpoints = row.getAsJsonArray("endpoints")?.let(HostEndpoint::fromArray).orEmpty()
+            require(endpoint in endpoints || endpoint.scheme == "http" && endpoint.companionPort == qr.companionPort &&
+                endpoint.apolloPort == qr.apolloHttpPort &&
+                row.getAsJsonArray("ips").any { it.asString == endpoint.address })
+            endpoints
+        }
+        return HostSession(qr.hostId, info.string("hostName"),
+            (listOf(endpoint) + qr.endpoints + advertised.flatten()).distinct().take(32),
+            endpoint, obj.string("deviceToken"))
     }
 
     override fun submitPin(session: HostSession, pin: String, name: String) {
         require(pin.matches(Regex("[0-9]{4}")))
         val data = JsonObject().apply { addProperty("pin", pin); addProperty("deviceName", name) }
-        val result = request(session.ip, session.port, "pair/apollo-pin", session.deviceToken, data)
+        val result = request(session, "pair/apollo-pin", data)
         if (!JsonParser.parseString(result.decodeToString()).asJsonObject.flag("apolloPaired")) {
             throw HubFailure(502, "Apollo 未接受 PIN，请检查 PC Hub 中的引擎状态。")
         }
     }
 
     private fun get(s: HostSession, path: String) = JsonParser.parseString(
-        request(s.ip, s.port, path, s.deviceToken).decodeToString()
+        request(s, path).decodeToString()
     )
     private fun id(value: String) = value.also { require(it.matches(Regex("[a-zA-Z0-9_-]{1,100}"))) }
 
@@ -139,9 +220,11 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
                 ?.takeIf { it > 0 })
     }
     fun ping(s: HostSession): LanPing {
+        requireVerified(s)
         val samples = DoubleArray(3) {
             val start = System.nanoTime()
-            val response = get(s, "network/ping").asJsonObject
+            val response = JsonParser.parseString(request(s.activeEndpoint, "network/ping", s.deviceToken)
+                .decodeToString()).asJsonObject
             require(response.flag("ok") && response.get("serverTimeMs")?.asJsonPrimitive?.isNumber == true)
             (System.nanoTime() - start) / 1_000_000.0
         }
@@ -158,15 +241,15 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         return HostTelemetry(name, temp)
     }
 
-    fun icon(s: HostSession, gameId: String) = request(s.ip, s.port, "games/${id(gameId)}/icon", s.deviceToken)
+    fun icon(s: HostSession, gameId: String) = request(s, "games/${id(gameId)}/icon")
     fun layout(s: HostSession, gameId: String): JsonObject = get(s, "layouts/${id(gameId)}").asJsonObject
     fun putLayout(s: HostSession, gameId: String, value: JsonObject): JsonObject {
-        val response = request(s.ip, s.port, "layouts/${id(gameId)}", s.deviceToken, value, "PUT")
+        val response = request(s, "layouts/${id(gameId)}", value, "PUT")
         return JsonParser.parseString(response.decodeToString()).asJsonObject
     }
     fun deleteLayout(s: HostSession, gameId: String, updatedAt: Long) {
         require(updatedAt >= 0)
-        request(s.ip, s.port, "layouts/${id(gameId)}?updatedAt=$updatedAt", s.deviceToken, method = "DELETE")
+        request(s, "layouts/${id(gameId)}?updatedAt=$updatedAt", method = "DELETE")
     }
     fun presets(s: HostSession) = QualityPreset.fromHub(get(s, "presets/devices").asJsonArray)
     fun doctor(s: HostSession) = get(s, "doctor").asJsonObject.getAsJsonArray("checks").map {
@@ -175,7 +258,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
 
     @JvmOverloads fun stopStream(s: HostSession, gameId: String? = null): Boolean {
         val body = JsonObject().apply { gameId?.let { addProperty("gameId", id(it)) } }
-        val response = request(s.ip, s.port, "stream/stop", s.deviceToken, body, "POST")
+        val response = request(s, "stream/stop", body, "POST")
         return JsonParser.parseString(response.decodeToString()).asJsonObject.flag("stopped")
     }
 
@@ -186,7 +269,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
             addProperty("height", height)
             addProperty("fps", fps)
         }
-        val raw = request(s.ip, s.port, "stream/prepare", s.deviceToken, body)
+        val raw = request(s, "stream/prepare", body)
         return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("applied")
     }
 
@@ -203,13 +286,13 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
 
     fun ensureIsolated(s: HostSession, gameId: String): Boolean {
         val body = JsonObject().apply { addProperty("gameId", id(gameId)) }
-        val raw = request(s.ip, s.port, "display/ensure-isolated", s.deviceToken, body, "POST")
+        val raw = request(s, "display/ensure-isolated", body, "POST")
         return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("ok")
     }
 
     fun focusGame(s: HostSession, gameId: String): Boolean {
         val cleanId = id(gameId)
-        val raw = request(s.ip, s.port, "games/$cleanId/focus", s.deviceToken, JsonObject(), "POST")
+        val raw = request(s, "games/$cleanId/focus", JsonObject(), "POST")
         return JsonParser.parseString(raw.decodeToString()).asJsonObject.flag("focused")
     }
 

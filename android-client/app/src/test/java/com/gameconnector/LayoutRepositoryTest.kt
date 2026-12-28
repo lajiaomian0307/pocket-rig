@@ -26,8 +26,13 @@ class LayoutRepositoryTest {
     private val api by lazy {
         CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
-            val url = server.url(req.url.encodedPath).newBuilder().encodedQuery(req.url.encodedQuery).build()
-            chain.proceed(req.newBuilder().url(url).build())
+            if (req.url.encodedPath == "/api/v1/health") {
+                assertNull(req.header("Authorization"))
+                reply(req, """{"status":"ok","hostId":"$hostId"}""")
+            } else {
+                val url = server.url(req.url.encodedPath).newBuilder().encodedQuery(req.url.encodedQuery).build()
+                chain.proceed(req.newBuilder().url(url).build())
+            }
         }.build())
     }
     private val base by lazy { templates.forGame("game", "preset_longshot_default") }
