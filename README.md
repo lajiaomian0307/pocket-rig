@@ -2,8 +2,8 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Release-v20.3.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.0)
-[![Tests](https://img.shields.io/badge/Tests-296%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.3.1%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.1)
+[![Tests](https://img.shields.io/badge/Tests-322%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
 **PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、异地组网 VPN（Tailscale / ZeroTier / WireGuard）或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
@@ -66,9 +66,9 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译发行版（Windows + Android）
-前往 [Releases · v20.3.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
-- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.3.0-x64.exe`（NSIS 一键安装向导，内置后端与桌面端，无需预装 Node.js）
-- **Android 手机端安装包**：`PocketRig-Android-v20.3.0.apk`（ARM64 + v2 签名，`versionCode 58`，支持后续应用内在线自升级）
+前往 [Releases · v20.3.1 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.3.1-x64.exe`（NSIS 一键安装向导，内置后端与桌面端 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.3.1.apk`（ARM64 + v2 签名，`versionCode 59`，支持 GitHub Releases / PC Hub 双源在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -80,7 +80,7 @@ npm run typecheck
 npm test
 npm run build
 npm run desktop
-# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.3.0-x64.exe）
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.3.1-x64.exe）
 npm run dist:win
 ```
 
@@ -107,8 +107,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.p
 
 ## 验证与测试
 
-- **PC Hub**：`npm run typecheck`、`npm test`（129 项单元测试覆盖配对、限流、远程端点、OTA、扫描器、Unreal/Longshot 适配器、Win32 CCD 模拟与前端 UI）、`npm run build`、`npm run smoke:desktop`
-- **Android Client**：`testDebugUnitTest`（165 项单元测试覆盖多端点故障切换、OTA 校验、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
+- **PC Hub**：`npm run typecheck`、`npm test`（144 项单元测试覆盖配对、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器、Win32 CCD 模拟与前端 UI）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（178 项单元测试覆盖公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、多端点故障切换、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
 
 ---
 
