@@ -2,6 +2,7 @@ package com.gameconnector.ui
 
 import android.content.Context
 import android.text.InputType
+import androidx.core.widget.doAfterTextChanged
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -47,15 +48,21 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
         setText(value)
         body.addView(this)
     }
-    val address = field("公网 IP、DDNS 或 Tailscale IP", custom?.address.orEmpty(),
+    val address = field("公网 IP、DDNS 或 VPN IP", custom?.address.orEmpty(),
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-    val companion = field("PC Hub 端口", (custom?.companionPort ?: 19527).toString(), InputType.TYPE_CLASS_NUMBER)
+    val companion = field("PC Hub 端口", (custom?.companionPort ?: 19528).toString(), InputType.TYPE_CLASS_NUMBER)
     val apollo = field("Apollo 端口", (custom?.apolloPort ?: 47989).toString(), InputType.TYPE_CLASS_NUMBER)
     val https = CheckBox(this).apply {
         text = "使用 HTTPS 连接 PC Hub"
-        isChecked = custom?.scheme == "https"
+        isChecked = custom?.scheme != "http"
         body.addView(this)
     }
+    fun updateHttpsControl() {
+        https.isEnabled = QrPairParser.vpn(address.text.toString().trim())
+        if (!https.isEnabled) https.isChecked = true
+    }
+    updateHttpsControl()
+    address.doAfterTextChanged { updateHttpsControl() }
     val builder = dialog().setTitle("远程地址").setView(ScrollView(this).apply { addView(body) })
         .setPositiveButton("保存", null)
         .setNegativeButton("取消", null)
@@ -72,7 +79,7 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
             else -> {
                 val kind = if (QrPairParser.vpn(value)) EndpointKind.VPN else EndpointKind.REMOTE
                 save(HostEndpoint(value.lowercase(java.util.Locale.ROOT), port, apolloPort,
-                    if (https.isChecked) "https" else "http", kind))
+                    if (kind == EndpointKind.REMOTE || https.isChecked) "https" else "http", kind))
                 shown.dismiss()
             }
         }

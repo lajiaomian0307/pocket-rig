@@ -107,6 +107,20 @@ class CompanionClientTest {
         assertEquals("/api/v1/pair/apollo-pin", pin.path)
         assertTrue(pin.body.readUtf8().contains("\"0032\""))
     }
+    @Test fun learnsWaveOneFingerprintOnClaimOrAuthenticatedEndpointSync() {
+        val fingerprint = "01".repeat(32)
+        val route = session().activeEndpoint.toJson()
+        health()
+        respond("""{"deviceToken":"$secret","hostInfo":{"hostId":"$hostId","hostName":"PC","ips":["$ip"],
+            "companionPort":19527,"tlsCertSha256":"$fingerprint"},"apolloHost":{"ips":["$ip"],"apolloHttpPort":47989}}""")
+        assertEquals(fingerprint, claim().tlsCertSha256)
+        respond("""{"hostId":"$hostId","endpoints":[$route],"tlsCertSha256":"$fingerprint"}""")
+        val synced = api.connect(session())
+        assertEquals(fingerprint, synced.tlsCertSha256)
+        respond("""{"hostId":"$hostId","endpoints":[$route],"tlsCertSha256":"${"ff".repeat(32)}"}""")
+        assertEquals(fingerprint, api.connect(synced).tlsCertSha256)
+    }
+
     @Test fun mismatchedHostNeverReceivesPairToken() {
         probeOnServer++
         respond("""{"status":"ok","hostId":"different"}""")

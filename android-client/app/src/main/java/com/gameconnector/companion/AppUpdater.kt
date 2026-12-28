@@ -1,10 +1,18 @@
 package com.gameconnector.companion
 
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.limelight.BuildConfig
+import okhttp3.Authenticator
 import okhttp3.Call
+import okhttp3.CookieJar
+import okhttp3.Dns
+import okhttp3.Response
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -12,11 +20,17 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.Proxy
 import java.net.URI
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 
+internal const val DEFAULT_EXTERNAL_FEED_URL =
+    "https://github.com/lajiaomian0307/pocket-rig/releases/latest/download/manifest.json"
 internal const val HUB_APK_PATH = "/api/v1/app/update/apk"
 internal const val MAX_APK_BYTES = 300L * 1024 * 1024
 internal const val UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000L
@@ -79,11 +93,13 @@ internal class UpdateTransfer {
     }
 }
 
+internal data class ArchiveCheck(val packageName: String, val versionCode: Long, val signerMatches: Boolean)
+
 internal class AppUpdater(
     private val http: UpdateHttp,
     private val preferences: UpdatePreferences,
     private val updateDir: File,
-    private val verifyPackage: (File) -> Boolean,
+    private val verifyArchive: (File) -> ArchiveCheck?,
     private val versionCode: Int = BuildConfig.VERSION_CODE,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
@@ -98,9 +114,6 @@ internal class AppUpdater(
 
     @Synchronized fun check(host: HostSession?, manual: Boolean): UpdateCheck {
         val configured = preferences.externalFeedUrl
-        if (host == null && configured.isEmpty()) {
-            return if (manual) UpdateCheck.Error("请先连接已配对的 PC Hub") else UpdateCheck.Silent
-        }
         val now = clock()
         val last = preferences.checkedAt
         if (!manual && last >= 0 && now >= last && now - last < UPDATE_CHECK_INTERVAL) return UpdateCheck.Silent
@@ -108,23 +121,18 @@ internal class AppUpdater(
 
         val result = runCatching {
             var external = configured
-            val hub = host?.let {
-                runCatching {
-                    val obj = http.hubManifest(it)
-                    external = obj.optionalText("externalFeedUrl").orEmpty()
+            val primary = host?.let {
+                val obj = try { http.hubManifest(it) } catch (_: IOException) { null }
+                obj?.let { manifest ->
+                    external = manifest.optionalText("externalFeedUrl").orEmpty()
                     preferences.externalFeedUrl = if (external.isEmpty()) "" else httpsUrl(external).toString()
-                    parseManifest(obj, ApkSource.Hub(it.hostId))
+                    parseManifest(manifest, ApkSource.Hub(it.hostId))
                 }
             }
-            val primary = hub?.getOrNull()
             if (primary != null && primary.versionCode > versionCode) return@runCatching primary
-            if (external.isNotEmpty()) {
-                val obj = http.externalManifest(httpsUrl(external))
-                val archive = if (obj.has("available") && !obj.flag("available")) null
-                    else parseManifest(obj, ApkSource.External(httpsUrl(obj.string("downloadUrl"))))
-                return@runCatching archive
-            }
-            hub?.getOrThrow()
+            val obj = http.externalManifest(httpsUrl(external.ifEmpty { DEFAULT_EXTERNAL_FEED_URL }))
+            if (obj.has("available") && !obj.flag("available")) null
+            else parseManifest(obj, ApkSource.External(httpsUrl(obj.string("downloadUrl"))))
         }
         result.exceptionOrNull()?.let { failure ->
             val reason = when (failure) {
@@ -176,7 +184,10 @@ internal class AppUpdater(
             if (written != manifest.sizeBytes) throw IOException("APK 长度与更新清单不符")
             val actual = hash.digest().joinToString("") { "%02x".format(it) }
             if (!actual.equals(manifest.sha256, ignoreCase = true)) throw IOException("APK 的 SHA-256 校验失败")
-            if (!verifyPackage(partialFile)) throw IOException("APK 包名与 Game Connector 不符")
+            val archive = verifyArchive(partialFile) ?: throw IOException("无法读取 APK 安装包")
+            if (archive.packageName != BuildConfig.APPLICATION_ID) throw IOException("APK 包名与 Game Connector 不符")
+            if (archive.versionCode <= versionCode) throw IOException("安装包版本必须高于当前应用版本")
+            if (!archive.signerMatches) throw IOException("安装包签名与当前应用不一致，无法直接覆盖升级")
             transfer.checkActive()
             if (!partialFile.renameTo(apkFile)) throw IOException("无法保存已验证的 APK")
             return apkFile
@@ -204,15 +215,34 @@ internal class AppUpdater(
         internal fun httpsUrl(raw: String): HttpUrl {
             val failure = "外部更新清单和 APK 必须使用有效的 HTTPS 地址。"
             if (raw.length !in 1..2048 || !raw.startsWith("https://", ignoreCase = true) ||
-                raw.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) throw UpdateFailure(failure)
+                raw.any(::unsafeUrlChar)) throw UpdateFailure(failure)
             val uri = runCatching { URI(raw) }.getOrNull() ?: throw UpdateFailure(failure)
             val url = raw.toHttpUrlOrNull() ?: throw UpdateFailure(failure)
             if (uri.rawAuthority.isNullOrEmpty() || uri.rawUserInfo != null || !url.isHttps ||
-                url.username.isNotEmpty() || url.password.isNotEmpty()) throw UpdateFailure(failure)
+                url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                !publicHost(url.host)) throw UpdateFailure(failure)
             return url
         }
 
         @Suppress("DEPRECATION")
+        private fun checkArchive(pm: PackageManager, file: File): ArchiveCheck? {
+            val modern = Build.VERSION.SDK_INT >= 28
+            val flags = if (modern) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+            val archive = pm.getPackageArchiveInfo(file.path, flags) ?: return null
+            val installed = pm.getPackageInfo(BuildConfig.APPLICATION_ID, flags)
+            fun certificates(info: PackageInfo): Set<String> {
+                val signers = if (modern) info.signingInfo?.apkContentsSigners else info.signatures
+                return signers.orEmpty().mapTo(mutableSetOf()) {
+                    MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte ->
+                        "%02x".format(byte)
+                    }
+                }
+            }
+            val currentSigners = certificates(installed)
+            return ArchiveCheck(archive.packageName, PackageInfoCompat.getLongVersionCode(archive),
+                currentSigners.isNotEmpty() && certificates(archive) == currentSigners)
+        }
+
         fun create(context: Context, hub: CompanionClient): AppUpdater {
             val prefs = context.getSharedPreferences("gc.updates", Context.MODE_PRIVATE)
             val settings = object : UpdatePreferences {
@@ -227,7 +257,7 @@ internal class AppUpdater(
                     set(value) { prefs.edit().putString("externalFeedUrl", value).apply() }
             }
             return AppUpdater(OkHttpUpdateTransport(hub), settings, File(context.cacheDir, "updates"),
-                { context.packageManager.getPackageArchiveInfo(it.path, 0)?.packageName == BuildConfig.APPLICATION_ID })
+                { checkArchive(context.packageManager, it) })
         }
     }
 }
@@ -235,43 +265,92 @@ internal class AppUpdater(
 private fun JsonObject.optionalText(key: String): String? =
     get(key)?.takeUnless { it.isJsonNull }?.asJsonPrimitive?.run { require(isString); asString }
 
+private fun unsafeUrlChar(c: Char) = c.isWhitespace() || c.isISOControl() || c == '\\'
+
+private fun publicHost(host: String) =
+    QrPairParser.validHost(host) && !QrPairParser.lan(host) && !QrPairParser.vpn(host)
+
 internal class OkHttpUpdateTransport(
     private val hub: CompanionClient,
     transport: OkHttpClient = OkHttpClient()
 ) : UpdateHttp {
     private val external = transport.newBuilder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).connectTimeout(4, TimeUnit.SECONDS).build()
+        .retryOnConnectionFailure(false).connectTimeout(4, TimeUnit.SECONDS)
+        .proxy(Proxy.NO_PROXY).cookieJar(CookieJar.NO_COOKIES)
+        .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                // Filter the resolved addresses used by the connection as well as the URL itself.
+                transport.dns.lookup(hostname).filter {
+                    if (it is Inet6Address) (it.address[0].toInt() and 0xe0) == 0x20
+                    else publicHost(it.hostAddress.orEmpty())
+                }.ifEmpty { throw UnknownHostException(hostname) }
+        })
+        .addNetworkInterceptor { chain ->
+            val request = chain.request().newBuilder().removeHeader("Authorization")
+                .removeHeader("Cookie").removeHeader("deviceToken").build()
+            chain.proceed(request)
+        }.build()
 
-    private fun externalCall(url: HttpUrl): Call {
-        require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
-        return external.newCall(Request.Builder().url(url).build())
+    private fun <T> externalRequest(url: HttpUrl, transfer: UpdateTransfer,
+                                    timeoutMs: Long?, consume: (Response) -> T): T {
+        var next = AppUpdater.httpsUrl(url.toString())
+        val deadline = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
+        for (hop in 0..5) {
+            val call = external.newCall(Request.Builder().url(next).build())
+            if (deadline != null) call.timeout().deadlineNanoTime(deadline)
+            transfer.attach(call)
+            try {
+                call.execute().use { response ->
+                    if (response.code !in listOf(301, 302, 303, 307, 308)) return consume(response)
+                    if (hop == 5) throw UpdateFailure("更新源重定向超过 5 次")
+                    val location = response.header("Location") ?: throw UpdateFailure("更新源重定向缺少地址")
+                    if (location.length !in 1..2048 || location.any(::unsafeUrlChar)) {
+                        throw UpdateFailure("更新源重定向地址无效")
+                    }
+                    val target = try {
+                        // Validate raw authority before OkHttp normalizes userinfo or URL characters.
+                        URI(next.toString()).resolve(location).toString()
+                    } catch (_: IllegalArgumentException) {
+                        throw UpdateFailure("更新源重定向地址无效")
+                    }
+                    next = AppUpdater.httpsUrl(target)
+                }
+            } finally {
+                transfer.detach()
+            }
+        }
+        error("Redirect loop exhausted")
     }
 
     override fun hubManifest(host: HostSession) = hub.updateManifest(host)
 
     override fun externalManifest(url: HttpUrl): JsonObject =
-        externalCall(url).also { it.timeout().timeout(10, TimeUnit.SECONDS) }.execute().use { response ->
+        externalRequest(url, UpdateTransfer(), timeoutMs = 10_000L) { response ->
             val body = response.body ?: throw IOException()
-            if (!response.isSuccessful) throw UpdateFailure("更新源请求失败（HTTP ${response.code}）。")
+            if (!response.isSuccessful) throw UpdateFailure("更新源请求失败（HTTP ${response.code}）")
             if (body.source().request(64 * 1024L + 1)) throw UpdateFailure("外部更新清单过大。")
             JsonParser.parseString(body.string()).asJsonObject
         }
 
     override fun download(source: ApkSource, host: HostSession?, transfer: UpdateTransfer, consume: (InputStream) -> Unit) {
-        val call = when (source) {
-            is ApkSource.Hub -> hub.updateDownload(requireNotNull(host).also { require(it.hostId == source.hostId) })
-            is ApkSource.External -> externalCall(source.url)
+        fun read(response: Response) {
+            val body = response.body ?: throw IOException("服务器没有返回 APK")
+            if (!response.isSuccessful) throw IOException("下载失败（HTTP ${response.code}）")
+            if (body.contentLength() > MAX_APK_BYTES) throw IOException("APK 超过 300 MB")
+            body.byteStream().use(consume)
         }
-        transfer.attach(call)
-        try {
-            call.execute().use { response ->
-                val body = response.body ?: throw IOException("服务器没有返回 APK")
-                if (!response.isSuccessful) throw IOException("下载失败（HTTP ${response.code}）")
-                if (body.contentLength() > MAX_APK_BYTES) throw IOException("APK 超过 300 MB")
-                body.byteStream().use(consume)
+        when (source) {
+            is ApkSource.External -> externalRequest(source.url, transfer, timeoutMs = null, ::read)
+            is ApkSource.Hub -> {
+                val call = hub.updateDownload(requireNotNull(host).also { require(it.hostId == source.hostId) })
+                transfer.attach(call)
+                try {
+                    call.execute().use(::read)
+                } finally {
+                    transfer.detach()
+                }
             }
-        } finally {
-            transfer.detach()
         }
     }
 }

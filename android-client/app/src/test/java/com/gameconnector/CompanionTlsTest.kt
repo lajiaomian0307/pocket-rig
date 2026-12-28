@@ -1,0 +1,108 @@
+package com.gameconnector
+
+import com.gameconnector.companion.CompanionClient
+import com.gameconnector.companion.EndpointKind
+import com.gameconnector.companion.HostEndpoint
+import com.gameconnector.companion.HostSession
+import com.gameconnector.companion.QrPairParser
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString.Companion.toByteString
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.net.InetAddress
+import java.security.KeyStore
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+class CompanionTlsTest {
+    // Test-only identity. Its certificate names hub-test.example, while the LAN Hub may be reached via DDNS.
+    private val keys = KeyStore.getInstance("PKCS12").apply {
+        checkNotNull(CompanionTlsTest::class.java.getResourceAsStream("/pocketrig-test-tls.p12")).use {
+            load(it, "pocketrig-test".toCharArray())
+        }
+    }
+    private val pin = keys.getCertificate("hub-test").encoded.toByteString().sha256().hex()
+    private val loopback = InetAddress.getByName("127.0.0.1")
+    private val transport = OkHttpClient.Builder().dns(object : Dns {
+        override fun lookup(hostname: String) = listOf(loopback)
+    }).build()
+
+    private fun server(): MockWebServer {
+        val keyManager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keys, "pocketrig-test".toCharArray())
+        }
+        val ssl = SSLContext.getInstance("TLS").apply { init(keyManager.keyManagers, null, null) }
+        return MockWebServer().apply {
+            useHttps(ssl.socketFactory, false)
+            start(loopback, 0)
+        }
+    }
+
+    private fun endpoint(server: MockWebServer, name: String = "public-hub.example") =
+        HostEndpoint(name, server.port, 47989, "https", EndpointKind.REMOTE)
+
+    private fun host(endpoint: HostEndpoint, fingerprint: String?) =
+        HostSession(hostId, "PC", listOf(endpoint), endpoint, secret, tlsCertSha256 = fingerprint)
+
+    private fun MockWebServer.health() =
+        enqueue(MockResponse().setBody("""{"status":"ok","hostId":"$hostId"}"""))
+
+    @Test fun matchingSelfSignedPinAllowsRemoteClaimAndBearerRequestsDespiteDifferentHostname() {
+        server().use { server ->
+            val endpoint = endpoint(server)
+            val route = endpoint.toJson()
+            val qr = QrPairParser.parse(payload(System.currentTimeMillis() + 100_000).replace("\"$ip\"", "")
+                .dropLast(1) + ""","endpoints":[$route],"tlsCertSha256":"$pin"}""")
+            server.health()
+            server.enqueue(MockResponse().setBody("""{"deviceToken":"$secret",
+                "hostInfo":{"hostId":"$hostId","hostName":"PC","companionPort":19527,"endpoints":[$route],"tlsCertSha256":"$pin"},
+                "apolloHost":{"apolloHttpPort":47989,"endpoints":[$route]}}"""))
+            server.health()
+            server.enqueue(MockResponse().setBody("[]"))
+            val client = CompanionClient(transport)
+            val paired = client.claim(qr, "phone", "Phone", "Test")
+            assertEquals(pin, paired.tlsCertSha256)
+            assertEquals(endpoint, paired.activeEndpoint)
+            assertTrue(client.games(paired).isEmpty())
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            assertTrue(server.takeRequest().body.readUtf8().contains(token))
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer $secret", server.takeRequest().getHeader("Authorization"))
+        }
+    }
+
+    @Test fun wrongOrAbsentPinRejectsUntrustedSelfSignedBeforeAnyHttpRequest() {
+        server().use { server ->
+            val client = CompanionClient(transport)
+            for (fingerprint in listOf(null, "0".repeat(64))) {
+                assertThrows(IOException::class.java) { client.games(host(endpoint(server, "hub-test.example"), fingerprint)) }
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun systemTrustKeepsStandardHostnameVerificationWithAnExistingHubPin() {
+        server().use { server ->
+            val anchor = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null)
+                setCertificateEntry("test-ca", keys.getCertificate("hub-test"))
+            }
+            val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+                init(anchor)
+                trustManagers.filterIsInstance<X509TrustManager>().single()
+            }
+            val client = CompanionClient(transport, trust)
+            server.health()
+            server.enqueue(MockResponse().setBody("[]"))
+            assertTrue(client.games(host(endpoint(server, "hub-test.example"), "0".repeat(64))).isEmpty())
+            assertThrows(IOException::class.java) { client.games(host(endpoint(server), pin)) }
+            assertEquals(2, server.requestCount)
+        }
+    }
+}

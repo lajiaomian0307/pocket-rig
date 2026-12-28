@@ -11,6 +11,14 @@ import okhttp3.Call
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.Proxy
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import okio.ByteString.Companion.decodeHex
 import java.util.concurrent.TimeUnit
 
 class HostSession(
@@ -20,12 +28,13 @@ class HostSession(
     val activeEndpoint: HostEndpoint,
     val deviceToken: String,
     val apolloId: String? = null,
-    val customEndpoint: HostEndpoint? = null
+    val customEndpoint: HostEndpoint? = null,
+    val tlsCertSha256: String? = null
 ) {
     constructor(hostId: String, name: String, ip: String, port: Int, apolloPort: Int,
                 deviceToken: String, apolloId: String? = null) : this(
-        hostId, name, listOf(HostEndpoint.legacy(ip, port, apolloPort)),
-        HostEndpoint.legacy(ip, port, apolloPort), deviceToken, apolloId
+        hostId, name, listOf(requireNotNull(HostEndpoint.legacy(ip, port, apolloPort))),
+        requireNotNull(HostEndpoint.legacy(ip, port, apolloPort)), deviceToken, apolloId
     )
 
     internal val knownEndpoints = endpoints.toList()
@@ -38,24 +47,27 @@ class HostSession(
         require(knownEndpoints.size in 1..32 && activeEndpoint in this.endpoints)
         require(customEndpoint == null || customEndpoint.kind != EndpointKind.LAN)
         require(QrPairParser.token.matches(deviceToken))
+        require(tlsCertSha256 == null || QrPairParser.token.matches(tlsCertSha256))
     }
-    fun bound(id: String) = HostSession(hostId, name, knownEndpoints, activeEndpoint, deviceToken, id, customEndpoint)
+    fun bound(id: String) = HostSession(hostId, name, knownEndpoints, activeEndpoint, deviceToken, id, customEndpoint, tlsCertSha256)
 
-    internal fun connected(endpoint: HostEndpoint, synced: List<HostEndpoint> = emptyList()): HostSession {
+    internal fun connected(endpoint: HostEndpoint, synced: List<HostEndpoint> = emptyList(),
+                           advertisedPin: String? = null): HostSession {
+        val pin = tlsCertSha256 ?: advertisedPin
         val active = customEndpoint?.takeIf { it.origin == endpoint.origin }
             ?: synced.firstOrNull { it.origin == endpoint.origin }
             ?: endpoint
         val verified = listOf(active).filter { it != customEndpoint }
         val known = (verified + synced + knownEndpoints).distinctBy { it.origin }.take(32)
-        if (active == activeEndpoint && known.toSet() == knownEndpoints.toSet()) return this
-        return HostSession(hostId, name, known, active, deviceToken, apolloId, customEndpoint)
+        if (active == activeEndpoint && known.toSet() == knownEndpoints.toSet() && pin == tlsCertSha256) return this
+        return HostSession(hostId, name, known, active, deviceToken, apolloId, customEndpoint, pin)
     }
 
     fun withCustomEndpoint(endpoint: HostEndpoint?): HostSession {
         val active = endpoint?.takeIf { it.origin == activeEndpoint.origin }
             ?: activeEndpoint.takeIf { it in knownEndpoints }
             ?: (knownEndpoints + listOfNotNull(endpoint)).minBy { it.kind }
-        return HostSession(hostId, name, knownEndpoints, active, deviceToken, apolloId, endpoint)
+        return HostSession(hostId, name, knownEndpoints, active, deviceToken, apolloId, endpoint, tlsCertSha256)
     }
 }
 
@@ -84,16 +96,65 @@ interface PairApi {
     fun submitPin(session: HostSession, pin: String, name: String)
 }
 
-class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
+class CompanionClient internal constructor(transport: OkHttpClient, systemTrustOverride: X509TrustManager?) : PairApi {
+    @JvmOverloads constructor(transport: OkHttpClient = OkHttpClient()) : this(transport, null)
     private val http = transport.newBuilder().proxy(Proxy.NO_PROXY).retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).connectTimeout(2, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS).build()
 
-    private val resolver = EndpointResolver(::health)
+    private val systemTrust by lazy {
+        systemTrustOverride ?: TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+            init(null as KeyStore?)
+            trustManagers.filterIsInstance<X509TrustManager>().single()
+        }
+    }
+    private var pinnedTransport: Pair<String, OkHttpClient>? = null
+
+    private fun transport(endpoint: HostEndpoint, pin: String?): OkHttpClient =
+        if (endpoint.scheme != "https" || pin == null) http else pinnedTransport(pin)
+
+    @Synchronized private fun pinnedTransport(pin: String): OkHttpClient {
+        pinnedTransport?.takeIf { it.first == pin }?.let { return it.second }
+        val expected = pin.decodeHex().toByteArray()
+        fun matches(leaf: X509Certificate): Boolean =
+            MessageDigest.isEqual(expected, MessageDigest.getInstance("SHA-256").digest(leaf.encoded))
+
+        val trust = object : X509TrustManager by systemTrust {
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                try {
+                    systemTrust.checkServerTrusted(chain, authType)
+                } catch (e: CertificateException) {
+                    if (chain.isEmpty() || !matches(chain.first())) throw e
+                    chain.first().checkValidity()
+                }
+            }
+        }
+        val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+        val client = http.newBuilder().sslSocketFactory(ssl.socketFactory, trust)
+            .hostnameVerifier { hostname, session ->
+                if (http.hostnameVerifier.verify(hostname, session)) {
+                    true
+                } else {
+                    // The Hub's self-signed cert may not name the public IP or DDNS alias.
+                    val chain = session.peerCertificates.filterIsInstance<X509Certificate>().toTypedArray()
+                    val leaf = chain.firstOrNull()
+                    leaf != null && matches(leaf) && try {
+                        systemTrust.checkServerTrusted(chain, leaf.publicKey.algorithm)
+                        false
+                    } catch (_: CertificateException) {
+                        true
+                    }
+                }
+            }.build()
+        pinnedTransport = pin to client
+        return client
+    }
+
+    private fun resolver(pin: String?) = EndpointResolver { endpoint, timeout -> health(endpoint, timeout, pin) }
 
     private fun request(endpoint: HostEndpoint, path: String, token: String? = null,
                         payload: JsonObject? = null, method: String = if (payload == null) "GET" else "POST",
-                        probeTimeout: Long? = null): ByteArray {
+                        probeTimeout: Long? = null, pin: String? = null): ByteArray {
         val builder = Request.Builder().url("${endpoint.origin}/api/v1/$path")
         if (token != null) builder.header("Authorization", "Bearer $token")
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
@@ -104,7 +165,8 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
             path == "stream/stop" || path.endsWith("/focus") -> 3000L
             else -> null
         }
-        val client = if (timeoutMs == null) http else http.newBuilder().apply {
+        val base = transport(endpoint, pin)
+        val client = if (timeoutMs == null) base else base.newBuilder().apply {
             callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             if (probeTimeout != null) connectTimeout(probeTimeout, TimeUnit.MILLISECONDS)
         }.build()
@@ -130,44 +192,46 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         }
     }
 
-    private fun health(endpoint: HostEndpoint, timeoutMs: Long): String {
-        val obj = JsonParser.parseString(request(endpoint, "health", probeTimeout = timeoutMs).decodeToString()).asJsonObject
+    private fun health(endpoint: HostEndpoint, timeoutMs: Long, pin: String?): String {
+        val obj = JsonParser.parseString(request(endpoint, "health", probeTimeout = timeoutMs, pin = pin).decodeToString()).asJsonObject
         require(obj.string("status") == "ok")
         return obj.string("hostId")
     }
 
     fun connect(session: HostSession): HostSession {
-        val endpoint = resolver.resolve(session)
+        val endpoint = resolver(session.tlsCertSha256).resolve(session)
         val synced = runCatching {
-            val response = JsonParser.parseString(request(endpoint, "network/endpoints", session.deviceToken)
-                .decodeToString()).asJsonObject
+            val response = JsonParser.parseString(request(endpoint, "network/endpoints", session.deviceToken,
+                pin = session.tlsCertSha256).decodeToString()).asJsonObject
             require(response.string("hostId") == session.hostId)
-            HostEndpoint.fromArray(response.getAsJsonArray("endpoints"))
-        }.getOrDefault(emptyList())
-        return session.connected(endpoint, synced)
+            HostEndpoint.fromArray(response.getAsJsonArray("endpoints"), dropLegacyRemote = true) to
+                response.readTlsFingerprint()
+        }.getOrNull()
+        return session.connected(endpoint, synced?.first.orEmpty(), synced?.second)
     }
 
     private fun requireVerified(s: HostSession) {
-        if (!resolver.verifies(s.hostId, s.activeEndpoint)) throw IOException("无法验证已配对的 PC Hub")
+        if (!resolver(s.tlsCertSha256).verifies(s.hostId, s.activeEndpoint)) throw IOException("无法验证已配对的 PC Hub")
     }
 
     private fun request(s: HostSession, path: String, payload: JsonObject? = null,
                         method: String = if (payload == null) "GET" else "POST"): ByteArray {
         requireVerified(s)
-        return request(s.activeEndpoint, path, s.deviceToken, payload, method)
+        return request(s.activeEndpoint, path, s.deviceToken, payload, method, pin = s.tlsCertSha256)
     }
 
     internal fun updateManifest(s: HostSession) = get(s, "app/update/manifest").asJsonObject
 
     internal fun updateDownload(s: HostSession): Call {
         requireVerified(s)
-        return http.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build().newCall(
+        return transport(s.activeEndpoint, s.tlsCertSha256).newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build().newCall(
             Request.Builder().url(s.activeEndpoint.origin + HUB_APK_PATH)
                 .header("Authorization", "Bearer ${s.deviceToken}").build()
         )
     }
 
     override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
+        val resolver = resolver(qr.tlsCertSha256)
         val endpoint = qr.endpoints.firstOrNull {
             if (System.currentTimeMillis() >= qr.expiresAt) throw HubFailure(401, "请刷新配对码。")
             resolver.verifies(qr.hostId, it)
@@ -179,14 +243,16 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
             addProperty("deviceName", name)
             addProperty("model", model)
         }
-        val obj = JsonParser.parseString(request(endpoint, "pair/claim", payload = payload)
+        val obj = JsonParser.parseString(request(endpoint, "pair/claim", payload = payload, pin = qr.tlsCertSha256)
             .decodeToString()).asJsonObject
         val info = obj.getAsJsonObject("hostInfo")
         val apollo = obj.getAsJsonObject("apolloHost")
+        val advertisedPin = info.readTlsFingerprint()
+        require(qr.tlsCertSha256 == null || advertisedPin == null || qr.tlsCertSha256 == advertisedPin)
         require(info.string("hostId") == qr.hostId && info.number("companionPort") == qr.companionPort)
         require(apollo.number("apolloHttpPort") == qr.apolloHttpPort)
         val advertised = listOf(info, apollo).map { row ->
-            val endpoints = row.getAsJsonArray("endpoints")?.let(HostEndpoint::fromArray).orEmpty()
+            val endpoints = row.getAsJsonArray("endpoints")?.let { HostEndpoint.fromArray(it, dropLegacyRemote = true) }.orEmpty()
             require(endpoint in endpoints || endpoint.scheme == "http" && endpoint.companionPort == qr.companionPort &&
                 endpoint.apolloPort == qr.apolloHttpPort &&
                 row.getAsJsonArray("ips").any { it.asString == endpoint.address })
@@ -194,7 +260,7 @@ class CompanionClient(transport: OkHttpClient = OkHttpClient()) : PairApi {
         }
         return HostSession(qr.hostId, info.string("hostName"),
             (listOf(endpoint) + qr.endpoints + advertised.flatten()).distinct().take(32),
-            endpoint, obj.string("deviceToken"))
+            endpoint, obj.string("deviceToken"), tlsCertSha256 = qr.tlsCertSha256 ?: advertisedPin)
     }
 
     override fun submitPin(session: HostSession, pin: String, name: String) {

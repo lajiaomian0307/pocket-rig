@@ -20,10 +20,45 @@ class DeviceCredentialStoreTest {
     private val file = File(app.noBackupFilesDir, "hub.bin")
     private val vpn = HostEndpoint("100.64.1.4", 443, 48100, "https", EndpointKind.VPN)
 
-    @Test fun decryptsExistingLegacyRecordAndPersistsCustomEndpointAndPromotion() {
+    private fun writeEncrypted(json: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        file.writeBytes(cipher.iv + cipher.doFinal(json.toByteArray()))
+    }
+
+    @Test fun dropsLegacyRemoteHttpFromKnownActiveAndCustomEntries() {
+        val remote = """{"address":"example.net","companionPort":19527,"apolloPort":47989,"scheme":"http","kind":"remote"}"""
+        val lan = session().activeEndpoint.toJson()
+        fun stored(endpoints: String) = """{"hostId":"$hostId","name":"PC","token":"$secret",
+            "endpoints":[$endpoints],"activeEndpoint":$remote,"customEndpoint":$remote}"""
+        val store = DeviceCredentialStore(app) { key }
+        writeEncrypted(stored("$remote,$lan"))
+        val host = requireNotNull(store.read())
+        assertEquals(listOf(session().activeEndpoint), host.endpoints)
+        assertEquals(session().activeEndpoint, host.activeEndpoint)
+        assertNull(host.customEndpoint)
+        assertNull(host.tlsCertSha256)
+        assertEquals(secret, host.deviceToken)
+
+        writeEncrypted(stored(remote))
+        assertNull(store.read())
+    }
+
+    @Test fun retainsPinAfterReopeningEncryptedSessionAndChangingEndpoints() {
+        val base = session()
+        val pin = "b0".repeat(32)
+        val pinned = base.connected(base.activeEndpoint, advertisedPin = pin)
+        val store = DeviceCredentialStore(app) { key }
+        store.save(pinned.withCustomEndpoint(vpn).connected(vpn).bound("apollo"))
+        val restored = requireNotNull(DeviceCredentialStore(app) { key }.read())
+        assertEquals(pin, restored.tlsCertSha256)
+        assertEquals(vpn, restored.activeEndpoint)
+        assertEquals("apollo", restored.apolloId)
+        assertFalse(file.readBytes().decodeToString().contains(pin))
+    }
+
+    @Test fun decryptsExistingLegacyRecordAndPersistsCustomEndpointAndPromotion() {
         val legacy = """{"hostId":"$hostId","ip":"$ip","port":19527,"apolloPort":47989,"name":"PC","token":"$secret","apolloId":"apollo"}"""
-        file.writeBytes(cipher.iv + cipher.doFinal(legacy.toByteArray()))
+        writeEncrypted(legacy)
         val store = DeviceCredentialStore(app) { key }
         val host = requireNotNull(store.read())
         assertEquals(session().endpoints, host.endpoints)

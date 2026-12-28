@@ -3,6 +3,9 @@ package com.gameconnector
 import com.gameconnector.companion.*
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.limelight.BuildConfig
+import java.net.InetAddress
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,7 +24,7 @@ class AppUpdaterTest {
     private val archive = "test APK content".toByteArray()
     private val digest = MessageDigest.getInstance("SHA-256").digest(archive).joinToString("") { "%02x".format(it) }
     private var time = 1000L
-    private var packageMatches = true
+    private var archiveCheck = ArchiveCheck(BuildConfig.APPLICATION_ID, 59, true)
     private var hubResult: JsonObject? = hubManifest()
     private var externalResult = externalManifest()
     private var body = archive
@@ -49,7 +52,7 @@ class AppUpdaterTest {
     }
 
     private fun engine(directory: File, transport: UpdateHttp = fake) =
-        AppUpdater(transport, settings, directory, { packageMatches }, 58) { time }
+        AppUpdater(transport, settings, directory, { archiveCheck }, 58) { time }
 
     private fun hubManifest(code: Int = 59): JsonObject = json(
         """{"available":true,"versionCode":$code,"versionName":"20.4.0","minSupportedCode":57,"sha256":"$digest",
@@ -86,9 +89,15 @@ class AppUpdaterTest {
         assertTrue(externalUrls.isEmpty())
     }
 
-    @Test fun validCurrentHubReturnsCurrentWhenNoExternalFeedExists() {
-        hubResult = hubManifest(58).apply { addProperty("externalFeedUrl", "") }
-        assertEquals(UpdateCheck.Current, engine(temporary.root).check(session(), true))
+    @Test fun cleanInstallAndHubWithoutApkOrFeedCheckOfficialRelease() {
+        hubResult = json("""{"available":false}""")
+        val updater = engine(temporary.root)
+        assertTrue(updater.check(null, false).offer().apk is ApkSource.External)
+        assertTrue(updater.check(session(), true).offer().apk is ApkSource.External)
+        assertEquals(1, checks)
+        assertEquals(List(2) { DEFAULT_EXTERNAL_FEED_URL }, externalUrls.map { it.toString() })
+        externalResult.addProperty("available", false)
+        assertEquals(UpdateCheck.Current, updater.check(null, true))
     }
 
     @Test fun fallbackCanCheckWithoutBoundHostAfterFeedWasLearned() {
@@ -148,7 +157,7 @@ class AppUpdaterTest {
             assertThrows(IOException::class.java) { updater.download(it, session(), UpdateTransfer()) { _, _ -> } }
             assertTrue(temporary.root.listFiles()!!.isEmpty())
         }
-        packageMatches = false
+        archiveCheck = archiveCheck.copy(packageName = "wrong.package")
         assertThrows(IOException::class.java) { updater.download(update, session(), UpdateTransfer()) { _, _ -> } }
         assertTrue(temporary.root.listFiles()!!.isEmpty())
         val transfer = UpdateTransfer()
@@ -161,7 +170,7 @@ class AppUpdaterTest {
         assertTrue(temporary.root.listFiles()!!.isEmpty())
     }
 
-    @Test fun productionTransportNeverSendsDeviceBearerToExternalFeedOrArchiveAndRejectsRedirects() {
+    @Test fun productionTransportSeparatesHubCredentialsFromExternalFeedAndApk() {
         val requests = mutableListOf<Request>()
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
@@ -171,7 +180,7 @@ class AppUpdaterTest {
                 "/api/v1/app/update/manifest" -> reply(req, hubManifest(58).toString())
                 "/manifest.json" -> reply(req, externalManifest().toString())
                 "/app.apk" -> reply(req, archive.decodeToString())
-                "/redirect" -> reply(req, "", 302)
+                "/redirect" -> reply(req, "", 302).newBuilder().removeHeader("Location").build()
                 HUB_APK_PATH -> reply(req, archive.decodeToString())
                 else -> throw AssertionError(req.url)
             }
@@ -191,5 +200,106 @@ class AppUpdaterTest {
         assertNull(requests.last().header("Authorization"))
         assertEquals("/redirect", requests.last().url.encodedPath)
         assertTrue(temporary.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun archiveMustBeNewerAndSignedByInstalledAppEvenWhenManifestClaimsNewVersion() {
+        val updater = engine(temporary.root)
+        val update = updater.check(session(), true).offer().copy(versionCode = 100)
+        for (code in listOf(57L, 58L)) {
+            archiveCheck = archiveCheck.copy(versionCode = code)
+            val failure = assertThrows(IOException::class.java) {
+                updater.download(update, session(), UpdateTransfer()) { _, _ -> }
+            }
+            assertEquals("安装包版本必须高于当前应用版本", failure.message)
+            assertTrue(temporary.root.listFiles()!!.isEmpty())
+        }
+        archiveCheck = archiveCheck.copy(versionCode = 99, signerMatches = false)
+        val failure = assertThrows(IOException::class.java) {
+            updater.download(update, session(), UpdateTransfer()) { _, _ -> }
+        }
+        assertEquals("安装包签名与当前应用不一致，无法直接覆盖升级", failure.message)
+        assertTrue(temporary.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun externalManifestAndApkFollowFiveGithubStyleRedirectsWithoutCredentials() {
+        val redirects = listOf(302, 301, 303, 307, 308)
+        val requests = mutableListOf<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request().also(requests::add)
+            val hop = req.url.encodedPath.substringAfterLast('/').toInt()
+            if (hop == redirects.size) reply(req, """{"available":false}""")
+            else reply(req, "", redirects[hop]).newBuilder()
+                .header("Location", "https://release-assets.githubusercontent.com/blob/${hop + 1}?sig=abc").build()
+        }.build()
+        val http = OkHttpUpdateTransport(CompanionClient(client), client)
+        val url = AppUpdater.httpsUrl("https://github.com/latest/download/0")
+        assertFalse(http.externalManifest(url).get("available").asBoolean)
+        http.download(ApkSource.External(url), session(), UpdateTransfer()) {
+            assertEquals("""{"available":false}""", it.reader().readText())
+        }
+        assertEquals(12, requests.size)
+        assertTrue(requests.all { req ->
+            req.url.isHttps && listOf("Authorization", "Cookie", "deviceToken").none { req.header(it) != null }
+        })
+    }
+
+    @Test fun externalRedirectRejectsDowngradePrivateHostsAndInvalidAuthority() {
+        val locations = listOf("http://github.com/a", "https://192.168.0.1/a", "//10.0.0.1/a",
+            "https://100.64.5.4/a", "https://127.0.0.1/a", "https://localhost/a", "https://[::1]/a",
+            "https://user@github.com/a", "https://@github.com/a", "https://github.com/a b")
+        for (location in locations) {
+            var requests = 0
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                requests++
+                reply(chain.request(), "", 302).newBuilder().header("Location", location).build()
+            }.build()
+            val http = OkHttpUpdateTransport(CompanionClient(client), client)
+            val url = AppUpdater.httpsUrl(DEFAULT_EXTERNAL_FEED_URL)
+            assertThrows(location, IOException::class.java) { http.externalManifest(url) }
+            assertEquals(location, 1, requests)
+        }
+    }
+
+    @Test fun externalDnsCannotConnectToPrivateAddresses() {
+        val client = OkHttpClient.Builder().dns(object : Dns {
+            override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+        }).build()
+        val http = OkHttpUpdateTransport(CompanionClient(client), client)
+        assertThrows(java.net.UnknownHostException::class.java) {
+            http.externalManifest(AppUpdater.httpsUrl(DEFAULT_EXTERNAL_FEED_URL))
+        }
+    }
+
+    @Test fun sixthExternalRedirectIsRejectedWithoutRequestingItsTarget() {
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            requests.add(req.url.encodedPath)
+            reply(req, "", 302).newBuilder().header("Location", "/${requests.size}").build()
+        }.build()
+        val http = OkHttpUpdateTransport(CompanionClient(client), client)
+        assertThrows(IOException::class.java) {
+            http.externalManifest(AppUpdater.httpsUrl("https://github.com/0"))
+        }
+        assertEquals((0..5).map { "/$it" }, requests)
+    }
+
+    @Test fun hubApkRedirectIsRejectedBeforeAnotherRequest() {
+        val requests = mutableListOf<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request().also(requests::add)
+            when (req.url.encodedPath) {
+                "/api/v1/health" -> reply(req, """{"status":"ok","hostId":"$hostId"}""")
+                HUB_APK_PATH -> reply(req, "", 302).newBuilder()
+                    .header("Location", "https://github.com/app.apk").build()
+                else -> throw AssertionError(req.url)
+            }
+        }.build()
+        val http = OkHttpUpdateTransport(CompanionClient(client), client)
+        assertThrows(IOException::class.java) {
+            http.download(ApkSource.Hub(hostId), session(), UpdateTransfer()) { fail("Redirect returned APK") }
+        }
+        assertEquals(listOf("/api/v1/health", HUB_APK_PATH), requests.map { it.url.encodedPath })
+        assertEquals(listOf(null, "Bearer $secret"), requests.map { it.header("Authorization") })
     }
 }

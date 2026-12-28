@@ -12,7 +12,8 @@ import java.io.StringReader
 // Tokens must not appear in generated toString(), exceptions, activity extras or logs.
 class PairQr(val hostId: String, val hostName: String, val ips: List<String>,
              val companionPort: Int, val apolloHttpPort: Int, val pairToken: String, val expiresAt: Long,
-             val endpoints: List<HostEndpoint> = ips.map { HostEndpoint.legacy(it, companionPort, apolloHttpPort) })
+             val endpoints: List<HostEndpoint> = ips.mapNotNull { HostEndpoint.legacy(it, companionPort, apolloHttpPort) },
+             val tlsCertSha256: String? = null)
 
 internal fun JsonObject.string(key: String) = get(key).asJsonPrimitive.run {
     require(isString && asString.isNotBlank()); asString
@@ -20,6 +21,11 @@ internal fun JsonObject.string(key: String) = get(key).asJsonPrimitive.run {
 internal fun JsonObject.number(key: String) = get(key).asJsonPrimitive.run {
     require(isNumber); asString.toInt()
 }
+internal fun JsonObject.readTlsFingerprint(): String? =
+    if (!has("tlsCertSha256")) null else string("tlsCertSha256").also {
+        require(QrPairParser.token.matches(it))
+    }
+
 internal fun JsonObject.flag(key: String) = get(key).asJsonPrimitive.run {
     require(isBoolean); asBoolean
 }
@@ -92,7 +98,7 @@ object QrPairParser {
                 reader.beginObject()
                 while (reader.hasNext()) {
                     val key = reader.nextName()
-                    require((key in fields || key == "endpoints") && !obj.has(key))
+                    require((key in fields || key == "endpoints" || key == "tlsCertSha256") && !obj.has(key))
                     obj.add(key, if (key == "endpoints") readEndpoints(reader) else JsonParser.parseReader(reader))
                 }
                 reader.endObject()
@@ -105,14 +111,14 @@ object QrPairParser {
             require(ips.size <= 32 && ips.distinct().size == ips.size)
             val port = obj.number("companionPort")
             val apolloPort = obj.number("apolloHttpPort")
-            val advertised = obj.getAsJsonArray("endpoints")?.let(HostEndpoint::fromArray).orEmpty()
+            val advertised = obj.getAsJsonArray("endpoints")?.let { HostEndpoint.fromArray(it) }.orEmpty()
             val endpoints = (advertised + ips.filter { ip -> advertised.none { it.address == ip } }
-                .map { HostEndpoint.legacy(it, port, apolloPort) }).sortedBy { it.kind }
+                .mapNotNull { HostEndpoint.legacy(it, port, apolloPort) }).sortedBy { it.kind }
             require(endpoints.isNotEmpty())
             val expiry = obj["expiresAt"].asJsonPrimitive
             require(expiry.isNumber)
             PairQr(obj.string("hostId"), obj.string("hostName"), ips, port,
-                apolloPort, obj.string("pairToken"), expiry.asString.toLong(), endpoints).also {
+                apolloPort, obj.string("pairToken"), expiry.asString.toLong(), endpoints, obj.readTlsFingerprint()).also {
                 require(hostPattern.matches(it.hostId) && it.hostName.length <= 255)
                 require(it.companionPort in 1..65535 && it.apolloHttpPort in 1..65535)
                 require(token.matches(it.pairToken))

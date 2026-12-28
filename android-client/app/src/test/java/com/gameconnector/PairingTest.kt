@@ -56,7 +56,7 @@ class QrPairParserTest {
     }
     @Test fun synthesizesLegacyEndpointsAndPrefersAdvertisedSchemeAndPorts() {
         val legacy = QrPairParser.parse(json.replace(ip, "$ip\",\"100.64.0.1\",\"8.8.8.8"), 100)
-        assertEquals(EndpointKind.entries, legacy.endpoints.map { it.kind })
+        assertEquals(listOf(EndpointKind.LAN, EndpointKind.VPN), legacy.endpoints.map { it.kind })
         val endpoint = """{"address":"pc.tail1234.ts.net","scheme":"https","kind":"vpn","companionPort":443,"apolloPort":47989}"""
         val extended = json.replace("\"$ip\"", "").dropLast(1) + ",\"endpoints\":[$endpoint]}"
         val qr = QrPairParser.parse(extended, 100)
@@ -66,6 +66,21 @@ class QrPairParserTest {
         reject(extended.replace("\"vpn\"", "\"local\""))
         reject(extended.replace("443", "0"))
         reject(extended.replace(endpoint, "$endpoint,$endpoint"))
+    }
+    @Test fun readsWaveOneFingerprintAndRejectsPublicPlaintextOrInvalidPins() {
+        val fingerprint = "ab".repeat(32)
+        val remote = """{"address":"example.net","scheme":"https","kind":"remote","companionPort":19528,"apolloPort":47989}"""
+        val extended = json.dropLast(1) + ""","endpoints":[$remote],"tlsCertSha256":"$fingerprint"}"""
+        val qr = QrPairParser.parse(extended, 100)
+        assertEquals(fingerprint, qr.tlsCertSha256)
+        assertEquals(EndpointKind.REMOTE, qr.endpoints.last().kind)
+        assertNull(QrPairParser.parse(json, 100).tlsCertSha256)
+        reject(extended.replace("https", "http"))
+        reject(extended.replace(fingerprint, fingerprint.uppercase()))
+        reject(extended.replace(fingerprint, fingerprint.dropLast(1)))
+        assertThrows(IllegalArgumentException::class.java) {
+            HostEndpoint("example.net", 19527, 47989, "http", EndpointKind.REMOTE)
+        }
     }
     @Test fun rejectsMalformedTypesAndDuplicateFields() {
         listOf(json.replace("19527","0"), json.replace("47989","65536"), json.replace("19527","\"19527\""),

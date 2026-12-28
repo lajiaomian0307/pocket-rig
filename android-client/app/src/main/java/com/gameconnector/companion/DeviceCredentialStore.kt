@@ -45,6 +45,7 @@ class DeviceCredentialStore internal constructor(context: Context, private val t
             addProperty("apolloPort", s.apolloPort)
             addProperty("name", s.name)
             addProperty("token", s.deviceToken)
+            s.tlsCertSha256?.let { addProperty("tlsCertSha256", it) }
             s.apolloId?.let { addProperty("apolloId", it) }
             add("endpoints", JsonArray().apply { s.knownEndpoints.forEach { add(it.toJson()) } })
             add("activeEndpoint", s.activeEndpoint.toJson())
@@ -75,14 +76,16 @@ class DeviceCredentialStore internal constructor(context: Context, private val t
             with(JsonParser.parseString(bytes.decodeToString()).asJsonObject) {
                 val apolloId = get("apolloId")?.asString
                 val endpoints = getAsJsonArray("endpoints")
-                if (endpoints == null) {
-                    HostSession(string("hostId"), string("name"), string("ip"), number("port"),
-                        number("apolloPort"), string("token"), apolloId)
+                val known = if (endpoints == null) {
+                    listOfNotNull(HostEndpoint.legacy(string("ip"), number("port"), number("apolloPort")))
                 } else {
-                    HostSession(string("hostId"), string("name"), HostEndpoint.fromArray(endpoints),
-                        HostEndpoint.fromJson(getAsJsonObject("activeEndpoint")), string("token"), apolloId,
-                        getAsJsonObject("customEndpoint")?.let(HostEndpoint::fromJson))
+                    HostEndpoint.fromArray(endpoints, dropLegacyRemote = true)
                 }
+                val custom = getAsJsonObject("customEndpoint")?.let(HostEndpoint::migrated)
+                val active = getAsJsonObject("activeEndpoint")?.let(HostEndpoint::migrated)
+                    ?: (known + listOfNotNull(custom)).minByOrNull { it.kind } ?: return null
+                HostSession(string("hostId"), string("name"), known.ifEmpty { listOf(active) },
+                    active, string("token"), apolloId, custom, readTlsFingerprint())
             }
         } finally { bytes.fill(0) }
     }
