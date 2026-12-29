@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { EncodingProfile } from '../apollo/encoding.js'
 import type { DisplayTopology } from '../display/topology.js'
 import type { GameEntry } from '../games/index.js'
+import type { P2pLinkQuality } from '../network/p2p.js'
 
 interface Gpu {
   name: string
@@ -17,6 +18,7 @@ interface Gpu {
 type DisplaySummary = Pick<DisplayTopology, 'topology' | 'virtualDisplayWidth' | 'virtualDisplayHeight' | 'virtualDisplayHz'>
 
 interface HostTelemetry {
+  p2pLink: P2pLinkQuality | null
   gpu: Gpu | null
   cpuLoadPercent: number | null
   memory: { usedMb: number; totalMb: number }
@@ -73,6 +75,7 @@ export class Telemetry {
     display: () => Promise<DisplaySummary>
     profile: () => EncodingProfile | null
     activeGame: () => Pick<GameEntry, 'id' | 'name'> | null
+    p2pLink?: () => Promise<P2pLinkQuality | null>
     now?: () => number
     gpu?: typeof queryGpu
   }) {}
@@ -98,11 +101,15 @@ export class Telemetry {
       Promise.resolve().then(() => (this.deps.gpu ?? queryGpu)(signal))
         .then(csv => resolve(parseGpu(csv)), () => resolve(null))
     })
-    const [gpu, display] = await Promise.all([
-      gpuProbe, this.deps.display().catch((): DisplaySummary => ({ topology: 'unknown' })),
+    const linkProbe = new Promise<P2pLinkQuality | null>(resolve => {
+      signal.addEventListener('abort', () => resolve(null), { once: true })
+      Promise.resolve().then(() => this.deps.p2pLink?.() ?? null).then(resolve, () => resolve(null))
+    })
+    const [gpu, p2pLink, display] = await Promise.all([
+      gpuProbe, linkProbe, this.deps.display().catch((): DisplaySummary => ({ topology: 'unknown' })),
     ])
     const { topology, virtualDisplayWidth, virtualDisplayHeight, virtualDisplayHz } = display
-    return { gpu, cpuLoadPercent, memory, display: {
+    return { gpu, p2pLink, cpuLoadPercent, memory, display: {
       topology,
       ...(virtualDisplayWidth ? { virtualDisplayWidth } : {}),
       ...(virtualDisplayHeight ? { virtualDisplayHeight } : {}),

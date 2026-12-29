@@ -236,6 +236,16 @@ dialog:has(.qr-zoom) { width: min(94vw, calc(92vh - 4rem), 56rem) }
 .devices .setting-row { padding-top: .85rem; margin-top: .85rem; border-top: 1px solid var(--line) }
 .pair-settings, .p2p-settings, .presets { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; padding-block: 1.15rem }
 .p2p-settings p.warn { padding: .7rem .85rem; border-radius: 8px; background: rgb(245 158 11 / 7%); font-size: .88rem }
+.relay-summary { font-size: .94rem; font-weight: 550; color: #d6d8e0 }
+.relay-chips { display: grid; gap: .4rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)) }
+.relay-chips li {
+  display: flex; align-items: center; gap: .5em; padding: .42rem .68rem; border-radius: 10px;
+  background: var(--raised); border: 1px solid var(--line); min-width: 0; color: var(--muted); font-size: .84rem;
+}
+.relay-chips b { flex: none; color: #c6cad4; font-weight: 600; font-size: .93em }
+.relay-chips span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.relay-chips small { margin-left: auto; white-space: nowrap; font-size: inherit }
+.relay-editor textarea { font: .88rem/1.65 Consolas, monospace; overflow-wrap: anywhere }
 .endpoint-list, .preset-list, .remote-ports { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)) }
 .endpoint-list li, .preset { padding: .7rem .85rem; border: 1px solid var(--line); background: var(--raised); border-radius: 10px }
 .endpoint-list strong { font-weight: 600 }

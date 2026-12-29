@@ -21,9 +21,10 @@ interface RemoteConfig {
   updateFeedUrl: string
 }
 
-type Interfaces = Record<string, { address: string; family: string; internal: boolean }[] | undefined>
+export type Interfaces = Record<string, { address: string; family: string; internal: boolean }[] | undefined>
 const vpnAdapter = /tailscale|zero[ -]?tier|wireguard|easy[ -]?tier/i
 const virtualAdapter = /loopback|virtual|vethernet|vmware|vbox|wsl|docker|tunnel|^tun|^tap|vpn|hyper-v|hamachi|chatgptsplit|虚拟|环回/i
+export const isVirtualAdapter = (name: string) => virtualAdapter.test(name) || vpnAdapter.test(name)
 const apolloPort = 47989
 const port = { type: 'integer', minimum: 1, maximum: 65535 }
 const isConfig = ajv.compile<Partial<RemoteConfig>>({
@@ -38,12 +39,13 @@ const isConfig = ajv.compile<Partial<RemoteConfig>>({
 const privateIP = (a: number, b: number) => a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 const cgnat = (a: number, b: number) => a === 100 && b >= 64 && b <= 127
 const usableIP = (a: number, b: number) => a > 0 && a !== 127 && !(a === 169 && b === 254) && a < 224
+export const externalIP = (a: number, b: number) => usableIP(a, b) && !privateIP(a, b) && !cgnat(a, b)
 
 export function validRemoteHost(host: string) {
   if (host === '') return true
   if (isIPv4(host)) {
     const [a = 0, b = 0, c = 0, d = 0] = host.split('.').map(Number)
-    return usableIP(a, b) && !privateIP(a, b) && !cgnat(a, b)
+    return externalIP(a, b)
       && !(a === 192 && ((b === 0 && ((c === 0 && d !== 9 && d !== 10) || c === 2)) || (b === 88 && c === 99)))
       && !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
       && !(a === 203 && b === 0 && c === 113)

@@ -75,6 +75,7 @@ function object(properties: object, required = Object.keys(properties)) {
   return { type: 'object', additionalProperties: false, required, properties }
 }
 const gameParams = object({ gameId: id })
+const isRelayProbe = ajv.compile<{ relayPeers?: unknown[] }>(object({ relayPeers: { type: 'array' } }, []))
 const renderProperties = {
   gameId: id, width: { type: 'integer', minimum: 640, maximum: 3840, multipleOf: 2 },
   height: { type: 'integer', minimum: 360, maximum: 2160, multipleOf: 2 },
@@ -154,7 +155,8 @@ export function buildApp(deps: Dependencies = {}) {
   const remote = new RemoteNetwork(cfg, interfaces, tls?.sha256)
   const p2p: P2pService = deps.p2p ?? new P2pNetwork({
     dataDir: cfg.dataDir, hostId: (): string => pairing.hostId, httpPort: cfg.port, tlsPort: cfg.tlsPort,
-    ...(tls && { tlsCertSha256: tls.sha256 }), ips, active: deps.p2pEnabled ?? process.env.NODE_ENV !== 'test',
+    ...(tls && { tlsCertSha256: tls.sha256 }), ...(interfaces && { interfaces }), ips,
+    active: deps.p2pEnabled ?? process.env.NODE_ENV !== 'test',
   })
   const pairing = new Pairing(cfg, now, () => remote.endpoints(), remote.tlsInfo, () => p2p.descriptor())
   const updates = new Updates(cfg.dataDir, () => remote.read().updateFeedUrl, deps.androidDir)
@@ -177,6 +179,7 @@ export function buildApp(deps: Dependencies = {}) {
   })
   const telemetry = new Telemetry({
     display: () => display.read(), profile: () => readEncodingProfile(cfg.apolloDir), now,
+    p2pLink: async () => p2p.linkQuality?.() ?? null,
     ...(deps.gpuProbe ? { gpu: deps.gpuProbe } : {}),
     activeGame: () => {
       const game = active && active.expires >= now() && games.list().find(g => g.id === active?.id)
@@ -280,14 +283,23 @@ export function buildApp(deps: Dependencies = {}) {
     api.get('/network/remote', local, async () => remote.status())
     api.put('/network/remote', local, async req => remote.save(req.body))
     api.get('/network/p2p', local, async () => p2p.status())
+    api.post('/network/p2p/probe', local, async req => {
+      const body = req.body === undefined ? {} : req.body
+      if (!isRelayProbe(body) || Object.keys(req.query as object).length) throw new ApiError(400, 'invalid_p2p_config')
+      if (!p2p.probeRelays) throw new ApiError(503, 'p2p_unavailable')
+      return p2p.probeRelays(body.relayPeers)
+    })
     api.put('/network/p2p', local, async req => {
       if (Object.keys(req.query as object).length) throw new ApiError(400, 'unexpected_parameters')
-      return p2p.save(req.body)
+      const status = await p2p.save(req.body)
+      telemetry.invalidate()
+      return status
     })
     api.post('/network/p2p/rotate', local, async req => {
       assertNoParams(req.body, req.query)
       pairing.invalidateSession()
       const status = await p2p.rotate()
+      telemetry.invalidate()
       pairing.invalidateSession()
       return status
     })

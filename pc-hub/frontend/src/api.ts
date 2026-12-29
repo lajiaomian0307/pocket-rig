@@ -8,6 +8,7 @@ export interface Game {
 }
 export type EncodingProfile = 'ultra_low_latency' | 'balanced_2k144' | 'cinema_hq'
 export interface HostTelemetry {
+  p2pLink: P2pLinkQuality | null
   gpu: { name: string; utilPercent: number; tempC: number; vramUsedMb: number; vramTotalMb: number } | null
   cpuLoadPercent: number | null
   memory: { usedMb: number; totalMb: number }
@@ -50,8 +51,21 @@ export interface RemoteStatus {
   tlsPort: number; tlsCertSha256?: string
   requiredPorts: Array<{ protocol: 'TCP' | 'UDP'; ports: Array<number | string>; purpose: 'companion' | 'apollo' }>
 }
+export interface P2pRelayState {
+  url: string; protocol: 'udp' | 'tcp' | 'ws' | 'wss'; connected: boolean; latencyMs: number | null
+}
+export interface RelayProbe {
+  results: Array<Omit<P2pRelayState, 'connected'> & { reachable: boolean }>
+  recommendedPeers: string[]
+}
+export interface P2pLinkQuality {
+  mode: 'direct' | 'relay' | 'unknown'; latencyMs: number | null; lossPct: number | null
+  tunnelProto: string | null; ipv6: boolean
+}
 export interface P2pStatus {
   enabled: boolean; running: boolean; binaryAvailable: boolean; relayConnected: boolean
+  connectedRelayCount: number; totalRelayCount: number; relays: P2pRelayState[]
+  ipv6Available: boolean; p2pLink: P2pLinkQuality | null
   natType: string | null; peerCount: number; networkName: string; relayPeers: string[]
   hostIp: string; error: string | null
 }
@@ -124,7 +138,7 @@ declare global {
   }
 }
 const errors: Record<string,string> = {
-  invalid_p2p_config: '请输入 1 到 4 个不同的中继地址。每行一个，格式如 tcp://public.easytier.top:11010。',
+  invalid_p2p_config: '请输入 1 到 8 个不同的公网中继地址，每行一个。请检查协议、端口和路径。',
   p2p_config_unavailable: '无法保存内置 P2P 设置，请检查本机数据目录权限。',
   apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
   apollo_not_installed: '未检测到本地 Apollo 串流引擎，请先按体检指引安装 Apollo。',
@@ -171,6 +185,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   if (!response.ok) throw Error(errors[data.error] ?? '操作失败，请检查输入或服务状态（' + response.status + '）。')
   return data
 }
+api.probeP2pRelays = (relayPeers?: string[]) =>
+  api<RelayProbe>('/network/p2p/probe', 'POST', { relayPeers })
 
 export function syncApolloMessage(result: SyncApolloResponse): string {
   if (!result.changed) return '串流引擎已是最新配置，手机端可直接游玩。'

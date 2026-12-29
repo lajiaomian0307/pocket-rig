@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
@@ -6,7 +6,8 @@ import { Library } from '../src/Library'
 import { Pair, PairQr, P2pSettings, RemoteSettings, UpdateSettings } from '../src/Pair'
 import { Onboarding } from '../src/Onboarding'
 import { TelemetryStrip } from '../src/ui'
-import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
+import { api, hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry,
+  type Hub, type Layout, type Page, type P2pStatus } from '../src/api'
 
 it('shows built-in P2P, remote access, OTA and the existing pairing controls', () => {
   const props: Page = { hub: { games: [], layouts: [], devices: [], presets: [] }, reload: async () => {},
@@ -17,14 +18,25 @@ it('shows built-in P2P, remote access, OTA and the existing pairing controls', (
     expect(markup).toContain(label)
 })
 
+const status: P2pStatus = {
+  enabled: true, running: true, binaryAvailable: true, relayConnected: true,
+  natType: 'FullCone', peerCount: 2, networkName: 'pr-' + 'a'.repeat(24),
+  relayPeers: ['udp://161.33.207.13:51010', 'wss://relay.example:443/et'], hostIp: '10.126.127.1', error: null,
+  connectedRelayCount: 1, totalRelayCount: 2, ipv6Available: true,
+  relays: [
+    { url: 'udp://161.33.207.13:51010', protocol: 'udp', connected: true, latencyMs: 118.2 },
+    { url: 'wss://relay.example:443/et', protocol: 'wss', connected: false, latencyMs: null },
+  ],
+  p2pLink: { mode: 'direct', latencyMs: 38.9, lossPct: 0, tunnelProto: 'udp', ipv6: false },
+}
+
 it('renders P2P readiness, NAT, peers and the local management controls', () => {
-  const status = { enabled: true, running: true, binaryAvailable: true, relayConnected: true,
-    natType: 'FullCone', peerCount: 2, networkName: 'pr-' + 'a'.repeat(24),
-    relayPeers: ['udp://161.33.207.13:51010', 'tcp://161.33.207.13:51010'], hostIp: '10.126.127.1', error: null }
   const props = { status, busy: false, save: () => {}, rotate: () => {} }
   const markup = renderToStaticMarkup(<P2pSettings {...props}/>)
   for (const label of ['5G 穿透就绪', 'FullCone', '在线对等数 · 2', 'role="switch"',
-    '高级：自定义中继节点与重置密钥', ...status.relayPeers, '保存并刷新二维码', '重置 P2P 房间密钥']) {
+    '高级：中继节点池与密钥', ...status.relayPeers, '保存并刷新二维码', '重置 P2P 房间密钥',
+    '已连 1/2 中继节点 · IPv6 就绪', 'P2P 直连 · 38.9 ms', '已连 · 118.2 ms', 'WSS', '未连',
+    '最多 8 个节点', 'wss://your-domain.com:443/easytier', '测速排序节点']) {
     expect(markup).toContain(label)
   }
   for (const [change, label] of [
@@ -34,11 +46,35 @@ it('renders P2P readiness, NAT, peers and the local management controls', () => 
   ] as const) expect(renderToStaticMarkup(<P2pSettings {...props} status={{ ...status, ...change }}/>)).toContain(label)
 })
 
+it('distinguishes the actual IPv6 direct link from a relay or no client', () => {
+  const render = (p2pLink: P2pStatus['p2pLink']) => renderToStaticMarkup(
+    <P2pSettings status={{ ...status, p2pLink, ipv6Available: false }} busy={false} save={() => {}} rotate={() => {}}/>)
+  expect(render({ ...status.p2pLink!, ipv6: true, tunnelProto: 'udp6' })).toContain('IPv6 直连 · 38.9 ms')
+  expect(render({ ...status.p2pLink!, mode: 'relay', latencyMs: 160 })).toContain('中继转发 · 160 ms')
+  expect(render(null)).toContain('仅 IPv4')
+  expect(render(null)).not.toMatch(/直连|中继转发|链路未知/)
+})
+
+it('posts the unsaved relay draft for 测速排序节点 without applying the result to settings', async () => {
+  const draft = ['tcp://relay.net:9', 'wss://relay.net/et']
+  const result = { recommendedPeers: ['wss://relay.net:443/et', draft[0]], results: [
+    { url: 'wss://relay.net:443/et', protocol: 'wss', reachable: true, latencyMs: 42 },
+    { url: draft[0], protocol: 'tcp', reachable: false, latencyMs: null },
+  ] }
+  const fetcher = vi.fn(async () => Response.json(result))
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    expect(await api.probeP2pRelays(draft)).toEqual(result)
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/v1/network/p2p/probe',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ relayPeers: draft }) }))
+    fetcher.mockImplementationOnce(async () => Response.json({ error: 'invalid_p2p_config' }, { status: 400 }))
+    await expect(api.probeP2pRelays([])).rejects.toThrow('1 到 8 个')
+  } finally { vi.unstubAllGlobals() }
+})
+
 it('offers relay guidance only for a running, enabled P2P core without a relay', () => {
-  const status = { enabled: true, running: true, binaryAvailable: true, relayConnected: false,
-    natType: null, peerCount: 0, networkName: 'pr-test', relayPeers: [], hostIp: '10.126.127.1', error: null }
   const render = (change: Partial<typeof status>) => renderToStaticMarkup(
-    <P2pSettings status={{ ...status, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
+    <P2pSettings status={{ ...status, relayConnected: false, p2pLink: null, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
   const hint = '当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。'
   expect(render({})).toContain(hint)
   for (const change of [{ enabled: false }, { running: false }, { relayConnected: true }])
@@ -93,6 +129,7 @@ it('renders installed APK details, edits, a refresh action and an unavailable st
 
 it('shows current GPU load, temperature, VRAM, isolated display mode and the emergency action', () => {
   const telemetry: HostTelemetry = {
+    p2pLink: null,
     gpu: { name: 'RTX 3060', utilPercent: 54, tempC: 49, vramUsedMb: 2048, vramTotalMb: 6144 },
     cpuLoadPercent: 21, memory: { usedMb: 6500, totalMb: 16000 }, activeGame: null, encodingProfile: null,
     display: { topology: 'extended', virtualDisplayWidth: 2560, virtualDisplayHeight: 1440, virtualDisplayHz: 144 },

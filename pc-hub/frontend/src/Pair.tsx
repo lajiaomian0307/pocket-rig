@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download, ZoomIn, RadioTower, Gauge, Timer } from 'lucide-react'
 import {
   api, secondsLeft, timeText, type Device, type Endpoint, type Page, type P2pStatus, type RemoteConfig, type RemoteStatus,
-  type Session, type UpdateConfig, type UpdateManifest,
+  type RelayProbe, type Session, type UpdateConfig, type UpdateManifest,
 } from './api'
 import { Heading, Modal } from './ui'
 
@@ -18,11 +18,80 @@ const p2pErrors: Record<string, string> = {
   p2p_config_unavailable: '无法读取内置 P2P 设置。',
 }
 
-export function P2pSettings({ status, busy, unavailable, save, rotate }: {
+interface P2pSettingsProps {
   status?: P2pStatus; busy: boolean; unavailable?: boolean
   save: (change: { enabled?: boolean; relayPeers?: string[] }) => void; rotate: () => void
-}) {
+}
+
+function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status: P2pStatus }) {
+  const [draft, setDraft] = useState(status.relayPeers.join('\n'))
+  const [probing, setProbing] = useState(false)
+  const [probe, setProbe] = useState<RelayProbe>()
+  const [error, setError] = useState('')
+  const peers = draft.split(/\r?\n/).map(peer => peer.trim()).filter(Boolean)
+  const disabled = busy || probing
+  async function sortRelays() {
+    setProbing(true)
+    setError('')
+    try {
+      const result = await api.probeP2pRelays(peers)
+      setProbe(result)
+      setDraft(result.recommendedPeers.join('\n'))
+    } catch (err) {
+      setProbe(undefined)
+      setError(err instanceof Error ? err.message : '测速失败，请稍后重试。')
+    } finally { setProbing(false) }
+  }
+  function edit(value: string) {
+    setDraft(value)
+    setError('')
+    setProbe(undefined)
+  }
+  return <form className="relay-editor" onSubmit={event => {
+    event.preventDefault()
+    if (!disabled) {
+      setProbe(undefined)
+      save({ relayPeers: peers })
+    }
+  }}>
+    <ul className="relay-chips" aria-label={probe ? '测速结果' : '当前中继状态'}>
+      {(probe?.results ?? status.relays).map(row => {
+        const up = 'reachable' in row ? row.reachable : row.connected
+        const state = 'reachable' in row ? (up ? '可达' : '未响应') : (up ? '已连' : '未连')
+        return <li key={row.url} title={row.url}>
+          <i className={'dot' + (up ? ' ok' : '')}/><b>{row.protocol.toUpperCase()}</b>
+          <span>{row.url.slice(row.protocol.length + 3)}</span>
+          <small className={up ? 'ok' : ''}>{state}{up && row.latencyMs !== null && ' · ' + row.latencyMs + ' ms'}</small>
+        </li>
+      })}
+    </ul>
+    <label>中继节点（每行一个，最多 8 个节点）
+      <textarea name="relayPeers" value={draft} onChange={e => edit(e.target.value)} readOnly={disabled}
+        placeholder="wss://your-domain.com:443/easytier" rows={Math.min(8, Math.max(4, peers.length))}
+        maxLength={8 * 394} required spellCheck={false}/>
+      <small>受限网络可用 WSS 443 穿墙，例如 wss://your-domain.com:443/easytier。UDP 测速使用同端口 TCP 估算。</small>
+      {(peers.length > 4 || peers.some(peer => /^wss?:\/\/[^/]+\//.test(peer))) &&
+        <small className="warn">Android v20.5.1 仅支持最多 4 个无路径节点。</small>}
+    </label>
+    {probe && <div className="setting-row" role="status">
+      <small>测速结果已按延迟排序，保存后生效。</small>
+      <button type="button" className="compact" disabled={disabled}
+        onClick={() => edit(status.relayPeers.join('\n'))}>恢复已保存顺序</button>
+    </div>}
+    {error && <p role="alert" className="warn">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={disabled || !peers.length} onClick={sortRelays}>
+        <Gauge/>{probing ? '正在测速…' : '测速排序节点'}
+      </button>
+      <button className="primary" disabled={disabled || !peers.length}>保存并刷新二维码</button>
+      <button type="button" className="danger" disabled={disabled} onClick={rotate}>重置 P2P 房间密钥</button>
+    </div>
+  </form>
+}
+
+export function P2pSettings({ status, busy, unavailable, save, rotate }: P2pSettingsProps) {
   const ready = status?.running && status.relayConnected
+  const link = status?.p2pLink
   const badge = !status ? (unavailable ? '状态暂不可用' : '正在读取状态…') :
     !status.enabled ? '已关闭' : !status.binaryAvailable ? '未安装内置内核' :
       ready ? '5G 穿透就绪' : status.error ? '连接异常' : '正在连接信令节点'
@@ -32,6 +101,14 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: {
       <span className={'badge' + (ready ? ' ok' : status?.enabled || unavailable ? ' warn' : '')}><i className="dot"/>{badge}</span>
     </div>
     {status && <>
+      <div className="setting-row">
+        <strong className="relay-summary">已连 {status.connectedRelayCount}/{status.totalRelayCount} 中继节点 · {status.ipv6Available ? 'IPv6 就绪' : '仅 IPv4'}</strong>
+        {link && <span className={'badge' + (link.mode === 'direct' ? ' ok' : '')}>
+          <i className="dot"/>
+          {link.mode === 'direct' ? (link.ipv6 ? 'IPv6 直连' : 'P2P 直连') : link.mode === 'relay' ? '中继转发' : '链路未知'}
+          {link.latencyMs !== null && ' · ' + link.latencyMs + ' ms'}
+        </span>}
+      </div>
       <div className="setting-row">
         <p>NAT 类型 · {status.natType ?? '未知'}　在线对等数 · {status.peerCount}</p>
         <label className="remote-enable">启用内置 5G 穿透
@@ -43,21 +120,8 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: {
       {status.enabled && status.running && !status.relayConnected &&
         <p className="warn">当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。</p>}
       <details className="remote-checklist">
-        <summary>高级：自定义中继节点与重置密钥</summary>
-        <form onSubmit={e => {
-          e.preventDefault()
-          const peers = String(new FormData(e.currentTarget).get('relayPeers'))
-          save({ relayPeers: peers.split(/\r?\n/).map(peer => peer.trim()).filter(Boolean) })
-        }}>
-          <label>中继节点（每行一个）
-            <textarea key={status.relayPeers.join('\n')} name="relayPeers" defaultValue={status.relayPeers.join('\n')}
-              rows={4} maxLength={1063} required spellCheck={false}/>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <button className="primary" disabled={busy}>保存并刷新二维码</button>
-            <button type="button" className="danger" disabled={busy} onClick={rotate}>重置 P2P 房间密钥</button>
-          </div>
-        </form>
+        <summary>高级：中继节点池与密钥</summary>
+        <RelayEditor key={status.relayPeers.join('\n')} status={status} busy={busy} save={save} rotate={rotate}/>
       </details>
     </>}
   </section>

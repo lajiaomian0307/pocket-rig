@@ -57,6 +57,12 @@ export class Pairing {
       qr.endpoints = qr.endpoints.filter(endpoint => endpoint.address !== removed || endpoint.kind === 'remote')
       uri = encoded(qr)
     }
+    // Eight long WSS paths can exceed a QR even with no LAN addresses. Keep a usable
+    // rendezvous prefix here. An authorized claim still returns the entire configured pool.
+    while (uri.length > 2953 && qr.p2p && qr.p2p.peers.length > 1) {
+      qr.p2p = { ...qr.p2p, peers: qr.p2p.peers.slice(0, -1) }
+      uri = encoded(qr)
+    }
     if (uri.length > 2953 && qr.p2p) {
       delete qr.p2p
       uri = encoded(qr)

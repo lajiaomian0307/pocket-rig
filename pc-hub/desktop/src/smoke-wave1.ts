@@ -17,6 +17,8 @@ export async function smokeWave1() {
   let apolloInstalled = false
   let apolloInitialized = false
   const networkName = 'pr-' + 'a'.repeat(24)
+  const pool = ['tcp://relay.example:90', 'wss://relay.example:443/et']
+  let relayPeers = [...pool]
   let pairSessions = 0
   window.fetch = async (input, init) => {
     const url = String(input)
@@ -30,8 +32,21 @@ export async function smokeWave1() {
       case '/api/v1/network/p2p':
         // Reproduce the first status arriving after a matching, dense QR is already visible.
         await waitFor(() => Boolean(document.querySelector('.qr img')), 'initial QR missing')
+        if (init?.method === 'PUT') {
+          relayPeers = JSON.parse(String(init.body)).relayPeers
+          calls.push('save:' + relayPeers.join(','))
+        }
         body = { enabled: true, binaryAvailable: true, running: true, networkName,
-          relayConnected: false, peerCount: 0, relayPeers: [] }
+          relayConnected: false, peerCount: 0, relayPeers, connectedRelayCount: 0, totalRelayCount: 2,
+          ipv6Available: true, p2pLink: null,
+          relays: relayPeers.map(url => ({ url, protocol: url.split(':')[0], connected: false, latencyMs: null })) }
+        break
+      case '/api/v1/network/p2p/probe':
+        calls.push('probe:' + init?.method + ':' + JSON.parse(String(init?.body)).relayPeers.join(','))
+        body = { recommendedPeers: [...pool].reverse(), results: [
+          { url: pool[1], protocol: 'wss', reachable: true, latencyMs: 38.9 },
+          { url: pool[0], protocol: 'tcp', reachable: false, latencyMs: null },
+        ] }
         break
       case '/api/v1/host/telemetry':
         body = { gpu: { name: 'RTX Fixture', utilPercent: 40, tempC: 50, vramUsedMb: 512, vramTotalMb: 6144 },
@@ -145,6 +160,21 @@ export async function smokeWave1() {
     document.querySelector<HTMLButtonElement>('dialog [aria-label="关闭"]')?.click()
     await waitFor(() => !document.querySelector('dialog[open]'), 'QR zoom did not close')
     if (pairSessions !== 1) throw Error('Matching P2P status or zoom regenerated the QR')
+    document.querySelector<HTMLElement>('.p2p-settings summary')?.click()
+    const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[name=relayPeers]')?.value
+    const sorted = [...pool].reverse()
+    button('测速排序节点')?.click()
+    await waitFor(() => calls.includes('probe:POST:' + pool.join(',')) && draft() === sorted.join('\n') &&
+      document.querySelector('.relay-chips')?.textContent?.includes('可达 · 38.9 ms') === true,
+      'relay probe did not sort the draft or show RTT')
+    if (calls.some(call => call.startsWith('save:')) || pairSessions !== 1) throw Error('Probe persisted the draft')
+    button('恢复已保存顺序')?.click()
+    await waitFor(() => draft() === pool.join('\n'), 'saved relay order not restored')
+    button('测速排序节点')?.click()
+    await waitFor(() => draft() === sorted.join('\n'), 'relay probe retry failed')
+    button('保存并刷新二维码')?.click()
+    await waitFor(() => calls.includes('save:' + sorted.join(',')) && pairSessions > 1 &&
+      Boolean(document.querySelector('.qr img')), 'relay order not saved or QR not refreshed')
     window.location.hash = 'settings'
     await waitFor(() => Boolean(button('检查桌面端更新')), 'desktop update check action missing')
     button('检查桌面端更新')?.click()
