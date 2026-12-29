@@ -1,6 +1,7 @@
 package com.gameconnector.ui
 
 import android.animation.ValueAnimator
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -22,20 +23,31 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.gameconnector.companion.CompanionDiscovery
+import com.gameconnector.companion.EndpointKind
 import com.gameconnector.companion.HostSession
 import com.gameconnector.companion.LibraryGame
+import com.gameconnector.companion.NetworkMonitor
+import com.gameconnector.companion.P2pLinkMode
 import com.gameconnector.companion.QrScannerActivity
+import com.gameconnector.display.NetworkPlayability
 import com.gameconnector.display.SafeAreaInsetsHelper
+import com.gameconnector.display.StreamNetworkAdvisor
+import com.gameconnector.display.StreamRecommendation
+import com.gameconnector.display.badgeLabel
+import com.gameconnector.display.metricText
 import com.gameconnector.gamepad.ControllerNavigation
 import com.gameconnector.gamepad.conflictDialog
 import com.gameconnector.gamepad.dialog
@@ -53,6 +65,7 @@ class HomeActivity : AppCompatActivity() {
         ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(application))[HomeModel::class.java]
     }
     private val discovery by lazy { CompanionDiscovery(applicationContext) }
+    private val networkMonitor by lazy { NetworkMonitor(applicationContext, model::onNetworkChanged) }
     private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) it.data?.getStringExtra("pair")?.let(model::claim)
     }
@@ -75,6 +88,8 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var aspectBadge: TextView
     private lateinit var legend: TextView
     private lateinit var librarySection: LinearLayout
+    private lateinit var advice: RecommendationCard
+    private var guardDialog: AlertDialog? = null
     private lateinit var summary: TextView
     private var pulseAnimator: ValueAnimator? = null
     private var previous: HomeState? = null
@@ -138,6 +153,8 @@ class HomeActivity : AppCompatActivity() {
 
         librarySection = column()
         body.addView(librarySection, spaced(12))
+        advice = RecommendationCard()
+        body.addView(advice.view, spaced(12))
         body.addView(buildDisplayControlDeck(), spaced(12))
         body.addView(Space(this), LinearLayout.LayoutParams(-1, 0, 1f))
         legend = label("", 11.5f, ConnectorDesign.TEXT_MUTED).apply { gravity = Gravity.CENTER }
@@ -254,6 +271,113 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    private val StreamRecommendation.summaryText get() =
+        "${targetHeight}p · ${targetFps}Hz · $targetBitrateMbps Mbps · HEVC · ${recommendedConfig.framePacing.title}"
+
+    private inner class RecommendationCard {
+        var current: StreamRecommendation? = null
+            private set
+        private val grade = chip("")
+        private val headline = label("", 14f, ConnectorDesign.TEXT_PRIMARY, true)
+        private val settings = label("", 13f, ConnectorDesign.TEXT_PRIMARY)
+        private val reason = label("", 12f, ConnectorDesign.TEXT_MUTED)
+        private val applyButton = action("一键应用推荐") {
+            val recommendation = current ?: return@action
+            val game = gallery?.game
+            val profile = model.profile(game)
+            model.configure(game, profile.copy(performance = recommendation.recommendedConfig))
+            Toast.makeText(this@HomeActivity, "已应用推荐设置：${recommendation.summaryText}", Toast.LENGTH_SHORT).show()
+        }.apply {
+            minHeight = dp(40)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val view = column().apply {
+            visibility = View.GONE
+            setPadding(dp(14), dp(10), dp(14), dp(12))
+            addView(row().apply {
+                addView(grade)
+                addView(if (wide) headline else Space(context), flex(true))
+                addView(applyButton, afterGap())
+            })
+            if (!wide) addView(headline, spaced(4))
+            addView(settings, spaced(4))
+            addView(reason, spaced(4))
+        }
+
+        fun render(state: HomeState) {
+            val kind = state.host?.activeEndpoint?.kind
+            val config = if (state.connected && kind != null) model.profile(gallery?.game).performance else null
+            val recommendation = if (config != null && kind != null)
+                StreamNetworkAdvisor.evaluate(model.device, kind, state.ping, state.link, config.aspect, config.audioMode)
+            else null
+            current = recommendation
+            if (recommendation == null || config == null || kind == null) {
+                view.visibility = View.GONE
+                return
+            }
+            val matched = recommendation.matches(config, model.device, kind, state.linkMode)
+            val accent = when (recommendation.playability) {
+                NetworkPlayability.OPTIMAL -> ConnectorDesign.EMERALD
+                NetworkPlayability.GOOD -> ConnectorDesign.ACCENT_BLUE
+                NetworkPlayability.LIMITED -> ConnectorDesign.WARNING_AMBER
+                NetworkPlayability.UNPLAYABLE -> ConnectorDesign.DANGER_RED
+            }
+            view.visibility = View.VISIBLE
+            view.background = ConnectorDesign.cardDrawable(this@HomeActivity, radiusDp = 16,
+                strokeColor = if (recommendation.isMinimumFallback) ConnectorDesign.DANGER_BORDER else ConnectorDesign.BORDER_SUBTLE)
+            grade.text = recommendation.gradeLabel
+            grade.setTextColor(accent)
+            grade.background = ConnectorDesign.pillDrawable(this@HomeActivity, ColorUtils.setAlphaComponent(accent, 36))
+            headline.text = recommendation.headline
+            settings.text = "推荐 ${recommendation.summaryText}"
+            reason.text = recommendation.reason
+            applyButton.text = if (matched) "已匹配推荐" else "一键应用推荐"
+            applyButton.isEnabled = !matched
+            applyButton.isFocusable = !matched
+            applyButton.alpha = if (matched) .6f else 1f
+        }
+    }
+
+    private fun playWithNetworkGuard(game: LibraryGame) {
+        val recommendation = advice.current
+        if (recommendation?.playability != NetworkPlayability.UNPLAYABLE) {
+            model.play(game)
+            return
+        }
+        if (guardDialog?.isShowing == true) return
+        val fallback = "${recommendation.targetHeight}p @ ${recommendation.targetFps}Hz · " +
+            "${recommendation.targetBitrateMbps} Mbps · ${recommendation.recommendedConfig.framePacing.title}"
+        val shown = dialog()
+            .setTitle("当前网络过差，可能无法正常游玩")
+            .setMessage("${recommendation.reason}\n\n最低兼容设置（仅本次）\n$fallback")
+            .setPositiveButton("按最低兼容设置尝试") { _, _ ->
+                model.play(game, overridePerformance = recommendation.recommendedConfig)
+            }
+            .setNeutralButton("仍按当前设置进入") { _, _ -> model.play(game) }
+            .setNegativeButton("取消", null)
+            .setOnDismissListener { guardDialog = null }
+            .show()
+        guardDialog = shown
+        val root = shown.window?.decorView as? ViewGroup ?: return
+        ControllerNavigation.prepare(root)
+        val positive = shown.getButton(DialogInterface.BUTTON_POSITIVE)
+        positive.requestFocus()
+        shown.setOnKeyListener { _, key, event ->
+            if (!ControllerNavigation.isPad(event)) return@setOnKeyListener false
+            val direction = ControllerNavigation.direction(key)
+            if (direction == 0 && key != KeyEvent.KEYCODE_BUTTON_A && key != KeyEvent.KEYCODE_BUTTON_B)
+                return@setOnKeyListener false
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (key) {
+                    KeyEvent.KEYCODE_BUTTON_A -> (root.findFocus()?.takeIf { it.isClickable } ?: positive).performClick()
+                    KeyEvent.KEYCODE_BUTTON_B -> shown.cancel()
+                    else -> ControllerNavigation.move(root, direction)
+                }
+            }
+            true
+        }
+    }
+
     private fun buildDisplayControlDeck() = row().apply {
         background = ConnectorDesign.cardDrawable(context, radiusDp = 16, strokeDp = 0)
         setPadding(dp(14), dp(12), dp(10), dp(12))
@@ -339,6 +463,7 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        networkMonitor.start()
         startBreathingPulse()
         discovery.start { names ->
             nearbyText.text = if (names.isEmpty()) "" else "发现局域网电脑：${names.joinToString("、")} · 点此扫码连接"
@@ -347,6 +472,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        networkMonitor.stop()
         discovery.stop()
         pulseAnimator?.cancel()
         pulseAnimator = null
@@ -354,6 +480,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        guardDialog?.dismiss()
         updateDialog.clear()
         super.onDestroy()
     }
@@ -388,7 +515,8 @@ class HomeActivity : AppCompatActivity() {
             ControllerNavigation.prepare(bannerArea)
         }
 
-        val activePreset = state.performance.resolve(model.device)
+        val activePreset = state.performance.resolve(model.device, state.host?.activeEndpoint?.kind ?: EndpointKind.LAN,
+            state.linkMode)
         modeBadge.text = if (state.performance.autoMax) "自动满血" else "自定义 · ${activePreset.height}p"
         aspectBadge.text = state.performance.aspect.shortTitle
         val target = state.performance.aspect.resolve(activePreset)
@@ -396,13 +524,21 @@ class HomeActivity : AppCompatActivity() {
         val separator = if (wide) "     ·     " else "\n"
         summary.text = "${target.width}×${target.height} @ ${target.fps}Hz" + separator +
             "本机硬件上限 ${device.nativeWidth}×${device.nativeHeight} · ${device.supportedRefreshRates.last()}Hz"
-        if (previous?.games != state.games || previous?.host != state.host || previous?.connected != state.connected) {
+        val old = previous
+        previous = state
+        if (old?.games != state.games || old.host != state.host || old.connected != state.connected) {
+            guardDialog?.dismiss()
             renderGamesGallery(state)
-        } else if (previous?.performance != state.performance || previous?.profileRevision != state.profileRevision) {
+        } else if (old.performance != state.performance || old.profileRevision != state.profileRevision ||
+            old.linkMode != state.linkMode) {
             gallery?.updateProfile()
         }
-        previous = state
+        advice.render(state)
     }
+
+    // A Hub may also report another client's tunnel while this phone is using its LAN endpoint.
+    private val HomeState.link get() = telemetry?.p2pLink?.takeIf { host?.activeEndpoint?.kind == EndpointKind.P2P }
+    private val HomeState.linkMode get() = link?.mode ?: P2pLinkMode.UNKNOWN
 
     private fun renderHeaderStatus(state: HomeState, busy: Boolean) {
         val pc = state.host
@@ -413,7 +549,17 @@ class HomeActivity : AppCompatActivity() {
         }
         (statusDot.background as? GradientDrawable)?.setColor(dotColor)
         statusGlow.visibility = if (state.connected) View.VISIBLE else View.INVISIBLE
-        endpointBadge.text = pc?.activeEndpoint?.kind?.shortBadge.orEmpty()
+        val kind = pc?.activeEndpoint?.kind
+        val link = state.link
+        endpointBadge.text = if (kind == EndpointKind.P2P) link.badgeLabel() else kind?.shortBadge.orEmpty()
+        val accent = when (link?.mode) {
+            P2pLinkMode.RELAY -> ConnectorDesign.WARNING_AMBER
+            P2pLinkMode.DIRECT -> ConnectorDesign.EMERALD
+            else -> null
+        }
+        endpointBadge.setTextColor(accent ?: ConnectorDesign.TEXT_PRIMARY)
+        endpointBadge.background = ConnectorDesign.pillDrawable(this,
+            accent?.let { ColorUtils.setAlphaComponent(it, 42) } ?: ConnectorDesign.BLUE_SOFT)
         endpointBadge.visibility = if (state.connected && pc != null) View.VISIBLE else View.GONE
         hostNameText.text = pc?.name ?: "PocketRig"
         hostMetaText.text = when {
@@ -423,7 +569,8 @@ class HomeActivity : AppCompatActivity() {
             else -> {
                 val gpu = state.telemetry?.gpuName?.removePrefix("NVIDIA GeForce ")?.removeSuffix(" Laptop GPU")
                 listOfNotNull(
-                    state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
+                    (link?.latencyMs ?: state.ping?.medianMs)?.let { String.format(java.util.Locale.US, "%.1f ms", it) },
+                    link?.lossPct?.takeIf { it > 0 }?.let { "丢包 ${it.metricText()}%" },
                     gpu?.let { state.telemetry.gpuTempC?.let { temp -> "$it $temp°C" } ?: it }
                 ).joinToString(" · ").ifEmpty { "主机在线" }
             }
@@ -577,14 +724,15 @@ class HomeActivity : AppCompatActivity() {
         }
 
         fun play() {
-            if (session.apolloId == null) model.retry() else model.play(game)
+            if (session.apolloId == null) model.retry() else playWithNetworkGuard(game)
         }
 
         fun updateProfile() {
             val settings = model.profile(game)
             controllerChip.text = if (settings.swapNintendoButtons) "手柄方案 · Nintendo" else "手柄方案 · Xbox"
             val profile = settings.performance
-            val spec = profile.aspect.resolve(profile.resolve(model.device, session.activeEndpoint.kind))
+            val spec = profile.aspect.resolve(profile.resolve(model.device, session.activeEndpoint.kind,
+                previous?.linkMode ?: P2pLinkMode.UNKNOWN))
             quality.text = "${spec.height}p · ${spec.fps}Hz"
         }
 
@@ -606,6 +754,7 @@ class HomeActivity : AppCompatActivity() {
             updateProfile()
             listOf(playButton, layoutButton, qualityButton).forEach { gameActions[it] = game }
             if (animate) {
+                previous?.let(advice::render)
                 hero.alpha = .76f
                 hero.animate().alpha(1f).setDuration(160).start()
             }

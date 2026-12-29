@@ -53,12 +53,12 @@ class HomeModel internal constructor(
     private val api: CompanionClient,
     private val sessions: Sessions,
     apollo: ApolloPairing? = null,
+    private val artemis: ArtemisBridge = ArtemisBridge(app),
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, CompanionClient(p2pTunnel = EmbeddedP2pTunnel.shared(app)),
         DeviceCredentialStore(app))
 
     private val deviceId by lazy { IdentityManager(app).uniqueId }
-    private val artemis = ArtemisBridge(app)
     private val name = runCatching { Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
         ?.takeIf { it.isNotBlank() }?.take(90) ?: Build.MODEL
     private val apolloName = sanitizeApolloDeviceName(name).let {
@@ -73,7 +73,7 @@ class HomeModel internal constructor(
     val intents = launches.receiveAsFlow()
     private val conflicts = Channel<LayoutRepository>(Channel.BUFFERED)
     val layoutConflicts = conflicts.receiveAsFlow()
-    private enum class Operation { NORMAL, CLAIM }
+    private enum class Operation { NORMAL, REFRESH, CLAIM }
     private var operation: Job? = null
     private var operationKind = Operation.NORMAL
     private var offlineRetryAt = 0L
@@ -88,9 +88,13 @@ class HomeModel internal constructor(
         refresh()
     }
 
-    private fun runJob(text: String, kind: Operation = Operation.NORMAL, task: suspend () -> Unit) {
+    private fun runJob(text: String, kind: Operation = Operation.NORMAL, restartRefresh: Boolean = false,
+                       task: suspend () -> Unit) {
         val previous = operation?.takeIf { it.isActive }
-        if (previous != null && (kind != Operation.CLAIM || operationKind == Operation.CLAIM)) return
+        if (previous != null) {
+            if (operationKind == Operation.CLAIM) return
+            if (kind != Operation.CLAIM && !(restartRefresh && operationKind == Operation.REFRESH)) return
+        }
         operationKind = kind
         operation = viewModelScope.launch(Dispatchers.IO) {
             // The previous job's finally block must finish before publishing new progress.
@@ -143,7 +147,20 @@ class HomeModel internal constructor(
         load(result.session, result.warning)
     }
 
-    fun refresh() = runJob("正在同步主机与游戏库…") {
+    fun onNetworkChanged(onWifi: Boolean) {
+        if (operationKind == Operation.CLAIM && operation?.isActive == true) return
+        val snapshot = state.value
+        val kind = snapshot.host?.activeEndpoint?.kind
+        if (!snapshot.connected) {
+            offlineRetryAt = 0L
+        } else if (!(kind == EndpointKind.P2P && onWifi || kind == EndpointKind.LAN && !onWifi)) return
+        // A probe on the old network can still be waiting for the tunnel's readiness timeout.
+        refresh(restart = true)
+    }
+
+    fun refresh() = refresh(restart = false)
+
+    private fun refresh(restart: Boolean) = runJob("正在同步主机与游戏库…", Operation.REFRESH, restart) {
         try {
             val host = sessions.read()
             if (host != null) load(host, null)
@@ -310,15 +327,19 @@ class HomeModel internal constructor(
         if (result.status == SyncStatus.CONFLICT) conflicts.send(repo)
     }
 
-    fun play(game: LibraryGame) = runJob("正在准备启动 ${game.name}…") {
+    fun play(game: LibraryGame, overridePerformance: StreamPerformanceConfig? = null) = runJob("正在准备启动 ${game.name}…") {
         val snapshot = state.value
         val host = connect(requireNotNull(snapshot.host))
         state.update {
             if (it.host !== host) it.copy(host = host, ping = null, telemetry = null) else it
         }
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
-        val tuning = profile(current).performance
-        val quality = tuning.resolve(device, host.activeEndpoint.kind)
+        val tuning = overridePerformance ?: profile(current).performance
+        val kind = host.activeEndpoint.kind
+        val link = if (kind == EndpointKind.P2P) {
+            state.value.telemetry?.p2pLink ?: runCatching { api.hostTelemetry(host) }.getOrNull()?.p2pLink
+        } else null
+        val quality = tuning.resolve(device, kind, link?.mode ?: P2pLinkMode.UNKNOWN)
         val target = tuning.aspect.resolve(quality)
         val intent = artemis.stream(host, current, target, tuning.aspect)
         StreamProfile.attachTuning(intent, tuning)

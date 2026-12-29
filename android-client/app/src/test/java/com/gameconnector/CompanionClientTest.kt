@@ -338,6 +338,36 @@ class CompanionClientTest {
         assertEquals(HostTelemetry(null, null), api.hostTelemetry(session()))
     }
 
+    @Test fun parsesOptionalLinkMetricsAndIpv6WithoutRequiringGpuTelemetry() {
+        respond("""{"p2pLink":{"mode":"direct","latencyMs":38.9,"lossPct":0,"tunnelProto":"udp6,tcp"}}""")
+        assertEquals(P2pLinkQuality(P2pLinkMode.DIRECT, 38.9, 0.0, "udp6,tcp", true),
+            api.hostTelemetry(session()).p2pLink)
+        respond("""{"gpu":{"name":"GPU"},"p2pLink":{"mode":"relay","latencyMs":60000,"lossPct":100,"tunnelProto":"wss","ipv6":true}}""")
+        assertEquals(HostTelemetry("GPU", null, P2pLinkQuality(P2pLinkMode.RELAY, 60000.0, 100.0, "wss", true)),
+            api.hostTelemetry(session()))
+        respond("""{"p2pLink":{"mode":"direct","latencyMs":0,"ipv6":false}}""")
+        assertEquals(P2pLinkQuality(P2pLinkMode.DIRECT, 0.0), api.hostTelemetry(session()).p2pLink)
+        for (value in listOf("null", "42", "[]", "false")) {
+            respond("""{"p2pLink":$value}""")
+            assertNull(api.hostTelemetry(session()).p2pLink)
+        }
+    }
+
+    @Test fun rejectsOutOfRangeAndMalformedLinkFieldsIndependently() {
+        for (fields in listOf(
+            """"latencyMs":-1,"lossPct":-0.01,"tunnelProto":"udp6\n","ipv6":"true"""",
+            """"latencyMs":60000.1,"lossPct":101,"tunnelProto":"UPPER"""",
+            """"latencyMs":1e999,"lossPct":1e999,"tunnelProto":"1234567890123456789012345"""",
+            """"latencyMs":"10","lossPct":true,"tunnelProto":6,"ipv6":1""",
+            """"latencyMs":[],"lossPct":{},"tunnelProto":null""",
+        )) {
+            respond("""{"p2pLink":{"mode":"unknown",$fields}}""")
+            assertEquals(P2pLinkQuality(), api.hostTelemetry(session()).p2pLink)
+        }
+        respond("""{"p2pLink":{"mode":[],"latencyMs":2,"lossPct":null,"tunnelProto":"tcp6","ipv6":false}}""")
+        assertEquals(P2pLinkQuality(latencyMs = 2.0, tunnelProto = "tcp6", ipv6 = true), api.hostTelemetry(session()).p2pLink)
+    }
+
     @Test fun rejectsAnInvalidPingResponse() {
         respond("""{"ok":false,"serverTimeMs":77}""")
         assertThrows(IllegalArgumentException::class.java) { api.ping(session()) }

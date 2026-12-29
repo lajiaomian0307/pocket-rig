@@ -71,7 +71,7 @@ internal class PerformanceProfileSheet(
         choices(panel, "声音输出", StreamAudioMode.entries.map { it.title }, { performance.audioMode.ordinal }) {
             tune(performance.copy(audioMode = StreamAudioMode.entries[it]))
         }
-        val bitrate = slider("手动码率", 15, 150, performance.bitrateMbps, { "$it Mbps" }) {
+        val bitrate = slider("手动码率", StreamProfile.MIN_BITRATE_MBPS, 150, performance.bitrateMbps, { "$it Mbps" }) {
             tune(performance.copy(bitrateMbps = it))
         }
         choices(panel, "码率", listOf("自动码率", "手动码率"), { if (performance.autoBitrate) 0 else 1 }) {

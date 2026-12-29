@@ -3,12 +3,17 @@ package com.gameconnector.display
 import android.content.Context
 import android.view.WindowManager
 import com.gameconnector.companion.EndpointKind
+import com.gameconnector.companion.P2pLinkMode
 import kotlin.math.roundToInt
 
 data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
                               val supportedRefreshRates: List<Int>, val hdr: Boolean = false) {
     val maxShortSide = nativeHeight
     val heights = listOf(900, 1080, 1440, maxShortSide).filter { it <= maxShortSide }.distinct()
+
+    internal fun heightAtMost(limit: Int) = heights.lastOrNull { it <= limit } ?: heights.first()
+    internal fun fpsAtMost(limit: Int) =
+        supportedRefreshRates.filter { it <= limit }.maxOrNull() ?: supportedRefreshRates.first()
 
     companion object {
         @Suppress("DEPRECATION")
@@ -46,15 +51,33 @@ data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int 
                                    val hdr: HdrMode = HdrMode.OFF,
                                    val autoBitrate: Boolean = true, val bitrateMbps: Int = 100,
                                    val audioMode: StreamAudioMode = StreamAudioMode.PHONE_ONLY) {
-    fun resolve(device: DeviceCapabilities, endpointKind: EndpointKind = EndpointKind.LAN): QualityPreset {
-        val rate = if (autoMax || fps !in device.supportedRefreshRates) device.supportedRefreshRates.last() else fps
-        val h = (if (autoMax) device.maxShortSide
-            else height.takeIf { it in device.heights } ?: device.maxShortSide).coerceAtMost(2160) and -2
+    fun resolve(device: DeviceCapabilities, endpointKind: EndpointKind = EndpointKind.LAN,
+                p2pMode: P2pLinkMode = P2pLinkMode.UNKNOWN): QualityPreset {
+        val relay = endpointKind == EndpointKind.P2P && p2pMode == P2pLinkMode.RELAY
+        val rate = when {
+            autoMax && relay -> device.fpsAtMost(StreamProfile.RELAY_MAX_FPS)
+            autoMax || fps !in device.supportedRefreshRates -> device.supportedRefreshRates.last()
+            else -> fps
+        }
+        val h = when {
+            autoMax && relay -> device.heightAtMost(StreamProfile.RELAY_MAX_HEIGHT)
+            autoMax || height !in device.heights -> device.maxShortSide
+            else -> height
+        }.coerceAtMost(2160) and -2
         val w = ((h.toDouble() * device.nativeWidth / device.nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
-        val bitrate = (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, 120)
-        return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate,
-            if (autoBitrate) bitrate.coerceAtMost(if (endpointKind == EndpointKind.LAN) 120 else StreamProfile.WAN_BITRATE_MBPS)
-            else bitrateMbps.coerceIn(15, if (endpointKind == EndpointKind.P2P) StreamProfile.WAN_BITRATE_MBPS else 150),
+        val limit = when {
+            relay -> if (autoBitrate) StreamProfile.RELAY_BITRATE_MBPS else StreamProfile.RELAY_MANUAL_MAX_BITRATE_MBPS
+            endpointKind == EndpointKind.P2P || (autoBitrate && endpointKind != EndpointKind.LAN) -> StreamProfile.WAN_BITRATE_MBPS
+            autoBitrate -> 120
+            else -> 150
+        }
+        val bitrate = if (autoBitrate) {
+            (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144)).roundToInt().coerceIn(15, limit)
+        } else {
+            // Honor the 10/12 Mbps profiles, retaining the old 15 Mbps fallback for invalid settings.
+            bitrateMbps.takeIf { it >= StreamProfile.MIN_BITRATE_MBPS }?.coerceAtMost(limit) ?: 15
+        }
+        return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate, bitrate,
             hdr == HdrMode.ON || (hdr == HdrMode.AUTO && device.hdr))
     }
 

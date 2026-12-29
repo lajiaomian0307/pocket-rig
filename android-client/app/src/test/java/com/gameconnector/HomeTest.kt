@@ -1,6 +1,7 @@
 package com.gameconnector
 
 import android.app.Activity
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -20,10 +21,19 @@ import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.gameconnector.companion.*
 import com.gameconnector.display.DisplayAspectMode
+import com.gameconnector.display.FramePacingMode
 import com.gameconnector.display.QualityPreset
+import com.gameconnector.display.ResolvedStreamSpec
+import com.gameconnector.display.StreamAudioMode
+import com.gameconnector.display.StreamCodecMode
+import com.gameconnector.display.StreamPerformanceConfig
 import com.gameconnector.display.StreamProfile
+import com.gameconnector.gamepad.GameProfile
+import com.gameconnector.gamepad.PerGameProfileStore
 import com.gameconnector.hud.PerformanceHud
 import com.gameconnector.ui.ConnectorDesign
 import com.gameconnector.ui.HomeActivity
@@ -36,12 +46,14 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -210,6 +222,187 @@ class HomeTest {
         connected = true, games = games, performance = com.gameconnector.display.StreamPerformanceConfig(),
         ping = LanPing(4.1, 0.2), telemetry = HostTelemetry("NVIDIA GeForce RTX 3060 Laptop GPU", 41)
     )
+
+    private fun p2pHost() = HostSession(hostId, "Gaming PC", emptyList(), HostEndpoint.p2p(), secret,
+        "bound", tlsCertSha256 = token, p2p = descriptor)
+
+    @Test fun linkBadgeAndAdviceRespondToLiveTelemetryWithoutStaleWarnings() {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun labels() = root.descendants().filterIsInstance<TextView>().filter { it.isShown }
+            .map { it.text.toString() }.toList()
+        val state = library().copy(host = p2pHost(), ping = null)
+        activity.render(state)
+        assertTrue("5G P2P" in labels())
+        assertFalse(labels().any { it.startsWith("网络") })
+        fun sample(link: P2pLinkQuality) = activity.render(state.copy(ping = LanPing(180.0, 3.0),
+            telemetry = HostTelemetry("RTX 3060", 38, link)))
+        val direct = P2pLinkQuality(P2pLinkMode.DIRECT, 38.9, 0.0)
+        sample(direct)
+        assertTrue(labels().containsAll(listOf("5G 直连", "网络良好", "38.9 ms · RTX 3060 38°C")))
+        sample(direct.copy(ipv6 = true, lossPct = 0.5))
+        assertTrue(labels().containsAll(listOf("IPv6 直连", "38.9 ms · 丢包 0.5% · RTX 3060 38°C")))
+        sample(direct.copy(mode = P2pLinkMode.RELAY))
+        assertTrue(labels().containsAll(listOf("5G 中继", "网络受限")))
+        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("15 Mbps · HEVC · 丝滑防抖") })
+        sample(direct.copy(lossPct = 5.0))
+        assertTrue(labels().containsAll(listOf("网络过差", "当前网络过差，暂不支持正常游玩")))
+        activity.render(state.copy(connected = false))
+        assertFalse(labels().contains("网络过差"))
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun applyRecommendationFollowsSelectedGameAndPreservesItsOtherSettings() {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val store = PerGameProfileStore(activity)
+        val original = GameProfile(StreamPerformanceConfig(aspect = DisplayAspectMode.NATIVE_WIDE,
+            audioMode = StreamAudioMode.BOTH, codec = StreamCodecMode.AV1), swapNintendoButtons = true)
+        store.save("c", original)
+        val global = store.read(null)
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun action(label: String) = root.descendants().filterIsInstance<TextView>().single { it.text == label }
+        val state = library().copy(ping = LanPing(110.0, 5.0))
+        activity.render(state)
+        activity.press(KeyEvent.KEYCODE_BUTTON_R1)
+        val apply = action("一键应用推荐")
+        assertTrue(apply.isEnabled && apply.isFocusable)
+        apply.performClick()
+        val saved = store.read("c")
+        assertTrue(saved.swapNintendoButtons)
+        assertEquals(DisplayAspectMode.NATIVE_WIDE, saved.performance.aspect)
+        assertEquals(StreamAudioMode.BOTH, saved.performance.audioMode)
+        assertEquals(12, saved.performance.bitrateMbps)
+        assertEquals(FramePacingMode.BALANCED, saved.performance.framePacing)
+        assertEquals(StreamCodecMode.HEVC, saved.performance.codec)
+        assertEquals(global, store.read(null))
+        assertEquals(global, store.read("b"))
+        activity.render(state.copy(profileRevision = 1))
+        assertFalse(action("已匹配推荐").isEnabled)
+        activity.press(KeyEvent.KEYCODE_BUTTON_L1)
+        assertTrue(action("一键应用推荐").isEnabled)
+        activity.render(state.copy(games = emptyList()))
+        action("一键应用推荐").performClick()
+        assertEquals(12, store.read(null).performance.bitrateMbps)
+        controller.pause().stop().destroy()
+    }
+
+    private fun launchModel(targets: MutableList<ResolvedStreamSpec>, requests: MutableList<String>,
+                            legacyHub: Boolean = false): HomeModel {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("gc.updates", 0).edit().putLong("checkedAt", System.currentTimeMillis()).commit()
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath.substringAfter("/api/v1/")
+            requests.add(path)
+            if (legacyHub && path == "host/telemetry") return@addInterceptor reply(req, "{}", 404)
+            reply(req, when (path) {
+                "health" -> """{"status":"ok","hostId":"$hostId"}"""
+                "network/endpoints" -> """{"hostId":"$hostId","endpoints":[]}"""
+                "games" -> """[{"id":"a","name":"Rally","apolloAppName":"Rally","useVirtualDisplay":true}]"""
+                "doctor" -> """{"checks":[]}"""
+                "network/ping" -> """{"ok":true,"serverTimeMs":42}"""
+                "host/telemetry" -> """{"p2pLink":{"mode":"relay","latencyMs":130,"lossPct":5}}"""
+                "stream/prepare" -> """{"applied":true}"""
+                else -> error("Unexpected request")
+            })
+        }.build(), TestTunnel())
+        val bridge = Mockito.mock(ArtemisBridge::class.java) { call ->
+            val target = call.getArgument<ResolvedStreamSpec>(2)
+            targets.add(target)
+            Intent(app, Activity::class.java).also { StreamProfile.attach(it, target, call.getArgument(3)) }
+        }
+        return HomeModel(app, client, TestSessions(p2pHost()), artemis = bridge)
+    }
+
+    @Test fun p2pPlaySamplesMissingLinkBeforeResolvingRelayCap() {
+        val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+        val requests = CopyOnWriteArrayList<String>()
+        val model = launchModel(targets, requests)
+        awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+        assertNull(model.ui.value.telemetry)
+        model.play(games.first())
+        awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
+        assertEquals(15, targets.single().bitrateMbps)
+        assertEquals(1, requests.count { it == "host/telemetry" })
+        assertTrue(requests.indexOf("host/telemetry") < requests.indexOf("stream/prepare"))
+    }
+
+    @Test fun unavailableTelemetryStillLaunchesWithTheNormalP2pLimits() {
+        val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+        val requests = CopyOnWriteArrayList<String>()
+        val model = launchModel(targets, requests, legacyHub = true)
+        val tuning = StreamPerformanceConfig(autoBitrate = false, bitrateMbps = 80)
+        model.configure(games.first(), GameProfile(tuning))
+        awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+        model.play(games.first())
+        awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
+        assertEquals(35, targets.single().bitrateMbps)
+        assertEquals(1, requests.count { it == "host/telemetry" })
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h800dp-port-xxhdpi")
+    fun poorNetworkDialogHandlesTouchAndControllerWithoutOverwritingTheGameProfile() {
+        val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+        val requests = CopyOnWriteArrayList<String>()
+        val model = launchModel(targets, requests)
+        val game = games.first()
+        val saved = GameProfile(StreamPerformanceConfig(autoBitrate = false, bitrateMbps = 80,
+            codec = StreamCodecMode.AV1, audioMode = StreamAudioMode.BOTH))
+        model.configure(game, saved)
+        awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+        val controller = Robolectric.buildActivity(HomeActivity::class.java)
+        val activity = controller.get()
+        ViewModelProvider(activity, object : ViewModelProvider.Factory {
+            override fun <T : ViewModel> create(modelClass: Class<T>) = modelClass.cast(model)!!
+        })[HomeModel::class.java]
+        controller.setup()
+        awaitHome { model.ui.value.telemetry?.p2pLink?.lossPct == 5.0 }
+        shadowOf(Looper.getMainLooper()).idle()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val play = root.descendants().filterIsInstance<TextView>().single { it.text == "立即开玩" }
+        fun dialog() = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        play.performClick()
+        val warning = dialog()
+        val labels = warning.window!!.decorView.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        assertTrue(labels.containsAll(listOf("当前网络过差，可能无法正常游玩", "按最低兼容设置尝试", "仍按当前设置进入", "取消")))
+        assertTrue(labels.toString(), labels.any { it.contains("丢包 5%") && it.contains("900p @ 60Hz · 10 Mbps · 丝滑防抖") })
+        listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE).forEach {
+            assertTrue(warning.getButton(it).isFocusable)
+        }
+        warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(targets.isEmpty())
+        assertTrue(play.requestFocus())
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_A))
+        val attempt = dialog()
+        assertTrue(attempt.isShowing)
+        attempt.getButton(DialogInterface.BUTTON_POSITIVE).requestFocus()
+        attempt.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_A, 0).apply {
+            source = InputDevice.SOURCE_GAMEPAD
+        })
+        awaitHome { targets.size == 1 && model.ui.value.progress.isEmpty() }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(10, targets.single().bitrateMbps)
+        assertEquals(900, targets.single().height)
+        assertEquals(60, targets.single().fps)
+        val prefs = PreferenceConfiguration()
+        val intent = shadowOf(activity).nextStartedActivity
+        assertTrue("Invalid stream target ${targets.single()}", StreamProfile.apply(intent, prefs))
+        assertEquals(10_000, prefs.bitrate)
+        assertEquals(PreferenceConfiguration.FRAME_PACING_BALANCED, prefs.framePacing)
+        assertEquals(PreferenceConfiguration.FormatOption.FORCE_HEVC, prefs.videoFormat)
+        assertTrue(prefs.playHostAudio)
+        assertEquals(saved, model.profile(game))
+        play.performClick()
+        dialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        awaitHome { targets.size == 2 && model.ui.value.progress.isEmpty() }
+        assertEquals(20, targets.last().bitrateMbps)
+        assertEquals(saved, model.profile(game))
+        controller.pause().stop().destroy()
+    }
 
     @Test fun handheldGalleryCyclesAndKeepsTheSelectedGameAcrossUpdates() {
         val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()

@@ -12,6 +12,11 @@ object StreamProfile {
     private const val KEY_ASPECT = "com.gameconnector.aspect_mode"
     private const val KEY_P2P = "gc.p2p"
     internal const val WAN_BITRATE_MBPS = 35
+    internal const val RELAY_BITRATE_MBPS = 15
+    internal const val RELAY_MANUAL_MAX_BITRATE_MBPS = 20
+    internal const val RELAY_MAX_HEIGHT = 1080
+    internal const val RELAY_MAX_FPS = 60
+    internal const val MIN_BITRATE_MBPS = 10
 
     internal fun attachEndpoint(intent: Intent, endpoint: HostEndpoint, httpsPort: Int) {
         val p2p = endpoint.kind == EndpointKind.P2P

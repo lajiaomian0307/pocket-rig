@@ -74,11 +74,28 @@ class P2pTunnelTest {
             json.deepCopy().apply { addProperty("apolloPort", 40.5) },
             json.deepCopy().apply { addProperty("companionPort", "443") },
             json.deepCopy().apply { add("peers", JsonArray()) },
-            json.deepCopy().apply { getAsJsonArray("peers").add("tcp://a.example:34") },
+            json.deepCopy().apply { repeat(5) { getAsJsonArray("peers").add("tcp://a$it.example:34") } },
         )
         invalid.forEach {
             val error = assertThrows(IllegalArgumentException::class.java) { P2pDescriptor.fromJson(it) }
             assertFalse(error.message.orEmpty().contains(descriptor.networkSecret))
+        }
+    }
+
+    @Test fun normalizesEightRelaysForStorageAndEasyTier() {
+        val raw = listOf("wss://EDGE.example", "wss://edge.example:443/bridge", "ws://host/path",
+            "ws://relay.example:8080/a_1/B-2.3/~test")
+        val pool = descriptor.copy(peers = descriptor.peers + raw)
+        val expected = descriptor.peers + listOf("wss://edge.example:443", "wss://edge.example:443/bridge",
+            "ws://host:80/path", "ws://relay.example:8080/a_1/B-2.3/~test")
+        assertEquals(expected, pool.peers)
+        val json = descriptor.toJson().apply { raw.forEach { getAsJsonArray("peers").add(it) } }
+        assertEquals(pool, P2pDescriptor.fromJson(json))
+        assertEquals(pool, P2pDescriptor.fromJson(pool.toJson()))
+        assertEquals(expected, EmbeddedP2pTunnel.arguments(pool, "phone", 19528)
+            .dropWhile { it != "--peers" }.drop(1).takeWhile { it != "--port-forward" })
+        assertThrows(IllegalArgumentException::class.java) {
+            descriptor.copy(peers = listOf("wss://edge.example", "wss://EDGE.example:443/"))
         }
     }
 
@@ -87,7 +104,12 @@ class P2pTunnelTest {
             "172.16.0.5", "172.31.255.255", "192.168.1.3", "0.0.0.0", "169.254.1.4", "224.0.0.1",
             "256.2.3.4", "127.1", "0x7f000001", "2130706433", "x..y", "x_y", "a@b", "[::1]")
             .map { "tcp://$it:123" } + listOf("tcp://host:0", "udp://host:65536", "ws://host:123456",
-                "http://host:123", "tcp://host:80\n", "wss://ho st:80", "tcp://host:80/path")
+                "http://host:123", "tcp://host:80\n", "wss://ho st:80", "tcp://host:80/path",
+                "udp://host:53/", "tcp://host", "udp://host", "wss://10.0.0.2/p", "ws://100.64.0.1",
+                "wss://localhost/", "wss://host:0", "wss://host:65536", "wss://host:/",
+                "wss://host/../../evil", "ws://host/a..b", "ws://host//path", "wss://host/path?arg",
+                "ws://host/a#b", "ws://host/%2e", "ws://host/a b", "ws://host/a\t", "ws://host/\n",
+                "wss://host/" + "a".repeat(129))
         invalid.forEach { peer ->
             assertThrows(peer, IllegalArgumentException::class.java) { descriptor.copy(peers = listOf(peer)) }
         }
@@ -99,7 +121,7 @@ class P2pTunnelTest {
         val expected = listOf(
             "--machine-id", uuid.toString(), "--network-name", descriptor.networkName,
             "--network-secret", descriptor.networkSecret, "--ipv4", "10.126.126.${Math.floorMod(uuid.hashCode(), 249) + 2}/24",
-            "--no-tun", "--use-smoltcp", "--latency-first", "--no-listener",
+            "--no-tun", "--use-smoltcp", "--latency-first", "--listeners", "udp://0.0.0.0:0",
             "--relay-network-whitelist", descriptor.networkName, "--rpc-portal", "0", "--peers",
         ) + descriptor.peers + listOf(
             "--port-forward",
@@ -113,6 +135,7 @@ class P2pTunnelTest {
             "udp://127.0.0.1:48010/10.126.127.1:48010",
         )
         assertTrue(expected == args)
+        assertTrue(args.none { it in listOf("--no-listener", "--disable-ipv6", "--proxy-networks") })
         repeat(1000) {
             val identity = EmbeddedP2pTunnel.arguments(descriptor, "phone$it", 19528)
             val address = identity[identity.indexOf("--ipv4") + 1]

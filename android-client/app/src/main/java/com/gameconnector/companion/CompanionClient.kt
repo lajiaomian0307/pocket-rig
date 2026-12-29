@@ -94,7 +94,15 @@ data class GameWindowStatus(
     val virtualDisplayActive: Boolean? = null,
 )
 data class LanPing(val medianMs: Double, val jitterMs: Double)
-data class HostTelemetry(val gpuName: String?, val gpuTempC: Int?)
+enum class P2pLinkMode { UNKNOWN, DIRECT, RELAY }
+data class P2pLinkQuality(
+    val mode: P2pLinkMode = P2pLinkMode.UNKNOWN,
+    val latencyMs: Double? = null,
+    val lossPct: Double? = null,
+    val tunnelProto: String? = null,
+    val ipv6: Boolean = false,
+)
+data class HostTelemetry(val gpuName: String?, val gpuTempC: Int?, val p2pLink: P2pLinkQuality? = null)
 
 class HubFailure(val code: Int, message: String) : IOException(message)
 
@@ -218,7 +226,7 @@ class CompanionClient internal constructor(
         val timeoutMs = when {
             probeTimeout != null -> probeTimeout
             path.substringBefore('?').endsWith("/status") -> 2500L
-            path == "stream/prepare" -> 1800L
+            path == "stream/prepare" || path == "host/telemetry" -> 1800L
             path == "stream/stop" || path.endsWith("/focus") -> 3000L
             else -> null
         }
@@ -433,12 +441,27 @@ class CompanionClient internal constructor(
     }
 
     fun hostTelemetry(s: HostSession): HostTelemetry {
-        val gpu = get(s, "host/telemetry").asJsonObject.get("gpu")?.takeIf { it.isJsonObject }?.asJsonObject
+        val data = get(s, "host/telemetry").asJsonObject
+        val gpu = data.get("gpu")?.takeIf { it.isJsonObject }?.asJsonObject
         val name = gpu?.get("name")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
             ?.asString?.trim()?.take(100)?.takeIf { it.isNotBlank() }
         val temp = gpu?.get("tempC")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
             ?.asInt?.takeIf { it in -20..150 }
-        return HostTelemetry(name, temp)
+        val link = data.get("p2pLink")?.takeIf { it.isJsonObject }?.asJsonObject?.let { row ->
+            fun text(key: String) = row.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            fun metric(key: String, limit: Double) = row.get(key)
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.asDouble?.takeIf { it.isFinite() && it in 0.0..limit }
+            val mode = when (text("mode")) {
+                "direct" -> P2pLinkMode.DIRECT
+                "relay" -> P2pLinkMode.RELAY
+                else -> P2pLinkMode.UNKNOWN
+            }
+            val proto = text("tunnelProto")?.takeIf { it.matches(Regex("[a-z0-9,_-]{1,24}")) }
+            P2pLinkQuality(mode, metric("latencyMs", 60_000.0), metric("lossPct", 100.0), proto,
+                optionalBool(row, "ipv6") == true || proto?.contains('6') == true)
+        }
+        return HostTelemetry(name, temp, link)
     }
 
     fun icon(s: HostSession, gameId: String) = request(s, "games/${id(gameId)}/icon")
