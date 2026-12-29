@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
-import { Cpu, Gamepad2, Monitor, Activity, Settings, Smartphone, Gamepad, X, LoaderCircle } from 'lucide-react'
+import { Gamepad2, Monitor, Activity, Settings, Smartphone, Gamepad, X, LoaderCircle } from 'lucide-react'
 import { api, type Hub, type Page, type Device, type Doctor, type Health, type HostTelemetry } from './api'
 import { TelemetryStrip } from './ui'
 import { Library } from './Library'
@@ -140,27 +140,27 @@ function App() {
   const page = { hub, run, reload, scan, busy, scanning, openOnboarding: () => setOnboarding(true) }
   return <div className="shell">
     <aside>
-      <div className="brand"><Gamepad2/><span>Game<br/>Connector</span></div>
-      <nav>{tabs.map(({ id, label, icon: Icon }) => <a key={id} href={'#' + id}
+      <div className="brand"><img alt="" src="/gamepad.svg"/>PocketRig<small>PC HUB</small></div>
+      <nav aria-label="主导航">{tabs.map(({ id, label, icon: Icon }) => <a key={id} href={'#' + id}
         aria-current={id === tab.id ? 'page' : undefined}><Icon/><span>{label}</span></a>)}</nav>
       <footer><i className={'dot ' + (online ? 'ok' : 'warn')}/>{online ? '服务在线' : online === false ? '连接中断' : '连接中'}
         <span className="muted">{hub.health && 'v' + hub.health.version}</span></footer>
     </aside>
     <div className="workspace">
       <header>
-        <strong><Monitor/>{hub.health?.hostName ?? 'PC Hub'}</strong>
         <div className="signals">
-          <span><Cpu/>{gpu?.summary.match(/RTX\s+\d{4}/)?.[0] ?? (scanning ? '检测显卡' : '显卡待确认')}</span>
+          <strong title={hub.health?.hostName}><Monitor/><span>{hub.health?.hostName ?? 'PC Hub'}</span></strong>
           <a href="#doctor"><i className={'dot ' + (ready ? 'ok' : 'warn')}/>{ready ? '串流引擎就绪' :
             mode === 'not_installed' ? '串流引擎未安装' : mode === 'stopped' ? '串流引擎已停止' : '串流引擎检测中'}</a>
           <a href="#pair"><Smartphone/>已配对 {hub.devices.length} 台</a>
         </div>
+        <TelemetryStrip telemetry={telemetry} detectedGpu={gpu?.summary.match(/RTX\s+\d{4}/)?.[0]}
+          busy={busy} restore={() => void run(async () => {
+            await api('/display/restore', 'POST')
+            setTelemetry(previous => previous && { ...previous, display: { topology: 'single_physical' } })
+            return '已恢复电脑单屏显示。'
+          })}/>
       </header>
-      <TelemetryStrip telemetry={telemetry} busy={busy} restore={() => void run(async () => {
-        await api('/display/restore', 'POST')
-        setTelemetry(previous => previous && { ...previous, display: { topology: 'single_physical' } })
-        return '已恢复电脑单屏显示。'
-      })}/>
       <main><div className="content">
         {onboarding && hub.apollo && <Onboarding apollo={hub.apollo} busy={busy} run={run} reload={reload}
           dismiss={dismissOnboarding} scanGames={() => { requestScan(true); location.hash = 'games' }}/>}

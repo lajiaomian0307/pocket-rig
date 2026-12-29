@@ -74,6 +74,7 @@ it('renders ordered LAN, VPN and remote destinations with the preset ports and H
   for (const label of ['VPN / 组网', '端口检查清单', 'UDP 47998-48000、48010', 'name="remoteHost"',
     'HTTPS 端口 19528', 'abcdef1234567890…', 'Tailscale', 'ZeroTier', '保存并更新二维码'])
     expect(markup).toContain(label)
+  expect(markup).toMatch(/<details><summary>[^<]*DDNS<\/summary><form[^>]*>.*name="remoteHost".*<\/form><\/details>/)
 })
 
 it('renders installed APK details, edits, a refresh action and an unavailable state', () => {
@@ -120,6 +121,12 @@ it('renders discovery and search controls and prioritizes recently played games 
   expect(markup).toContain('最近游玩 · 2 次')
   expect(markup).toContain('Unreal Engine')
   expect(markup.indexOf('Newest game')).toBeLessThan(markup.indexOf('Earlier game'))
+  const hero = markup.match(/<section[^>]*aria-label="精选游戏"[^>]*>(.*?)<\/section>/)?.[1]
+  for (const label of ['Newest game', '本地试跑', '同步到 Apollo', '手柄方案', '最近游玩']) expect(hero).toContain(label)
+  expect(markup.match(/<article/g)).toHaveLength(games.length)
+  const empty = renderToStaticMarkup(<Library {...props} hub={{ ...props.hub, games: [] }}/>)
+  expect(empty).not.toContain('精选游戏')
+  expect(empty).toContain('拖放快捷方式')
 })
 
 it('bounds the QR timer on both sides of the two-minute interval', () => {

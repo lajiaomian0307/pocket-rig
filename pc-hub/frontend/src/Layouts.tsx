@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Download, RotateCcw, Upload } from 'lucide-react'
+import { Check, Download, RotateCcw, Upload } from 'lucide-react'
 import { api, templateKey, timeText, type Control, type Layout, type Page } from './api'
 import { Heading, Modal } from './ui'
 
@@ -9,14 +9,14 @@ function PadControl({ c }: { c: Control }) {
   const label = c.bindings?.join('+') ?? c.label ?? (c.binding === 'LEFT_STICK' ? 'L' : 'R')
   return <g transform={'translate(' + (c.x * width) + ' ' + (c.y * height) + ')'}>
     {c.type === 'TOUCH_LOOK_PAD' ? <>
-      <rect width={width * (c.width ?? 0)} height={height * (c.height ?? 0)} rx="24" fill="#1e706a" fillOpacity=".16"
-        stroke="#43e8c3" strokeWidth="2" strokeDasharray="10 10"/>
-      <text x="16" y="35" fill="#84e3d1" fontSize="22">触控视角</text>
+      <rect width={width * (c.width ?? 0)} height={height * (c.height ?? 0)} rx="24" fill="#9399a8" fillOpacity=".16"
+        stroke="#9399a8" strokeWidth="2" strokeDasharray="10 10"/>
+      <text x="16" y="35" fill="#c4c6d0" fontSize="22">触控视角</text>
     </> : c.type === 'DPAD' ? <path transform={'scale(' + r / 3 + ')'} d="M-1 -3h2v2h2v2h-2v2h-2v-2h-2v-2h2Z"
-      stroke="#a1bdd9" strokeWidth=".15" strokeLinejoin="round" fill="#244563"/> : <>
-      <circle r={r} fill={c.type === 'MACRO_BUTTON' ? '#284579' : '#153347'} stroke="#7cb6c8" strokeWidth="3"/>
-      {c.type === 'JOYSTICK' && <circle r={r * .62} fill="#215559" stroke="#39e6c3" strokeWidth="3"/>}
-      <text textAnchor="middle" dominantBaseline="central" fontWeight="600" fill="#edffff"
+      stroke="#bcbfc9" strokeWidth=".15" strokeLinejoin="round" fill="#34343e"/> : <>
+      <circle r={r} fill={c.type === 'MACRO_BUTTON' ? '#494956' : '#282831'} stroke="#9599a7" strokeWidth="3"/>
+      {c.type === 'JOYSTICK' && <circle r={r * .62} fill="#494956" stroke="#f4f4f6" strokeWidth="3"/>}
+      <text textAnchor="middle" dominantBaseline="central" fontWeight="600" fill="#f4f4f6"
         fontSize={Math.max(12, Math.min(32, r * 2.75 / label.length))}>{label}</text>
     </>}
   </g>
@@ -25,7 +25,7 @@ function PadControl({ c }: { c: Control }) {
 export function ControllerPreview({ layout }: { layout: Layout }) {
   return <svg viewBox="0 0 1568 720" className="preview" role="img" aria-label={layout.name + ' 手柄预览'}>
     <defs><pattern id="grid" width="56" height="48" patternUnits="userSpaceOnUse">
-      <path d="M56 0H0V48" fill="none" stroke="#183044" strokeWidth="2"/></pattern></defs>
+      <path d="M56 0H0V48" fill="none" stroke="#222229" strokeWidth="2"/></pattern></defs>
     <rect width="100%" height="100%" fill="url(#grid)"/>
     {[...layout.controls].sort((a,b) => Number(b.type === 'TOUCH_LOOK_PAD') - Number(a.type === 'TOUCH_LOOK_PAD'))
       .map(c => <PadControl key={c.id} c={c}/>)}
@@ -69,8 +69,10 @@ export function Layouts({ hub, busy, run, reload }: Page) {
         {['内置模板','游戏自定义'].map((title, i) => {
           const list = hub.layouts.filter(l => Number(!!l.updatedAt) === i)
           return <div key={title}><h3>{title}</h3>
-            {list.map(l => <button key={templateKey(l)} className={selected === l ? 'selected' : ''} onClick={() => select(templateKey(l))}>
-              {l.name}{!!l.updatedAt && <small>{gameName(l.gameId)}</small>}</button>)}
+            {list.map(l => <button key={templateKey(l)} aria-pressed={selected === l} onClick={() => select(templateKey(l))}>
+              <span>{l.name}{!!l.updatedAt && <small>{gameName(l.gameId)}</small>}</span>
+              {selected === l && <Check/>}
+            </button>)}
             {!list.length && <p>暂无自定义方案</p>}</div>
         })}
       </section>
@@ -78,10 +80,12 @@ export function Layouts({ hub, busy, run, reload }: Page) {
         <h2>{selected.name}</h2>
         <p>真我 GT8 Pro · 3136 × 1440 · {selected.controls.length} 个控件</p>
         <ControllerPreview layout={selected}/>
-        <p>{selected.updatedAt ? gameName(selected.gameId) + ' · 更新于 ' + timeText(selected.updatedAt) : '内置模板 · 以屏幕安全区为基准预览'}</p>
-        <div className="flex flex-wrap gap-3 mt-5">
-          <button onClick={() => exportLayout(selected)}><Download/>导出 JSON</button>
-          {!!selected.updatedAt && <button onClick={() => open('reset')}><RotateCcw/>恢复默认</button>}
+        <div className="setting-row">
+          <p>{selected.updatedAt ? gameName(selected.gameId) + ' · 更新于 ' + timeText(selected.updatedAt) : '内置模板 · 以屏幕安全区为基准预览'}</p>
+          <div className="toolbar">
+            <button onClick={() => exportLayout(selected)}><Download/>导出 JSON</button>
+            {!!selected.updatedAt && <button onClick={() => open('reset')}><RotateCcw/>恢复默认</button>}
+          </div>
         </div>
       </section>}
     </div>

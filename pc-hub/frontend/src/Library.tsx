@@ -1,9 +1,19 @@
 import { useEffect, useState, useRef, type DragEvent } from 'react'
-import { ArrowRight, File, Folder, FolderPlus, Gamepad2, Monitor, Pencil, Play, Plus, RefreshCw, ScanLine, Search, Trash2 } from 'lucide-react'
+import { ArrowRight, Clock3, File, Folder, Gamepad2, Monitor, Pencil, Play, Plus, RefreshCw, ScanLine, Search, Trash2 } from 'lucide-react'
 import { api, hasLongshot, longshot, syncApolloMessage, timeText, type BatchImport, type Game, type GameCandidate, type Page, type SyncApolloResponse } from './api'
 import { Heading, Modal } from './ui'
 
 const sources = { steam: 'Steam', epic: 'Epic', shortcut: '快捷方式', longshot: 'Longshot' }
+
+function GameIcon({ url, cover = false }: { url: string | null; cover?: boolean }) {
+  const [broken, setBroken] = useState<string>()
+  return <div className={cover ? 'art' : 'hero-icon'} aria-hidden="true">
+    {url && url !== broken ? <>
+      {cover && <img className="ambient" alt="" src={url}/>}
+      <img className="game-icon" alt="" src={url} onError={() => setBroken(url)}/>
+    </> : <Gamepad2/>}
+  </div>
+}
 
 export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }: Page & {
   scanRequested?: boolean; onScanHandled?: () => void
@@ -26,6 +36,7 @@ export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }
   const found = hub.local?.longshot && !hasLongshot(hub.games)
   const filtered = hub.games.filter(game => game.name.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))
+  const featured = !query.trim() && filtered[0]
   const importGame = (input: string) => run(async () => {
     const game = await api<Game>('/games/import', 'POST', { path: input.trim().replace(/^"|"$/g, '') })
     setAdd(false)
@@ -95,50 +106,65 @@ export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }
     return '已导入 ' + result.imported.length + ' 款游戏' + (failed.size ? '，' + failed.size + ' 款导入失败。' : '。') +
       (result.sync ? ' ' + syncApolloMessage(result.sync) : result.syncError ? ' Apollo 同步失败，可从游戏库重试。' : '')
   })
+  function gameBadges(game: Game, hero = false) {
+    const layout = templates.find(t => t.layoutId === game.defaultLayoutId)
+    return <div className="game-badges">
+      <span className="badge"><Monitor/>{game.useVirtualDisplay ? '虚拟屏' : '物理屏'}</span>
+      <a href="#layouts" className="badge"><Gamepad2/>{hero && '手柄方案 · '}{layout?.name ?? game.defaultLayoutId}</a>
+      {game.lastPlayedAt !== undefined ? <span className="badge" title={timeText(game.lastPlayedAt)}>
+        <Clock3/>最近游玩{game.playCount ? ' · ' + game.playCount + ' 次' : ''}</span>
+        : hero && <span className="badge"><Clock3/>尚未游玩</span>}
+      {!hero && game.configAdapter?.supported && <span className="badge">{game.configAdapter.label}</span>}
+    </div>
+  }
+  function gameActions(game: Game) {
+    return <div className="game-actions">
+      <button className="primary" onClick={() => setLaunch(game)}><Play/>本地试跑</button>
+      <button disabled={busy} title="将游戏库内所有托管游戏同步至串流引擎并自动重载" onClick={() => run(async () => {
+        const result = await api<SyncApolloResponse>('/games/sync-apollo', 'POST')
+        return syncApolloMessage(result)
+      })}><RefreshCw/>同步到 Apollo</button>
+    </div>
+  }
   return <div className={drag ? 'dragging library' : 'library'}
     onDragOver={e => { e.preventDefault(); setDrag(true) }} onDragLeave={e => {
       if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false)
     }} onDrop={drop}>
     <Heading title="游戏库" count={hub.games.length + ' 款游戏'}>
-      <div className="flex flex-wrap gap-2">
-        <button disabled={busy} onClick={discover}><ScanLine/>扫描本机游戏 (Steam/Epic/快捷方式)</button>
-        <button className="primary" onClick={openAdd}><Plus/>添加游戏</button>
-      </div>
+      <div className="library-search"><Search/><input type="search" aria-label="搜索游戏" placeholder="搜索游戏"
+        value={query} onChange={event => setQuery(event.target.value)}/></div>
+      <button disabled={busy} onClick={discover}><ScanLine/>扫描本机游戏 (Steam/Epic/快捷方式)</button>
+      <button className="primary" onClick={openAdd}><Plus/>添加游戏</button>
     </Heading>
-    <div className="library-search"><Search/><input type="search" aria-label="搜索游戏" placeholder="搜索游戏"
-      value={query} onChange={event => setQuery(event.target.value)}/></div>
-    {found && <section className="discovery">
-      <div className="flex items-center gap-3"><ScanLine className="accent"/>发现本机游戏</div>
-      <h2>Longshot</h2>
-      <div className="flex items-center gap-2"><Folder/>{longshot}</div>
+    {featured && <section className="panel feature" aria-label="精选游戏">
+      <div className="feature-title"><GameIcon url={featured.iconUrl}/><h2>{featured.name}</h2></div>
+      {gameBadges(featured, true)}
+      {gameActions(featured)}
+    </section>}
+    {found && <section className={'panel discovery ' + (hub.games.length ? 'setting-row' : 'feature')}>
+      <div>
+        <p className="flex items-center gap-2"><ScanLine/>发现本机游戏</p>
+        <h2>Longshot</h2>
+        <p className="flex items-center gap-2"><Folder/>{longshot}</p>
+      </div>
       <button className="primary" disabled={busy} onClick={() => importGame(longshot)}><ArrowRight/>一键导入 Longshot</button>
     </section>}
     <div className="game-grid">
       {filtered.map(game => <article key={game.id} className="panel game">
-        <div className="flex items-center gap-4">
-          <div className="art">{game.iconUrl ? <img alt="" src={game.iconUrl}/> : <Gamepad2/>}</div>
-          <div className="flex-1 min-w-0"><h2>{game.name}</h2>
-            <p>{game.launchMode === 'detached' ? '独立启动' : '跟踪进程'} · {game.launchMode}</p></div>
-          <button className="icon" aria-label={'编辑 ' + game.name} onClick={() => {
-            setRemove(false); setSync(false); edit(game)
-          }}><Pencil/></button>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <span className={'badge ' + (game.useVirtualDisplay ? 'ok' : '')}><Monitor/>{game.useVirtualDisplay ? '虚拟屏' : '物理屏'}</span>
-          <a href="#layouts" className="badge"><Gamepad2/>{templates.find(t => t.layoutId === game.defaultLayoutId)?.name ?? game.defaultLayoutId}</a>
-          {game.lastPlayedAt !== undefined && <span className="badge ok" title={timeText(game.lastPlayedAt)}>
-            最近游玩{game.playCount ? ' · ' + game.playCount + ' 次' : ''}</span>}
-          {game.configAdapter?.supported && <span className="badge">{game.configAdapter.label}</span>}
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button disabled={busy} title="将游戏库内所有托管游戏同步至串流引擎并自动重载" onClick={() => run(async () => {
-            const result = await api<SyncApolloResponse>('/games/sync-apollo', 'POST')
-            return syncApolloMessage(result)
-          })}><RefreshCw/>同步到 Apollo</button>
-          <button className="primary flex-1" onClick={() => setLaunch(game)}><Play/>本地试跑</button>
+        <GameIcon url={game.iconUrl} cover/>
+        <div className="game-info">
+          <div className="setting-row">
+            <div><h2>{game.name}</h2>
+              <p>{game.launchMode === 'detached' ? '独立启动' : '跟踪进程'} · {game.launchMode}</p></div>
+            <button className="icon" aria-label={'编辑 ' + game.name} onClick={() => {
+              setRemove(false); setSync(false); edit(game)
+            }}><Pencil/></button>
+          </div>
+          {gameBadges(game)}
+          {gameActions(game)}
         </div>
       </article>)}
-      {!query.trim() && <button className="dropzone" onClick={openAdd}><FolderPlus/>
+      {!query.trim() && <button className="dropzone" onClick={openAdd}><Plus/><strong>添加游戏</strong>
         <span>拖放快捷方式、程序或游戏文件夹到这里</span><small>.lnk / .exe</small>
       </button>}
     </div>
@@ -203,7 +229,7 @@ export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }
         <span className={'badge ' + (selected.configAdapter?.supported ? 'ok' : '')}>
           {selected.configAdapter?.supported ? '支持自动对齐 · ' + selected.configAdapter.label : '暂无游戏配置适配器'}
         </span>
-        <label className="toggle"><input type="checkbox" checked={selected.adaptGameConfig !== false}
+        <label className="toggle"><input type="checkbox" role="switch" checked={selected.adaptGameConfig !== false}
           disabled={!selected.configAdapter?.supported} onChange={e => edit({ ...selected, adaptGameConfig: e.target.checked })}/>
           串流时自动对齐游戏本体画质与帧率（退出无损还原）</label>
         {selected.configAdapter?.backupPending && <button type="button" disabled={busy} onClick={() => run(async () => {
@@ -212,7 +238,7 @@ export function Library({ hub, run, busy, reload, scanRequested, onScanHandled }
           await reload()
           return '已还原游戏原始配置'
         })}>还原游戏原始配置</button>}
-        <label className="toggle"><input type="checkbox" checked={selected.useVirtualDisplay}
+        <label className="toggle"><input type="checkbox" role="switch" checked={selected.useVirtualDisplay}
           onChange={e => edit({ ...selected, useVirtualDisplay: e.target.checked })}/>使用 Apollo 虚拟显示器</label>
         <div className="actions"><button className="danger" type="button" onClick={() => setRemove(true)}><Trash2/>移除游戏</button>
           <button className="primary" disabled={busy}>保存更改</button></div>

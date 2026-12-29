@@ -65,21 +65,21 @@ it('checks updates from loopback only, compares numeric versions and shares a te
   expect(desktopUpdateFetcher).not.toHaveBeenCalled()
   const responses = await Promise.all([app.inject(updateUrl), app.inject(updateUrl)])
   for (const response of responses) expect(response.json()).toEqual({
-    currentVersion: '20.4.1', latestVersion: '20.10.0', hasUpdate: true, releaseUrl: releases + '/tag/v20.10.0',
+    currentVersion: '20.5.0', latestVersion: '20.10.0', hasUpdate: true, releaseUrl: releases + '/tag/v20.10.0',
   })
   expect(desktopUpdateFetcher).toHaveBeenCalledTimes(1)
   expect(desktopUpdateFetcher).toHaveBeenCalledWith('https://api.github.com/repos/lajiaomian0307/pocket-rig/releases/latest',
     expect.objectContaining({ signal: expect.any(AbortSignal), redirect: 'error' }))
   now += 599_999
-  tag = '20.4.1'
+  tag = '20.5.0'
   expect((await app.inject(updateUrl)).json().hasUpdate).toBe(true)
   now++
-  expect((await app.inject(updateUrl)).json()).toMatchObject({ latestVersion: '20.4.1', hasUpdate: false })
+  expect((await app.inject(updateUrl)).json()).toMatchObject({ latestVersion: '20.5.0', hasUpdate: false })
   now += 600_000
   tag = 'v20.2.99'
   expect((await app.inject(updateUrl)).json()).toMatchObject({ latestVersion: '20.2.99', hasUpdate: false })
   expect(desktopUpdateFetcher).toHaveBeenCalledTimes(3)
-  expect((await app.inject(base + '/health')).json().version).toBe('20.4.1')
+  expect((await app.inject(base + '/health')).json().version).toBe('20.5.0')
 })
 
 it('falls back safely for invalid release tags, bad responses and offline errors', async () => {
@@ -89,7 +89,7 @@ it('falls back safely for invalid release tags, bad responses and offline errors
     const desktopUpdateFetcher = vi.fn(fetcher)
     const { app } = fixture({ desktopUpdateFetcher })
     for (let i = 0; i < 2; i++) expect((await app.inject(updateUrl)).json()).toEqual({
-      currentVersion: '20.4.1', latestVersion: null, hasUpdate: false, releaseUrl: releases + '/latest',
+      currentVersion: '20.5.0', latestVersion: null, hasUpdate: false, releaseUrl: releases + '/latest',
     })
     expect(desktopUpdateFetcher).toHaveBeenCalledTimes(1)
   }

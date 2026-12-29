@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download, ZoomIn } from 'lucide-react'
+import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download, ZoomIn, RadioTower, Gauge, Timer } from 'lucide-react'
 import {
   api, secondsLeft, timeText, type Device, type Endpoint, type Page, type P2pStatus, type RemoteConfig, type RemoteStatus,
   type Session, type UpdateConfig, type UpdateManifest,
@@ -26,18 +26,20 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: {
   const badge = !status ? (unavailable ? '状态暂不可用' : '正在读取状态…') :
     !status.enabled ? '已关闭' : !status.binaryAvailable ? '未安装内置内核' :
       ready ? '5G 穿透就绪' : status.error ? '连接异常' : '正在连接信令节点'
-  return <div className="p2p-settings">
-    <div className="p2p-heading">
-      <h3>内置 5G 穿透 (免配置 P2P)</h3>
-      <span className={'badge' + (ready ? ' ok' : '')}>{badge}</span>
+  return <section className="panel p2p-settings">
+    <div className="setting-row">
+      <h2><RadioTower/>内置 5G 穿透 (免配置 P2P)</h2>
+      <span className={'badge' + (ready ? ' ok' : status?.enabled || unavailable ? ' warn' : '')}><i className="dot"/>{badge}</span>
     </div>
     {status && <>
-      <p>NAT 类型 · {status.natType ?? '未知'}　在线对等数 · {status.peerCount}</p>
+      <div className="setting-row">
+        <p>NAT 类型 · {status.natType ?? '未知'}　在线对等数 · {status.peerCount}</p>
+        <label className="remote-enable">启用内置 5G 穿透
+          <input type="checkbox" role="switch" disabled={busy} checked={status.enabled}
+            onChange={e => save({ enabled: e.target.checked })}/>
+        </label>
+      </div>
       {status.error && <p className="warn">{p2pErrors[status.error] ?? '内置 P2P 状态暂不可用。'}</p>}
-      <label className="remote-enable">
-        <input type="checkbox" role="switch" disabled={busy} checked={status.enabled}
-          onChange={e => save({ enabled: e.target.checked })}/>启用内置 5G 穿透
-      </label>
       {status.enabled && status.running && !status.relayConnected &&
         <p className="warn">当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。</p>}
       <details className="remote-checklist">
@@ -58,7 +60,7 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: {
         </form>
       </details>
     </>}
-  </div>
+  </section>
 }
 
 export function RemoteSettings({ status, busy, save }: {
@@ -68,35 +70,38 @@ export function RemoteSettings({ status, busy, save }: {
   return <>
     {endpoints.length ? <ul className="endpoint-list">
       {endpoints.map(endpoint => <li key={JSON.stringify(endpoint)}>
-        <span>{endpointLabels[endpoint.kind]}</span>
+        <span className="endpoint-kind">{endpointLabels[endpoint.kind]}</span>
         <span><strong>{endpoint.address}</strong>
           <small>{endpoint.scheme.toUpperCase()} · Companion {endpoint.companionPort} · Apollo {endpoint.apolloPort}</small>
         </span>
       </li>)}
     </ul> : <p>未发现可用地址。连接局域网或启动 Tailscale、ZeroTier 等组网工具后刷新二维码。</p>}
-    <form onSubmit={e => {
-      e.preventDefault()
-      const fields = new FormData(e.currentTarget)
-      save({
-        enabled: fields.has('enabled'), remoteHost: String(fields.get('remoteHost')),
-        remoteCompanionPort: Number(fields.get('remoteCompanionPort')),
-        remoteApolloPort: Number(fields.get('remoteApolloPort')),
-        remoteScheme: 'https', updateFeedUrl: config.updateFeedUrl,
-      })
-    }}>
-      <label className="remote-enable"><input name="enabled" type="checkbox" defaultChecked={config.enabled}/>在二维码中提供远程地址</label>
-      <label>公网 IPv4 / DDNS / Tailscale DNS
-        <input name="remoteHost" autoComplete="off" maxLength={253} defaultValue={config.remoteHost}/>
-      </label>
-      <div className="remote-ports">
-        <label>Companion 外部端口<input name="remoteCompanionPort" type="number" required min={1} max={65535} defaultValue={config.remoteCompanionPort}/></label>
-        <label>Apollo 外部端口<input name="remoteApolloPort" type="number" required min={1} max={65535} defaultValue={config.remoteApolloPort}/></label>
-      </div>
-      <p>优先使用 Tailscale 或 ZeroTier。公网连接请将 Companion 的外部端口映射到本机 HTTPS 端口{tlsPort ? ` ${tlsPort}` : '（当前未启用）'}，并使用支持证书固定的手机端扫码。</p>
-      {tlsCertSha256 && <p>本机 TLS 证书 SHA-256 <code title={tlsCertSha256}>{tlsCertSha256.slice(0, 16)}…</code></p>}
-      {config.remoteHost && config.remoteScheme === 'http' && <p className="warn">原有远程 HTTP 地址已暂停发布。确认 HTTPS 端口后保存。</p>}
-      <div><button className="primary" disabled={busy}>保存并更新二维码</button></div>
-    </form>
+    {config.remoteHost && config.remoteScheme === 'http' && <p className="warn">原有远程 HTTP 地址已暂停发布。确认 HTTPS 端口后保存。</p>}
+    <details>
+      <summary>手动配置公网地址与 DDNS</summary>
+      <form onSubmit={e => {
+        e.preventDefault()
+        const fields = new FormData(e.currentTarget)
+        save({
+          enabled: fields.has('enabled'), remoteHost: String(fields.get('remoteHost')),
+          remoteCompanionPort: Number(fields.get('remoteCompanionPort')),
+          remoteApolloPort: Number(fields.get('remoteApolloPort')),
+          remoteScheme: 'https', updateFeedUrl: config.updateFeedUrl,
+        })
+      }}>
+        <label className="remote-enable">在二维码中提供远程地址<input name="enabled" type="checkbox" role="switch" defaultChecked={config.enabled}/></label>
+        <label>公网 IPv4 / DDNS / Tailscale DNS
+          <input name="remoteHost" autoComplete="off" maxLength={253} defaultValue={config.remoteHost}/>
+        </label>
+        <div className="remote-ports">
+          <label>Companion 外部端口<input name="remoteCompanionPort" type="number" required min={1} max={65535} defaultValue={config.remoteCompanionPort}/></label>
+          <label>Apollo 外部端口<input name="remoteApolloPort" type="number" required min={1} max={65535} defaultValue={config.remoteApolloPort}/></label>
+        </div>
+        <p>优先使用 Tailscale 或 ZeroTier。公网连接请将 Companion 的外部端口映射到本机 HTTPS 端口{tlsPort ? ` ${tlsPort}` : '（当前未启用）'}，并使用支持证书固定的手机端扫码。</p>
+        {tlsCertSha256 && <p>本机 TLS 证书 SHA-256 <code title={tlsCertSha256}>{tlsCertSha256.slice(0, 16)}…</code></p>}
+        <div><button className="primary" disabled={busy}>保存并更新二维码</button></div>
+      </form>
+    </details>
     <details className="remote-checklist">
       <summary>端口检查清单</summary>
       <ul>{requiredPorts.map(rule => <li key={rule.purpose + rule.protocol}>
@@ -111,26 +116,30 @@ export function UpdateSettings({ manifest, busy, refresh, save }: {
   manifest: UpdateManifest; busy: boolean; refresh: () => void; save: (config: UpdateConfig) => void
 }) {
   return <>
+    <div className="setting-row">
+      <h2><Download/>手机端在线升级 (OTA)</h2>
+      <button className="compact" type="button" disabled={busy} onClick={refresh}><RefreshCw/>刷新安装包信息</button>
+    </div>
     {manifest.available ? <dl className="update-metadata">
       <div><dt>版本</dt><dd>{manifest.versionName}（{manifest.versionCode}）{manifest.source && ' · ' + apkSources[manifest.source]}</dd></div>
       <div><dt>大小</dt><dd>{(manifest.sizeBytes / 1048576).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} MiB</dd></div>
       <div><dt>SHA-256</dt><dd><code title={manifest.sha256 ?? ''}>{manifest.sha256?.slice(0, 12)}…</code></dd></div>
     </dl> : <p>未发现可用 APK。放入本机更新目录或完成 Android 构建后，刷新安装包信息。</p>}
-    <form onSubmit={e => {
-      e.preventDefault()
-      const fields = new FormData(e.currentTarget)
-      const externalFeedUrl = String(fields.get('externalFeedUrl')).trim()
-      save({ releaseNotes: String(fields.get('releaseNotes')), externalFeedUrl, disableDefaultFeed: !externalFeedUrl })
-    }}>
-      <label>更新说明<textarea name="releaseNotes" rows={4} maxLength={10000} defaultValue={manifest.releaseNotes}/></label>
-      <label>云端 HTTPS 更新源（清空并保存可关闭）
-        <input name="externalFeedUrl" type="url" maxLength={2048} defaultValue={manifest.externalFeedUrl}/>
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <button className="primary" disabled={busy}>保存更新设置</button>
-        <button type="button" disabled={busy} onClick={refresh}><RefreshCw/>刷新安装包信息</button>
-      </div>
-    </form>
+    <details>
+      <summary>编辑更新说明与更新源</summary>
+      <form onSubmit={e => {
+        e.preventDefault()
+        const fields = new FormData(e.currentTarget)
+        const externalFeedUrl = String(fields.get('externalFeedUrl')).trim()
+        save({ releaseNotes: String(fields.get('releaseNotes')), externalFeedUrl, disableDefaultFeed: !externalFeedUrl })
+      }}>
+        <label>更新说明<textarea name="releaseNotes" rows={4} maxLength={10000} defaultValue={manifest.releaseNotes}/></label>
+        <label>云端 HTTPS 更新源（清空并保存可关闭）
+          <input name="externalFeedUrl" type="url" maxLength={2048} defaultValue={manifest.externalFeedUrl}/>
+        </label>
+        <div><button className="primary" disabled={busy}>保存更新设置</button></div>
+      </form>
+    </details>
   </>
 }
 
@@ -151,7 +160,7 @@ export function PairQr({ image, legacy, remaining, busy, refresh }: {
   return <>
     <div className="qr">{qrImage}</div>
     <div className="flex flex-wrap items-center justify-center gap-3">
-      <span className="countdown">剩余 <b>{remaining}</b> 秒</span>
+      <span className="countdown"><Timer/>剩余 <b>{remaining}</b> 秒</span>
       <button className="compact" aria-haspopup="dialog" onClick={() => setZoomed(true)}><ZoomIn/>放大二维码</button>
     </div>
     {zoomed && <Modal title="放大二维码" close={() => setZoomed(false)}>
@@ -264,60 +273,63 @@ export function Pair({ hub, reload, busy, run }: Page) {
   }
   return <>
     <Heading title="手机配对"/>
-    <div className="split">
-      <section className="panel pair">
-        <h2><QrCode/>扫码连接本机</h2>
-        <p>通过局域网、内置 P2P、VPN 或已配置的远程地址扫码绑定。</p>
-        {code && !paired ? <PairQr image={code.image} legacy={showingLegacy} remaining={remaining} busy={busy} refresh={refreshQr}/> :
-          <div className="qr">{paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : '正在生成…'}</div>}
-        {current && !current.hasEndpoints && <p className="warn">未检测到可用地址，联网后请刷新。</p>}
-        <div className="flex flex-wrap justify-center gap-2">
-          <button disabled={busy || (!current && !error)} onClick={refreshQr}><RefreshCw/>刷新二维码</button>
-          {current?.legacy && !paired && !!remaining && <button onClick={() => {
-            setLegacyMode(!showingLegacy)
-            setCopied(false)
-          }}>{showingLegacy ? '切换跨网配对码' : '使用旧版局域网码'}</button>}
-          {current && !paired && !!remaining && <button onClick={() => void copyUri()}><Copy/>{copied ? '已复制链接' : '复制配对链接'}</button>}
-        </div>
-      </section>
-      <section className="panel presets">
-        <h2>真我 GT8 Pro 专属推荐档位</h2>
-        {hub.presets.map(p => <div key={p.id} className={'preset ' + (p.recommended ? 'preferred' : '')}>
-          <div className="flex justify-between items-center gap-2"><h3>{p.name}</h3>{p.recommended && <span className="badge ok">推荐</span>}</div>
-          <strong>{p.width}×{p.height} <span>@ {p.fps}Hz</span></strong>
-          <p>{p.codec} {p.bitDepth}-bit {p.hdr && 'HDR'} · {p.bitrateMbps} Mbps</p>
-        </div>)}
-      </section>
-    </div>
-    <div className="split mt-5">
-      <section className="panel pair-settings">
-        <h2><Network/>跨网与远程连接</h2>
+    <div className="pair-columns">
+      <div className="stack">
+        <section className="panel pair">
+          <h2><QrCode/>扫码连接本机</h2>
+          <p>通过局域网、内置 P2P、VPN 或已配置的远程地址扫码绑定。</p>
+          {code && !paired ? <PairQr image={code.image} legacy={showingLegacy} remaining={remaining} busy={busy} refresh={refreshQr}/> :
+            <div className="qr">{paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : '正在生成…'}</div>}
+          {current && !current.hasEndpoints && <p className="warn">未检测到可用地址，联网后请刷新。</p>}
+          <div className="qr-actions">
+            <button disabled={busy || (!current && !error)} onClick={refreshQr}><RefreshCw/>刷新二维码</button>
+            {current?.legacy && !paired && !!remaining && <button onClick={() => {
+              setLegacyMode(!showingLegacy)
+              setCopied(false)
+            }}>{showingLegacy ? '切换跨网配对码' : '使用旧版局域网码'}</button>}
+            {current && !paired && !!remaining && <button onClick={() => void copyUri()}><Copy/>{copied ? '已复制链接' : '复制配对链接'}</button>}
+          </div>
+        </section>
+        <section className="panel devices">
+          <h2>已配对设备 · {hub.devices.length}</h2>
+          {!hub.devices.length && <p className="mt-3">暂无已配对设备</p>}
+          {hub.devices.map(d => <div key={d.deviceId} className="setting-row">
+            <Smartphone/><div className="flex-1"><h3>{d.deviceName}</h3><p>{d.model} · {timeText(d.pairedAt)}</p></div>
+            <button className="danger" onClick={() => setRemove(d)}><Unlink2/>吊销权限</button></div>)}
+        </section>
+      </div>
+      <div className="stack">
         <P2pSettings status={p2p} busy={busy} unavailable={p2pError} save={mutateP2p} rotate={() => setRotateP2p(true)}/>
-        {remote ? <RemoteSettings status={remote} busy={busy} save={config => void run(async () => {
-          setRemote(await api<RemoteStatus>('/network/remote', 'PUT', config))
-          setLegacyMode(false)
-          refresh(n => n + 1)
-          return '远程连接设置已保存，正在更新二维码。'
-        })}/> : <p>{remoteError ? '无法读取跨网设置。' : '正在读取网络地址…'}</p>}
-      </section>
-      <section className="panel pair-settings">
-        <h2><Download/>手机端在线升级 (OTA)</h2>
-        {manifest ? <UpdateSettings manifest={manifest} busy={busy} refresh={() => void run(async () => {
-          setManifest(await api<UpdateManifest>('/app/update/manifest'))
-          return '安装包信息已刷新。'
-        })} save={config => void run(async () => {
-          setManifest(await api<UpdateManifest>('/app/update/config', 'PUT', config))
-          return '更新设置已保存。'
-        })}/> : <p>{updateError ? '无法读取安装包信息。' : '正在读取安装包信息…'}</p>}
-      </section>
+        <section className="panel pair-settings">
+          <h2><Network/>跨网与远程连接</h2>
+          {remote ? <RemoteSettings status={remote} busy={busy} save={config => void run(async () => {
+            setRemote(await api<RemoteStatus>('/network/remote', 'PUT', config))
+            setLegacyMode(false)
+            refresh(n => n + 1)
+            return '远程连接设置已保存，正在更新二维码。'
+          })}/> : <p>{remoteError ? '无法读取跨网设置。' : '正在读取网络地址…'}</p>}
+        </section>
+        <section className="panel pair-settings">
+          {manifest ? <UpdateSettings manifest={manifest} busy={busy} refresh={() => void run(async () => {
+            setManifest(await api<UpdateManifest>('/app/update/manifest'))
+            return '安装包信息已刷新。'
+          })} save={config => void run(async () => {
+            setManifest(await api<UpdateManifest>('/app/update/config', 'PUT', config))
+            return '更新设置已保存。'
+          })}/> : <><h2><Download/>手机端在线升级 (OTA)</h2><p>{updateError ? '无法读取安装包信息。' : '正在读取安装包信息…'}</p></>}
+        </section>
+        <section className="panel presets">
+          <h2><Gauge/>真我 GT8 Pro 专属推荐档位</h2>
+          <div className="preset-list">
+            {hub.presets.map(p => <div key={p.id} className={'preset ' + (p.recommended ? 'preferred' : '')}>
+              <h3>{p.name}{p.recommended && <span className="badge ok">推荐</span>}</h3>
+              <strong>{p.width}×{p.height} <span>@ {p.fps}Hz</span></strong>
+              <small>{p.codec} {p.bitDepth}-bit {p.hdr && 'HDR'} · {p.bitrateMbps} Mbps</small>
+            </div>)}
+          </div>
+        </section>
+      </div>
     </div>
-    <section className="panel mt-5">
-      <h2>已配对设备 · {hub.devices.length}</h2>
-      {!hub.devices.length && <p className="mt-3">暂无已配对设备</p>}
-      {hub.devices.map(d => <div key={d.deviceId} className="row">
-        <Smartphone/><div className="flex-1"><h3>{d.deviceName}</h3><p>{d.model} · {timeText(d.pairedAt)}</p></div>
-        <button className="danger" onClick={() => setRemove(d)}><Unlink2/>吊销权限</button></div>)}
-    </section>
     {rotateP2p && <Modal title="重置 P2P 房间密钥" close={() => setRotateP2p(false)}>
       <p>当前 P2P 连接将断开。手机可通过局域网重新获取连接信息，或扫描新的二维码。</p>
       <button className="danger" disabled={busy} onClick={() => mutateP2p()}>确认重置</button>

@@ -3,9 +3,9 @@ import { Cpu, Monitor, RotateCcw, X } from 'lucide-react'
 import type { HostTelemetry } from './api'
 
 export function Heading({ title, count, children }: { title: string; count?: string; children?: ReactNode }) {
-  return <div className="heading flex items-center justify-between gap-4 flex-wrap">
-    <div className="flex items-center gap-5"><h1>{title}</h1>{count && <span className="muted">{count}</span>}</div>
-    {children}
+  return <div className="heading">
+    <div className="heading-title"><h1>{title}</h1>{count && <span className="muted">{count}</span>}</div>
+    {children && <div className="toolbar">{children}</div>}
   </div>
 }
 
@@ -13,16 +13,19 @@ const topologyLabels = {
   single_physical: '单屏', extended: '独立扩展屏', cloned: '镜像显示', virtual_only: '仅虚拟屏', unknown: '拓扑未知',
 }
 
-export function TelemetryStrip({ telemetry, busy, restore }: {
-  telemetry?: HostTelemetry; busy: boolean; restore: () => void
+export function TelemetryStrip({ telemetry, detectedGpu, busy, restore }: {
+  telemetry?: HostTelemetry; detectedGpu?: string; busy: boolean; restore: () => void
 }) {
   const display = telemetry?.display
   const gpu = telemetry?.gpu
+  const gpuName = gpu?.name.replace(/^NVIDIA (GeForce )?/i, '').replace(/ Laptop GPU$/i, '') ?? detectedGpu
   const dimensions = display?.virtualDisplayWidth && display.virtualDisplayHeight && display.virtualDisplayHz
     ? display.virtualDisplayWidth + '×' + display.virtualDisplayHeight + '@' + display.virtualDisplayHz + 'Hz' : null
-  return <div className="telemetry-strip" aria-label="实时主机状态">
-    <div className="telemetry-metric"><Cpu/><span>{gpu?.name ?? (telemetry ? 'GPU 遥测不可用' : '正在读取 GPU')}</span>
-      {gpu && <span className="telemetry-values">负载 {gpu.utilPercent}% · {gpu.tempC}°C · 显存 {gpu.vramUsedMb}/{gpu.vramTotalMb} MB</span>}
+  return <div className="telemetry-strip" role="group" aria-label="实时主机状态">
+    <div className="telemetry-metric"><Cpu/>
+      {gpuName && <strong title={gpu?.name}>{gpuName}</strong>}
+      {gpu ? <span className="telemetry-values">负载 {gpu.utilPercent}% · 温度 {gpu.tempC}°C · 显存 {gpu.vramUsedMb}/{gpu.vramTotalMb} MB</span>
+        : <span>{telemetry ? 'GPU 遥测不可用' : '正在读取 GPU'}</span>}
     </div>
     <div className="telemetry-display">
       <span className={'badge ' + (display?.topology === 'extended' || display?.topology === 'single_physical' ? 'ok' : 'warn')}>
@@ -42,7 +45,7 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   }, [])
   return <dialog ref={ref} aria-label={title} onCancel={close} onClick={e => { if (e.target === ref.current) close() }}>
     <section className="dialog-body">
-      <div className="flex items-center justify-between gap-4"><h2>{title}</h2>
+      <div className="dialog-header"><h2>{title}</h2>
         <button type="button" className="icon" onClick={close} aria-label="关闭"><X/></button></div>
       {children}
       <div id="dialog-message" aria-live="polite"/>

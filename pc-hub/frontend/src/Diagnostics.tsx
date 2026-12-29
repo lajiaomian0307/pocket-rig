@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { ClipboardCheck, ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
 import { api, timeText, type BootstrapResponse, type DesktopUpdate, type EncodingProfile, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
@@ -113,54 +113,34 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
   return <>
     <Heading title="环境体检" count={hub.doctor ? timeText(hub.doctor.checkedAt) : ''}>
       {openOnboarding && <button onClick={openOnboarding}><Sparkles/>打开快速上手向导</button>}
-      <button disabled={scanning || busy} onClick={() => run(async () => { await scan(); await reload(); return '体检完成。' })}>
+      <button className="primary" disabled={scanning || busy} onClick={() => run(async () => { await scan(); await reload(); return '体检完成。' })}>
         <RefreshCw className={scanning ? 'animate-spin' : ''}/>{scanning ? '体检中' : '重新体检'}</button>
     </Heading>
     <div className="doctor-columns">
       <section className="panel checks">
-        <h2>本机检查 {hub.doctor && <span className={'badge ' + hub.doctor.overall}>{labels[hub.doctor.overall]}</span>}</h2>
+        <h2><ClipboardCheck/>本机检查 {hub.doctor && <span className={'badge ' + hub.doctor.overall}>{labels[hub.doctor.overall]}</span>}</h2>
         {!hub.doctor && <p className="mt-4">{scanning ? '正在读取设备和防火墙规则，首次体检可能需要几十秒。' : '暂时无法读取体检结果。'}</p>}
         {hub.doctor?.checks.map(item => <div className="check" key={item.id}>
-          <div className="flex items-center gap-3 flex-wrap"><h3 className="flex-1">{item.title}</h3>
-            <span className={'badge ' + item.status}>{labels[item.status]}</span></div>
-          <p>{item.summary}</p>
+          <details>
+            <summary>
+              <span className="check-title"><i className={'dot ' + item.status}/>
+                <strong>{item.title}</strong><span className={'badge ' + item.status}>{labels[item.status]}</span>
+              </span>
+              <span className="check-summary" title={item.summary}>{item.summary}</span>
+            </summary>
+          </details>
           {item.fixActionId && repairs[item.fixActionId] &&
             <button className="compact" onClick={() => show(item.fixActionId!)}>{repairs[item.fixActionId]!.title}</button>}
         </div>)}
       </section>
       <section className="panel bind">
-        <h2><ShieldCheck className={managed ? 'accent' : ''}/>内置串流引擎状态</h2>
-        <fieldset className="display-mode encoding-options" disabled={busy || encoding === undefined}>
-          <legend>NVENC 低延迟编码预设</legend>
-          <div className="encoding-choices">
-            {encodingChoices.map(([profile, label]) => <label key={profile}>
-              <input type="radio" name="encoding-profile" value={profile} checked={encoding === profile}
-                onChange={() => void run(async () => {
-                  const response = await api<{ profile: EncodingProfile; changed: boolean; reloaded: boolean }>(
-                    '/apollo/encoding-profile', 'POST', { profile })
-                  setEncoding(response.profile)
-                  return response.reloaded ? '编码预设已保存并热重载。' :
-                    response.changed ? '编码预设已保存，请重载引擎使配置生效。' : '编码预设已是当前配置。'
-                })}/>{label}
-            </label>)}
-          </div>
-          <small>{encodingUnavailable ? '无法读取编码配置。' : encoding === undefined ? '正在读取编码配置。' :
-            encoding === null ? '当前使用自定义配置。选择预设会尝试热重载引擎。' : '切换预设会尝试热重载引擎，请在串流空闲时操作。'}</small>
-        </fieldset>
-        <section className="panel autostart-card">
-          <h3>免 UAC 开机自启 <span className={'badge ' + (autostart ? 'ok' : '')}>
-            {autostart === undefined ? '查询中' : autostart === null ? '状态不可用' : autostart ? '已注册' : '未注册'}</span></h3>
-          <p>在项目目录打开管理员 PowerShell，运行安装命令。此后登录 Windows 时，Game Connector 会以管理员权限启动。</p>
-          <code>{autostartCommand} -Install</code>
-          <div className="flex flex-wrap gap-2">
-            {([['-Install', '复制安装命令'], ['-Status', '复制查询命令'], ['-Uninstall', '复制卸载命令']] as const)
-              .map(([flag, label]) => <button key={flag} disabled={busy} onClick={() => run(async () => {
-                await copyCommand(autostartCommand + ' ' + flag)
-                return '已复制自启配置命令。'
-              })}>{label}</button>)}
-          </div>
-        </section>
-        {runtime === 'managed_child' && <span className="badge ok">单一体托管运行中 · 同开同关</span>}
+        <div className="setting-row">
+          <h2><ShieldCheck/>内置串流引擎状态</h2>
+          {managed && runtime !== 'stopped' &&
+            <button className="compact" disabled={busy} onClick={reloadEngine}><RefreshCw/>重载引擎</button>}
+          {runtime === 'stopped' && <button className="primary" disabled={busy} onClick={reloadEngine}>启动内置串流引擎</button>}
+        </div>
+        {runtime === 'managed_child' && <span className="badge ok"><i className="dot"/>单一体托管运行中 · 同开同关</span>}
         {runtime === 'external_service' && <div className="panel">
           <h3>当前由旧版独立 Apollo 系统服务提供串流</h3>
           <p>切换为纯单一体模式会中断串流。请在空闲时用管理员 PowerShell 运行以下命令，再退出并重新打开 Game Connector。</p>
@@ -180,7 +160,6 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
             return '切换命令已复制'
           })}>复制切换命令</button>
         </div>}
-        {runtime === 'stopped' && <button className="primary" disabled={busy} onClick={reloadEngine}>启动内置串流引擎</button>}
         {runtime !== 'external_service' && (hub.apollo?.elevated === false || hub.apollo?.virtualDisplayApiAvailable === false || Boolean(hub.apollo?.lastVirtualDisplayError)) && <div className="panel">
           <h3><span className="badge warn">提醒</span> SudoVDA 独立虚拟屏隔离需管理员权限</h3>
           {hub.apollo?.elevated === false && <p>当前以普通权限运行，Windows 11 会限制显示拓扑切换 API（<code>API is available: false</code>），导致虚拟屏退回克隆物理主屏。以管理员身份运行即可彻底解锁独立虚拟屏隔离。</p>}
@@ -213,6 +192,23 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
               : '所有配对设备名均已符合 ASCII 规范。'
           })}>一键修复配对设备名（保留证书）</button>
         </div>}
+        <fieldset className="display-mode encoding-options" disabled={busy || encoding === undefined}>
+          <legend>NVENC 低延迟编码预设</legend>
+          <div className="encoding-choices">
+            {encodingChoices.map(([profile, label]) => <label key={profile}>
+              <input type="radio" name="encoding-profile" value={profile} checked={encoding === profile}
+                onChange={() => void run(async () => {
+                  const response = await api<{ profile: EncodingProfile; changed: boolean; reloaded: boolean }>(
+                    '/apollo/encoding-profile', 'POST', { profile })
+                  setEncoding(response.profile)
+                  return response.reloaded ? '编码预设已保存并热重载。' :
+                    response.changed ? '编码预设已保存，请重载引擎使配置生效。' : '编码预设已是当前配置。'
+                })}/>{label}
+            </label>)}
+          </div>
+          <small>{encodingUnavailable ? '无法读取编码配置。' : encoding === undefined ? '正在读取编码配置。' :
+            encoding === null ? '当前使用自定义配置。选择预设会尝试热重载引擎。' : '切换预设会尝试热重载引擎，请在串流空闲时操作。'}</small>
+        </fieldset>
         <fieldset className="display-mode" disabled={busy}>
           <legend>电脑屏幕与虚拟屏隔离模式</legend>
           {([
@@ -234,9 +230,6 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
         {managed ? <>
           <span className="badge ok"><ShieldCheck/>已保存串流凭据（DPAPI 加密）</span>
           <p>手机扫码后自动完成底层证书配对；导入或编辑游戏同步时自动热重载引擎，全程无需打开 47990 网页。</p>
-          <div className="bind-actions">
-            {runtime !== 'stopped' && <button disabled={busy} onClick={reloadEngine}><RefreshCw/>重载引擎</button>}
-          </div>
         </> : <>
           <span className="badge warn"><KeyRound/>{hub.apollo?.hasExistingState ? '检测到外部引擎凭据待绑定' : '尚未初始化托管'}</span>
           <p>自动生成高强度内部托管凭据（Windows DPAPI 当前用户加密保存）并应用独显硬编配置，无需访问 47990 网页。</p>
@@ -253,6 +246,19 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
             <label>密码<input autoComplete="new-password" type="password" name="password" required maxLength={4096}/></label>
             <button disabled={busy} className={managed ? '' : 'primary'}>保存并验证</button>
           </form>
+        </details>
+        <details className="autostart-card">
+          <summary>免 UAC 开机自启 <span className={'badge ' + (autostart ? 'ok' : '')}>
+            {autostart === undefined ? '查询中' : autostart === null ? '状态不可用' : autostart ? '已注册' : '未注册'}</span></summary>
+          <p>在项目目录打开管理员 PowerShell，运行安装命令。此后登录 Windows 时，Game Connector 会以管理员权限启动。</p>
+          <code>{autostartCommand} -Install</code>
+          <div className="flex flex-wrap gap-2">
+            {([['-Install', '复制安装命令'], ['-Status', '复制查询命令'], ['-Uninstall', '复制卸载命令']] as const)
+              .map(([flag, label]) => <button key={flag} disabled={busy} onClick={() => run(async () => {
+                await copyCommand(autostartCommand + ' ' + flag)
+                return '已复制自启配置命令。'
+              })}>{label}</button>)}
+          </div>
         </details>
       </section>
     </div>
@@ -298,21 +304,28 @@ export function About({ hub, run, busy }: Page) {
       })}><Monitor/>生成桌面快捷方式</button>
     </Heading>
     <section className="panel about">
-      <h2>Game Connector <span className="badge">v{hub.health?.version}</span></h2>
-      <p>PC Hub 一体化管理串流引擎、游戏库、手机扫码配对和虚拟手柄布局，桌面快捷方式支持无终端黑框直启。</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button disabled={busy} onClick={() => void run(async () => {
-          setUpdate(await api<DesktopUpdate>('/desktop/update-check'))
-        })}><RefreshCw/>检查桌面端更新</button>
-        {update && <a className="button" href={update.releaseUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
-          if (window.gameConnector) {
-            event.preventDefault()
-            void run(() => window.gameConnector!.openExternal(update.releaseUrl))
-          }
-        }}><ExternalLink/>打开 GitHub 发布页</a>}
+      <div className="setting-row">
+        <div>
+          <h2>PocketRig <span className="badge">v{hub.health?.version}</span></h2>
+          <p>PC Hub 一体化管理串流引擎、游戏库、手机扫码配对和虚拟手柄布局，桌面快捷方式支持无终端黑框直启。</p>
+        </div>
+        <div className="toolbar">
+          <button disabled={busy} onClick={() => void run(async () => {
+            setUpdate(await api<DesktopUpdate>('/desktop/update-check'))
+          })}><RefreshCw/>检查桌面端更新</button>
+          {update && <a className="button" href={update.releaseUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
+            if (window.gameConnector) {
+              event.preventDefault()
+              void run(() => window.gameConnector!.openExternal(update.releaseUrl))
+            }
+          }}><ExternalLink/>打开 GitHub 发布页</a>}
+        </div>
       </div>
       {update && <p role="status">{update.latestVersion === null ? '暂时无法读取最新版本。' : update.hasUpdate ?
         `发现桌面端新版本 v${update.latestVersion}（当前 v${update.currentVersion}）。` : '当前桌面端已是最新版本。'}</p>}
+    </section>
+    <section className="panel about">
+      <h2><Monitor/>本机信息</h2>
       <dl>{rows.map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '读取中'}</dd></div>)}</dl>
       <p>在「手机配对」中查看局域网、VPN 和 HTTPS 远程地址。</p>
     </section>
