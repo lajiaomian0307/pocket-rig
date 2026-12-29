@@ -107,6 +107,7 @@ class CompanionClient internal constructor(
     transport: OkHttpClient,
     systemTrustOverride: X509TrustManager?,
     private val p2pTunnel: P2pTunnel?,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : PairApi {
     internal constructor(transport: OkHttpClient, systemTrustOverride: X509TrustManager) :
         this(transport, systemTrustOverride, null)
@@ -175,11 +176,42 @@ class CompanionClient internal constructor(
         return client
     }
 
-    private fun resolver(pin: String?) = EndpointResolver { endpoint, timeout -> health(endpoint, timeout, pin) }
+    private data class VerificationKey(val hostId: String, val origin: String, val pin: String?)
+    private val verifications = mutableMapOf<VerificationKey, Long>()
+    private val verificationTtl = TimeUnit.SECONDS.toNanos(20)
+
+    @Synchronized private fun forget(endpoint: HostEndpoint) {
+        verifications.keys.removeAll { it.origin == endpoint.origin }
+    }
+
+    @Synchronized private fun remember(hostId: String, endpoint: HostEndpoint, pin: String?) {
+        val now = nanoTime()
+        verifications.entries.removeAll { it.key.origin == endpoint.origin || now - it.value >= verificationTtl }
+        verifications[VerificationKey(hostId, endpoint.origin, pin)] = now
+    }
+
+    @Synchronized private fun recentlyVerified(s: HostSession): Boolean {
+        val at = verifications[VerificationKey(s.hostId, s.activeEndpoint.origin, s.tlsCertSha256)] ?: return false
+        return nanoTime() - at in 0 until verificationTtl
+    }
+
+    private fun resolver(hostId: String, pin: String?) = EndpointResolver { endpoint, timeout ->
+        val actual = health(endpoint, timeout, pin)
+        if (actual != hostId) forget(endpoint)
+        else if (!Thread.currentThread().isInterrupted) remember(hostId, endpoint, pin)
+        actual
+    }
+
+    private inline fun <T> invalidateOnFailure(endpoint: HostEndpoint, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        forget(endpoint)
+        throw e
+    }
 
     private fun request(endpoint: HostEndpoint, path: String, token: String? = null,
                         payload: JsonObject? = null, method: String = if (payload == null) "GET" else "POST",
-                        probeTimeout: Long? = null, pin: String? = null): ByteArray {
+                        probeTimeout: Long? = null, pin: String? = null): ByteArray = invalidateOnFailure(endpoint) {
         val builder = Request.Builder().url("${endpoint.origin}/api/v1/$path")
         if (token != null) builder.header("Authorization", "Bearer $token")
         builder.method(method, payload?.toString()?.toRequestBody("application/json".toMediaType()))
@@ -195,7 +227,7 @@ class CompanionClient internal constructor(
             callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             if (probeTimeout != null) connectTimeout(probeTimeout, TimeUnit.MILLISECONDS)
         }.build()
-        return client.newCall(builder.build()).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 val code = response.code
                 throw HubFailure(code, when {
@@ -217,10 +249,10 @@ class CompanionClient internal constructor(
         }
     }
 
-    private fun health(endpoint: HostEndpoint, timeoutMs: Long, pin: String?): String {
+    private fun health(endpoint: HostEndpoint, timeoutMs: Long, pin: String?): String = invalidateOnFailure(endpoint) {
         val obj = JsonParser.parseString(request(endpoint, "health", probeTimeout = timeoutMs, pin = pin).decodeToString()).asJsonObject
         require(obj.string("status") == "ok")
-        return obj.string("hostId")
+        obj.string("hostId")
     }
 
     fun connect(session: HostSession): HostSession = connect(session, session.hostId)
@@ -237,37 +269,49 @@ class CompanionClient internal constructor(
                 synced = HostEndpoint.fromArray(response.getAsJsonArray("endpoints"), dropLegacyRemote = true),
                 advertisedPin = response.readTlsFingerprint(),
                 advertisedP2p = response.getAsJsonObject("p2p")?.let(P2pDescriptor::fromJson))
-        }.getOrElse { session.connected(endpoint) }
+        }.getOrElse {
+            forget(endpoint)
+            session.connected(endpoint)
+        }
     }
 
     private fun resolve(hostId: String, endpoints: List<HostEndpoint>, pin: String?, p2p: P2pDescriptor?,
-                        deviceId: String, beforeProbe: () -> Unit = {}): HostEndpoint? {
-        val resolver = resolver(pin)
-        val candidates = endpoints.distinct().sortedBy { it.kind }
-        fun verified(endpoint: HostEndpoint): Boolean {
-            beforeProbe()
-            return resolver.verifies(hostId, endpoint)
-        }
-        candidates.firstOrNull { it.kind < EndpointKind.P2P && verified(it) }?.let {
+                        deviceId: String, onFailure: (ProbeFailure) -> Unit = {},
+                        beforeProbe: () -> Unit = {}): HostEndpoint? {
+        val resolver = resolver(hostId, pin)
+        val local = endpoints.filter { it.kind < EndpointKind.P2P }.sortedBy { it.kind }
+        resolver.find(hostId, local, onFailure, beforeProbe)?.let {
             p2pTunnel?.stop()
             return it
         }
-        beforeProbe()
-        return ensureP2p(hostId, p2p, pin, deviceId)
-            ?: candidates.firstOrNull { it.kind == EndpointKind.REMOTE && verified(it) }
+        if (p2p != null) {
+            beforeProbe()
+            ensureP2p(hostId, p2p, pin, deviceId, onFailure)?.let { return it }
+        }
+        return resolver.find(hostId, endpoints.filter { it.kind == EndpointKind.REMOTE }, onFailure, beforeProbe)
     }
 
     internal fun reensureP2p(session: HostSession, deviceId: String): HostEndpoint? =
         ensureP2p(session.hostId, session.p2p, session.tlsCertSha256, deviceId)
 
-    private fun ensureP2p(hostId: String, descriptor: P2pDescriptor?, pin: String?, deviceId: String): HostEndpoint? {
-        if (descriptor == null || pin == null) return null
-        val resolver = resolver(pin)
-        return p2pTunnel?.ensureStarted(descriptor, deviceId) { resolver.verifies(hostId, it) }
+    private fun ensureP2p(hostId: String, descriptor: P2pDescriptor?, pin: String?, deviceId: String,
+                          onFailure: (ProbeFailure) -> Unit = {}): HostEndpoint? {
+        if (descriptor == null) return null
+        var lastFailure = ProbeFailure(null, "未连通")
+        if (pin != null) {
+            val resolver = resolver(hostId, pin)
+            p2pTunnel?.ensureStarted(descriptor, deviceId) { endpoint ->
+                resolver.find(hostId, listOf(endpoint), { lastFailure = it }) != null
+            }?.let { return it }
+        }
+        onFailure(lastFailure)
+        return null
     }
 
     private fun requireVerified(s: HostSession) {
-        if (!resolver(s.tlsCertSha256).verifies(s.hostId, s.activeEndpoint)) throw IOException("无法验证已配对的 PC Hub")
+        if (!recentlyVerified(s) && !resolver(s.hostId, s.tlsCertSha256).verifies(s.hostId, s.activeEndpoint)) {
+            throw IOException("无法验证已配对的 PC Hub")
+        }
     }
 
     private fun request(s: HostSession, path: String, payload: JsonObject? = null,
@@ -280,7 +324,15 @@ class CompanionClient internal constructor(
 
     internal fun updateDownload(s: HostSession): Call {
         requireVerified(s)
-        return transport(s.activeEndpoint, s.tlsCertSha256).newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build().newCall(
+        val client = transport(s.activeEndpoint, s.tlsCertSha256).newBuilder().callTimeout(0, TimeUnit.MILLISECONDS)
+            .apply {
+                interceptors().add(0) { chain ->
+                    invalidateOnFailure(s.activeEndpoint) {
+                        chain.proceed(chain.request()).also { if (!it.isSuccessful) forget(s.activeEndpoint) }
+                    }
+                }
+            }.build()
+        return client.newCall(
             Request.Builder().url(s.activeEndpoint.origin + HUB_APK_PATH)
                 .header("Authorization", "Bearer ${s.deviceToken}").build()
         )
@@ -288,15 +340,25 @@ class CompanionClient internal constructor(
 
     override fun claim(qr: PairQr, deviceId: String, name: String, model: String): HostSession {
         fun requireFresh() {
-            if (System.currentTimeMillis() >= qr.expiresAt) throw HubFailure(401, "请刷新配对码。")
+            if (qr.expiresAt <= System.currentTimeMillis() - QrPairParser.CLOCK_SKEW_MS) {
+                throw HubFailure(401, "配对码已过期，请在电脑上刷新。")
+            }
         }
-        val endpoint = resolve(qr.hostId, qr.endpoints, qr.tlsCertSha256, qr.p2p, deviceId, ::requireFresh)
-            ?: throw HubFailure(0, "未找到对应电脑。请检查网络和 PC Hub。")
+        val failures = mutableListOf<ProbeFailure>()
+        val endpoint = resolve(qr.hostId, qr.endpoints, qr.tlsCertSha256, qr.p2p, deviceId,
+            failures::add, ::requireFresh) ?: throw HubFailure(0,
+            "无法连接电脑（${failures.joinToString("；") { it.summary() }}）。请确认电脑和手机在同一 Wi-Fi，检查防火墙或组网状态后重试。")
         return try {
             requireFresh()
             claimAt(endpoint, qr, deviceId, name, model)
         } catch (e: Exception) {
+            forget(endpoint)
             if (endpoint.kind == EndpointKind.P2P) p2pTunnel?.stop()
+            // The Hub may already have consumed this one-time code. Never replay the POST.
+            if (e is IOException && e !is HubFailure) {
+                val detail = ProbeFailure(endpoint, connectionReason(e)).summary()
+                throw HubFailure(0, "提交配对码失败（$detail）。请检查网络，在电脑上刷新配对码后重试。")
+            }
             throw e
         }
     }

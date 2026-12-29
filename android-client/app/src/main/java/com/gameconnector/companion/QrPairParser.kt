@@ -31,6 +31,7 @@ internal fun JsonObject.flag(key: String) = get(key).asJsonPrimitive.run {
 }
 
 object QrPairParser {
+    internal const val CLOCK_SKEW_MS = 300_000L
     private const val PREFIX = "gc://pair?d="
     private val hostPattern = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
     internal val token = Regex("[a-f0-9]{64}")
@@ -134,8 +135,8 @@ object QrPairParser {
         } catch (_: Exception) {
             throw IllegalArgumentException("配对码无效。请扫描 PC Hub 的配对二维码。")
         }
-        require(qr.expiresAt > now) { "配对码已过期，请在电脑上刷新。" }
-        require(qr.expiresAt <= now + 120_000) { "有效期异常，请检查手机与电脑时间。" }
+        require(qr.expiresAt > now - CLOCK_SKEW_MS) { "配对码已过期，请在电脑上刷新。" }
+        require(qr.expiresAt <= now + 120_000L + CLOCK_SKEW_MS) { "有效期异常，请检查手机与电脑时间。" }
         return qr
     }
 }

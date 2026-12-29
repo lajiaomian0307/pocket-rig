@@ -36,6 +36,8 @@ import kotlin.math.min
 class QrScannerActivity : AppCompatActivity() {
     private lateinit var camera: DecoratedBarcodeView
     private lateinit var hint: TextView
+    private var torchButton: MaterialButton? = null
+    private var torchOn = false
     private var editing = false
     private var done = false
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -99,7 +101,7 @@ class QrScannerActivity : AppCompatActivity() {
         }
         camera = DecoratedBarcodeView(this)
         val dm = resources.displayMetrics
-        val box = (min(dm.widthPixels, dm.heightPixels) * 0.74f).toInt().coerceAtLeast(300)
+        val box = (min(dm.widthPixels, dm.heightPixels) * 0.82f).toInt().coerceAtLeast(300)
         camera.barcodeView.framingRectSize = Size(box, box)
         camera.barcodeView.cameraSettings = CameraSettings().apply {
             isAutoFocusEnabled = true
@@ -111,7 +113,7 @@ class QrScannerActivity : AppCompatActivity() {
             listOf(BarcodeFormat.QR_CODE),
             mapOf(DecodeHintType.TRY_HARDER to true),
             null,
-            2
+            0
         )
         camera.setStatusText("保持 20~35cm 距离自动对焦 · 零打字自动配对")
         camera.decodeContinuous { result -> if (!editing && !done) accept(result.text) }
@@ -139,7 +141,23 @@ class QrScannerActivity : AppCompatActivity() {
             installPressScale()
             setOnClickListener { paste() }
         }
-        root.addView(pasteButton, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val actions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        actions.addView(pasteButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
+            val button = MaterialButton(this).apply {
+                text = "开启补光"
+                isEnabled = allowed()
+                minHeight = dp(52)
+                cornerRadius = dp(16)
+                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+                setTextColor(ConnectorDesign.BG_OBSIDIAN)
+                installPressScale()
+                setOnClickListener { setTorch(!torchOn) }
+            }
+            torchButton = button
+            actions.addView(button, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        }
+        root.addView(actions, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         setContentView(root)
         SafeAreaInsetsHelper.applyEdgeToEdge(this, root, pad, dp(14), pad, dp(18))
@@ -147,16 +165,31 @@ class QrScannerActivity : AppCompatActivity() {
     }
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun setTorch(on: Boolean) {
+        if (on == torchOn) return
+        if (on) camera.setTorchOn() else camera.setTorchOff()
+        torchOn = on
+        torchButton?.text = if (on) "关闭补光" else "开启补光"
+    }
+    private fun pauseCamera() {
+        setTorch(false)
+        camera.pause()
+    }
     private fun resumeCamera() {
+        torchButton?.isEnabled = allowed()
         if (allowed() && !editing && !done && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
             camera.resume()
     }
-    override fun onResume() { super.onResume(); if (allowed() && !editing && !done) camera.resume() }
-    override fun onPause() { camera.pause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        torchButton?.isEnabled = allowed()
+        if (allowed() && !editing && !done) camera.resume()
+    }
+    override fun onPause() { pauseCamera(); super.onPause() }
 
     private fun paste() {
         editing = true
-        camera.pause()
+        pauseCamera()
         val field = EditText(this).apply {
             hint = "gc://pair?d=… 或 JSON"
             isSaveEnabled = false
@@ -181,6 +214,7 @@ class QrScannerActivity : AppCompatActivity() {
             setResult(RESULT_OK, Intent().putExtra("pair", raw))
             finish()
         } catch (e: IllegalArgumentException) {
+            if (hint.text.toString() == e.message) return
             hint.setTextColor(ConnectorDesign.DANGER_RED)
             hint.text = e.message
         }

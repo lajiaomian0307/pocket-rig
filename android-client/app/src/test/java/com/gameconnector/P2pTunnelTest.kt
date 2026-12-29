@@ -26,6 +26,19 @@ class P2pTunnelTest {
         if (File.separatorChar == '\\') "java.exe" else "java"
     )
 
+    @Test fun readinessUsesP2pProbeTimeoutAndRetriesUntilHostMatches() {
+        val tunnel = EmbeddedP2pTunnel(executable, { Child() }, { 19528 }, 2000, 1)
+        val timeouts = mutableListOf<Long>()
+        val resolver = EndpointResolver { _, timeout ->
+            timeouts.add(timeout)
+            if (timeouts.size == 1) "different" else hostId
+        }
+        val ready = tunnel.ensureStarted(descriptor, "phone") { resolver.verifies(hostId, it) }
+        assertEquals(HostEndpoint.p2p(), ready)
+        assertEquals(listOf(2500L, 2500L), timeouts)
+        tunnel.stop()
+    }
+
     @Test fun descriptorRoundTripsAndRejectsMalformedFieldsWithoutLeakingCredentials() {
         val json = descriptor.toJson()
         assertEquals(descriptor, P2pDescriptor.fromJson(json))

@@ -11,6 +11,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 
 class EndpointResolverTest {
     private val lan = session().activeEndpoint
@@ -23,11 +24,11 @@ class EndpointResolverTest {
         val visits = mutableListOf<Pair<HostEndpoint, Long>>()
         val resolver = EndpointResolver { endpoint, timeout -> visits.add(endpoint to timeout); hostId }
         assertEquals(remote, resolver.resolve(host))
-        assertEquals(listOf(remote to 4000L), visits)
+        assertEquals(listOf(remote to 5000L), visits)
     }
 
     @Test fun probesLanThenVpnThenRemoteAndRejectsWrongHost() {
-        val host = HostSession(hostId, "PC", listOf(custom, remote, vpn, lan), custom, secret)
+        val host = HostSession(hostId, "PC", listOf(remote, vpn, lan), lan, secret)
         val visits = mutableListOf<Pair<HostEndpoint, Long>>()
         val resolver = EndpointResolver { endpoint, timeout ->
             visits.add(endpoint to timeout)
@@ -38,26 +39,29 @@ class EndpointResolverTest {
             }
         }
         assertEquals(remote, resolver.resolve(host))
-        assertEquals(listOf(custom to 4000L, lan to 1500L, vpn to 2500L, remote to 4000L), visits)
+        assertEquals(listOf(lan to 2000L, vpn to 4500L, remote to 5000L), visits)
         assertThrows(IOException::class.java) { EndpointResolver { _, _ -> "wrong" }.resolve(host) }
     }
 
     @Test fun failoverChecksHealthBeforeSyncKeepsCustomAndHonorsTheAdvertisedHttpsPort() {
         val host = HostSession(hostId, "PC", listOf(lan, remote), lan, secret, "uuid", custom)
-        val requests = mutableListOf<Request>()
+        val requests = CopyOnWriteArrayList<Request>()
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
             when (request.url.encodedPath) {
-                "/api/v1/health" -> reply(request, """{"status":"ok","hostId":"${if (request.url.host == ip) "different" else hostId}"}""")
+                "/api/v1/health" -> reply(request, """{"status":"ok","hostId":"${if (request.url.host == remote.address) hostId else "different"}"}""")
                 "/api/v1/network/endpoints" -> reply(request, """{"hostId":"$hostId","hostName":"PC","endpoints":[${vpn.toJson()}]}""")
                 else -> throw AssertionError(request.url.encodedPath)
             }
         }.build()
         val updated = CompanionClient(transport).connect(host)
-        assertEquals(listOf("http", "https", "https"), requests.map { it.url.scheme })
-        assertEquals(listOf(ip, remote.address, remote.address), requests.map { it.url.host })
-        assertEquals(listOf(null, null, "Bearer $secret"), requests.map { it.header("Authorization") })
+        assertEquals(ip, requests.first().url.host)
+        assertTrue(requests.filter { it.url.encodedPath.endsWith("/health") }.all { it.header("Authorization") == null })
+        val sync = requests.single { it.header("Authorization") != null }
+        assertEquals("https", sync.url.scheme)
+        assertEquals(remote.address, sync.url.host)
+        assertEquals("Bearer $secret", sync.header("Authorization"))
         assertEquals(remote.address, updated.ip)
         assertEquals(remote.companionPort, updated.port)
         assertEquals(remote.apolloPort, updated.apolloPort)

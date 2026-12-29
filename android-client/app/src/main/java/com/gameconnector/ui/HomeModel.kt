@@ -48,17 +48,23 @@ internal sealed interface UpdateUi {
     data class Ready(val file: File) : UpdateUi
 }
 
-class HomeModel(private val app: Application) : AndroidViewModel(app) {
-    private val api = CompanionClient(p2pTunnel = EmbeddedP2pTunnel.shared(app))
+class HomeModel internal constructor(
+    private val app: Application,
+    private val api: CompanionClient,
+    private val sessions: Sessions,
+    apollo: ApolloPairing? = null,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, CompanionClient(p2pTunnel = EmbeddedP2pTunnel.shared(app)),
+        DeviceCredentialStore(app))
+
     private val deviceId by lazy { IdentityManager(app).uniqueId }
-    private val sessions = DeviceCredentialStore(app)
     private val artemis = ArtemisBridge(app)
     private val name = runCatching { Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
         ?.takeIf { it.isNotBlank() }?.take(90) ?: Build.MODEL
     private val apolloName = sanitizeApolloDeviceName(name).let {
         if (it == "GamePhone") sanitizeApolloDeviceName(Build.MODEL) else it
     }
-    private val pairing = AutoPairCoordinator(api, sessions, artemis, name, apolloName)
+    private val pairing = AutoPairCoordinator(api, sessions, apollo ?: artemis, name, apolloName)
     private val profiles = PerGameProfileStore(app)
     val device = DeviceCapabilities.detect(app)
     private val state = MutableStateFlow(HomeState(performance = StreamPerformanceConfig.read(app)))
@@ -67,7 +73,9 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
     val intents = launches.receiveAsFlow()
     private val conflicts = Channel<LayoutRepository>(Channel.BUFFERED)
     val layoutConflicts = conflicts.receiveAsFlow()
+    private enum class Operation { NORMAL, CLAIM }
     private var operation: Job? = null
+    private var operationKind = Operation.NORMAL
     private var offlineRetryAt = 0L
     private val updater = AppUpdater.create(app, api)
     private val updateState = MutableStateFlow<UpdateUi>(UpdateUi.Hidden)
@@ -80,15 +88,20 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    private fun runJob(text: String, task: suspend () -> Unit) {
-        if (operation?.isActive == true) return
-        state.update { it.copy(progress = text, notice = "") }
+    private fun runJob(text: String, kind: Operation = Operation.NORMAL, task: suspend () -> Unit) {
+        val previous = operation?.takeIf { it.isActive }
+        if (previous != null && (kind != Operation.CLAIM || operationKind == Operation.CLAIM)) return
+        operationKind = kind
         operation = viewModelScope.launch(Dispatchers.IO) {
+            // The previous job's finally block must finish before publishing new progress.
+            previous?.cancelAndJoin()
+            state.update { it.copy(progress = text, notice = "") }
             try {
                 task()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 val notice = when (e) {
                     is HubFailure -> e.message
                     is java.security.GeneralSecurityException -> "无法解密设备授权，请重新扫码。"
@@ -114,12 +127,12 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         state.update { it.copy(progress = label) }
     }
 
-    fun claim(raw: String) = runJob("正在验证配对码…") {
+    fun claim(raw: String) = runJob("正在验证配对码…", Operation.CLAIM) {
         val qr = try { QrPairParser.parse(raw) } catch (e: IllegalArgumentException) {
             throw HubFailure(400, e.message.orEmpty())
         }
         val result = pairing.claim(qr, deviceId, Build.MODEL, ::stage)
-        load(result.session, result.warning)
+        load(result.session, result.warning, alreadyConnected = true)
     }
 
     fun retry() = runJob("正在绑定串流引擎…") {
@@ -139,13 +152,13 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun connect(host: HostSession): HostSession {
-        val connected = api.connect(host, deviceId)
+    private suspend fun connect(host: HostSession): HostSession {
+        val connected = runInterruptible { api.connect(host, deviceId) }
         if (connected !== host) sessions.save(connected)
         return connected
     }
 
-    private suspend fun load(host: HostSession, warning: String?) {
+    private suspend fun load(host: HostSession, warning: String?, alreadyConnected: Boolean = false) {
         state.update {
             HomeState(
                 host = host,
@@ -154,11 +167,11 @@ class HomeModel(private val app: Application) : AndroidViewModel(app) {
                 progress = "正在读取游戏库…",
             )
         }
-        val resolved = connect(host)
-        val games = api.games(resolved).sortedByDescending { it.lastPlayedAt ?: 0L }
+        val resolved = if (alreadyConnected) host else connect(host)
+        val games = runInterruptible { api.games(resolved) }.sortedByDescending { it.lastPlayedAt ?: 0L }
         state.update { it.copy(host = resolved, connected = true, games = games, notice = warning.orEmpty()) }
         withContext(Dispatchers.Main.immediate) { checkUpdates(manual = false) }
-        val checks = runCatching { api.doctor(resolved) }.getOrDefault(emptyList())
+        val checks = runInterruptible { runCatching { api.doctor(resolved) }.getOrDefault(emptyList()) }
         state.update { it.copy(checks = checks) }
     }
 

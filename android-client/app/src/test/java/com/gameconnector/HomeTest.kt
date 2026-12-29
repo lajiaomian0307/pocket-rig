@@ -2,6 +2,7 @@ package com.gameconnector
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
@@ -13,21 +14,28 @@ import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.gameconnector.companion.QrScannerActivity
+import com.gameconnector.companion.*
 import com.gameconnector.display.DisplayAspectMode
 import com.gameconnector.display.QualityPreset
 import com.gameconnector.display.StreamProfile
 import com.gameconnector.hud.PerformanceHud
 import com.gameconnector.ui.HomeActivity
+import com.gameconnector.ui.HomeModel
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.shadows.ShadowMoonBridge
+import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.net.SocketTimeoutException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], shadows = [ShadowMoonBridge::class])
@@ -55,10 +63,66 @@ class HomeTest {
         }
     }
 
+    @Test fun scanPreemptsBlockedStartupRefreshAndLoadsClaimedHostExactlyOnce() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("gc.updates", 0).edit().putLong("checkedAt", System.currentTimeMillis()).commit()
+        val old = "192.168.1.99"
+        val store = object : Sessions {
+            private var host = HostSession(hostId, "Old", old, 19527, 47989, secret)
+            override fun read() = host
+            override fun save(s: HostSession) { host = s }
+        }
+        val probing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val paths = CopyOnWriteArrayList<String>()
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == old) {
+                probing.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                throw SocketTimeoutException()
+            }
+            val path = request.url.encodedPath.removePrefix("/api/v1/")
+            paths.add(path)
+            reply(request, when (path) {
+                "health" -> """{"status":"ok","hostId":"$hostId"}"""
+                "pair/claim" -> """{"deviceToken":"$secret","hostInfo":{"hostId":"$hostId","hostName":"PC",
+                    "ips":["$ip"],"companionPort":19527},"apolloHost":{"ips":["$ip"],"apolloHttpPort":47989}}"""
+                "games" -> """[{"id":"game","name":"Test","apolloAppName":"Test","useVirtualDisplay":false}]"""
+                "doctor" -> """{"checks":[{"id":"ok","status":"ok","summary":"OK"}]}"""
+                else -> error("Unexpected request $path")
+            })
+        }.build())
+        val model = HomeModel(app, client, store, ApolloPairing { _, _ -> "bound" })
+        try {
+            assertTrue(probing.await(5, TimeUnit.SECONDS))
+            val raw = payload(System.currentTimeMillis() + 90_000)
+            model.claim(raw)
+            model.claim(raw)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (model.ui.value.checks.isEmpty() && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertEquals(listOf("health", "pair/claim", "games", "doctor"), paths)
+            assertEquals("bound", store.read().apolloId)
+            val state = model.ui.value
+            assertTrue(state.connected)
+            assertEquals(ip, state.host?.ip)
+            assertEquals("game", state.games.single().id)
+            assertEquals("ok", state.checks.single().id)
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun scannerOffersPasteWithoutCameraPermission() {
+        shadowOf(RuntimeEnvironment.getApplication().packageManager)
+            .setSystemFeature(PackageManager.FEATURE_CAMERA_FLASH, false)
         val controller = Robolectric.buildActivity(QrScannerActivity::class.java).setup()
         val activity = controller.get()
         val root = activity.findViewById<View>(android.R.id.content)
+        assertFalse(root.descendants().filterIsInstance<TextView>().any { it.text.contains("补光") })
         root.descendants().filterIsInstance<TextView>().first { it.text.contains("手动粘贴") }.performClick()
         val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         val edit = dialog.window!!.decorView.descendants().filterIsInstance<EditText>().first()
@@ -68,6 +132,21 @@ class HomeTest {
         assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
         assertTrue(activity.isFinishing)
         controller.pause().stop().destroy()
+    }
+
+    @Test fun scannerResetsFlashControlOnPause() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_FLASH, true)
+        shadowOf(app).grantPermissions(android.Manifest.permission.CAMERA)
+        val controller = Robolectric.buildActivity(QrScannerActivity::class.java).setup()
+        val root = controller.get().findViewById<View>(android.R.id.content)
+        val button = root.descendants().filterIsInstance<TextView>().single { it.text == "开启补光" }
+        assertTrue(button.isEnabled)
+        button.performClick()
+        assertEquals("关闭补光", button.text.toString())
+        controller.pause()
+        assertEquals("开启补光", button.text.toString())
+        controller.stop().destroy()
     }
 
     @Test fun mainActivityAppliesEdgeToEdgeInsetsAndPersistsQualityAndAspectChoices() {

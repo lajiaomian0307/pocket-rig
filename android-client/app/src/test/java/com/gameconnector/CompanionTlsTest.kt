@@ -70,10 +70,8 @@ class CompanionTlsTest {
             assertEquals(descriptor, paired.p2p)
             assertNull(server.takeRequest().getHeader("Authorization"))
             assertEquals("/api/v1/pair/claim", server.takeRequest().path)
-            server.health()
             repeat(3) { server.enqueue(MockResponse().setBody("""{"ok":true,"serverTimeMs":1}""")) }
             assertTrue(client.ping(paired).medianMs > 0)
-            assertNull(server.takeRequest().getHeader("Authorization"))
             repeat(3) {
                 val request = server.takeRequest()
                 assertEquals("/api/v1/network/ping", request.path)
@@ -81,7 +79,7 @@ class CompanionTlsTest {
             }
             val wrong = QrPairParser.parse(raw.replace(pin, "00".repeat(32)))
             assertThrows(IOException::class.java) { client.claim(wrong, "phone", "Phone", "Test") }
-            assertEquals(6, server.requestCount)
+            assertEquals(5, server.requestCount)
         }
     }
 
@@ -95,7 +93,6 @@ class CompanionTlsTest {
             server.enqueue(MockResponse().setBody("""{"deviceToken":"$secret",
                 "hostInfo":{"hostId":"$hostId","hostName":"PC","companionPort":19527,"endpoints":[$route],"tlsCertSha256":"$pin"},
                 "apolloHost":{"apolloHttpPort":47989,"endpoints":[$route]}}"""))
-            server.health()
             server.enqueue(MockResponse().setBody("[]"))
             val client = CompanionClient(transport)
             val paired = client.claim(qr, "phone", "Phone", "Test")
@@ -104,7 +101,6 @@ class CompanionTlsTest {
             assertTrue(client.games(paired).isEmpty())
             assertNull(server.takeRequest().getHeader("Authorization"))
             assertTrue(server.takeRequest().body.readUtf8().contains(token))
-            assertNull(server.takeRequest().getHeader("Authorization"))
             assertEquals("Bearer $secret", server.takeRequest().getHeader("Authorization"))
         }
     }

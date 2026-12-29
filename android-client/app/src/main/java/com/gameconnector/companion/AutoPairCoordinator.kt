@@ -45,8 +45,10 @@ class AutoPairCoordinator(
             session.bound(uuid.also { require(it.isNotBlank()) })
         } catch (e: Exception) {
             stage(Stage.RETRY)
+            val endpoint = session.activeEndpoint
             val message = (e as? HubFailure)?.message
-                ?: "请在电脑上安装并启动 Apollo，完成初始化并在 PC Hub 绑定管理员账号，然后重试。"
+                ?: "连接 Apollo ${endpoint.address}:${endpoint.apolloPort} 失败（${connectionReason(e)}）。" +
+                    "请在电脑上启动 Apollo，检查端口、防火墙和 PC Hub 中的管理员绑定后重试。"
             return Result(session, "PC Hub 已配对。$message")
         }
         sessions.save(bound)

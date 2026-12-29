@@ -64,9 +64,17 @@ class QrPairParserTest {
             assertFalse(qr.toString().contains(token))
         }
     }
-    @Test fun rejectsExpirationBoundaryAndFutureClock() {
-        listOf(99L, 120100L, 120101L).forEach { reject(json, it) }
-        assertEquals(token, QrPairParser.parse(json, 120099).pairToken)
+    @Test fun toleratesClockSkewAroundTheHubLifetimeButStillRejectsOutliers() {
+        val now = 1_000_000L
+        for (offset in listOf(30_000L, 180_000L, -180_000L, 0L, -299_999L, 420_000L)) {
+            assertEquals(token, QrPairParser.parse(payload(now + offset), now).pairToken)
+        }
+        for (offset in listOf(-360_000L, -300_000L, 420_001L, 480_000L)) {
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                QrPairParser.parse(payload(now + offset), now)
+            }
+            assertTrue(error.message!!.contains(if (offset < 0) "过期" else "有效期异常"))
+        }
     }
     @Test fun rejectsMalformedAndAmbiguousAddresses() {
         listOf("127.0.0.1", "10.0.0.256", "192.168.00.5", "169.254.4.2", "10.0.0.1@remote",
@@ -172,6 +180,21 @@ class AutoPairCoordinatorTest {
         unavailable = false
         assertNull(coordinator.retry(saved!!).warning)
         assertEquals(1, claims)
+    }
+    @Test fun apolloFailuresIdentifyThePortWithoutEchoingExceptionDetails() {
+        val detail = "$token $secret ${descriptor.networkSecret} 0048"
+        for ((failure, reason) in listOf(
+            java.net.SocketTimeoutException(detail) to "超时",
+            java.net.ConnectException(detail) to "被拒绝",
+            java.io.IOException(detail) to "网络",
+        )) {
+            val result = AutoPairCoordinator(api, store, ApolloPairing { _, _ -> throw failure }, "GT8")
+                .retry(session())
+            val warning = requireNotNull(result.warning)
+            assertTrue(warning.startsWith("PC Hub 已配对。连接 Apollo $ip:47989 失败"))
+            assertTrue(warning.contains(reason))
+            assertFalse(detail.split(" ").any(warning::contains))
+        }
     }
     @Test fun pinRejectionDoesNotInvalidateHubSession() {
         pinFailure = true

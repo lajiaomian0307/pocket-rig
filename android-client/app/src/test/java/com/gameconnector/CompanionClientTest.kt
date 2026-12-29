@@ -11,6 +11,13 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLHandshakeException
 
 internal class TestTunnel(private val local: HostEndpoint = HostEndpoint.p2p()) : P2pTunnel {
     val starts = mutableListOf<Pair<P2pDescriptor, String>>()
@@ -52,6 +59,168 @@ class CompanionClientTest {
         respond("""{"status":"ok","hostId":"$hostId"}""")
     }
     private fun claim() = api.claim(qr, "phone", "客厅手机", "GT8")
+
+    @Test fun hubDecidesExpiryInsideSkewWindowAndVeryOldCodesNeverLeaveThePhone() {
+        val now = System.currentTimeMillis()
+        health()
+        respond(secret, 401)
+        val skewed = QrPairParser.parse(payload(now - 180_000), now - 190_000)
+        val failure = assertThrows(HubFailure::class.java) { api.claim(skewed, "phone", "Phone", "GT8") }
+        assertEquals(401, failure.code)
+        assertTrue(failure.message!!.contains("已使用"))
+        assertEquals(2, server.requestCount)
+        val old = QrPairParser.parse(payload(now - 360_000), now - 370_000)
+        assertEquals(401, assertThrows(HubFailure::class.java) { api.claim(old, "phone", "Phone", "GT8") }.code)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun fastLanAddressWinsWhileFirstProbeIsStillBlocked() {
+        val slow = session().activeEndpoint
+        val fast = slow.copy(address = "192.168.1.5")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val timedOut = AtomicBoolean()
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.url.host == ip) {
+                assertNull(req.header("Authorization"))
+                entered.countDown()
+                if (!release.await(4, TimeUnit.SECONDS)) timedOut.set(true)
+                throw SocketTimeoutException()
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            if (req.url.encodedPath.endsWith("/health")) reply(req, """{"status":"ok","hostId":"$hostId"}""")
+            else reply(req, """{"hostId":"$hostId","endpoints":[]}""")
+        }.build())
+        try {
+            val host = HostSession(hostId, "PC", listOf(slow, fast), slow, secret)
+            assertEquals(fast, client.connect(host).activeEndpoint)
+            assertFalse("resolver waited for dead interface", timedOut.get())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun failedClaimReportsOnlyEndpointLabelsAndSafeReasons() {
+        val detail = "$token $secret ${descriptor.networkSecret}"
+        val lan = session().activeEndpoint
+        val vpn = HostEndpoint("100.64.1.1", 19527, 47989, "http", EndpointKind.VPN)
+        val dns = HostEndpoint("missing.example", 443, 47989, "https", EndpointKind.REMOTE)
+        val tls = dns.copy(address = "untrusted.example")
+        val wrong = lan.copy(address = "192.168.1.5")
+        val qr = PairQr(hostId, "PC", listOf(ip), 19527, 47989, token, this.qr.expiresAt,
+            listOf(lan, vpn, dns, tls, wrong), "cc".repeat(32), descriptor)
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            assertEquals("/api/v1/health", req.url.encodedPath)
+            assertNull(req.header("Authorization"))
+            when (req.url.host) {
+                ip -> throw SocketTimeoutException(detail)
+                vpn.address -> throw ConnectException(detail)
+                dns.address -> throw UnknownHostException(detail)
+                tls.address -> throw SSLHandshakeException(detail)
+                else -> reply(req, """{"status":"ok","hostId":"$secret"}""")
+            }
+        }.build(), TestTunnel())
+        val error = assertThrows(HubFailure::class.java) { client.claim(qr, "id", "Phone", "GT8") }
+        assertEquals(0, error.code)
+        val message = requireNotNull(error.message)
+        for (part in listOf("局域网 $ip:19527 超时", "VPN 100.64.1.1:19527 连接被拒绝",
+            "missing.example:443 无法解析地址", "untrusted.example:443 TLS 证书不匹配",
+            "192.168.1.5:19527 主机不匹配", "内置 P2P 未连通", "防火墙")) {
+            assertTrue(part, message.contains(part))
+        }
+        assertFalse(detail.split(" ").any(message::contains))
+    }
+
+    @Test fun interruptedClaimPostIsDiagnosedAndNeverReplayed() {
+        val paths = mutableListOf<String>()
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            paths.add(request.url.encodedPath)
+            if (request.url.encodedPath.endsWith("/health")) {
+                reply(request, """{"status":"ok","hostId":"$hostId"}""")
+            } else throw SocketTimeoutException("$token ${descriptor.networkSecret}")
+        }.build())
+        val error = assertThrows(HubFailure::class.java) { client.claim(qr, "id", "Phone", "GT8") }
+        assertEquals(0, error.code)
+        assertEquals("提交配对码失败（局域网 $ip:19527 超时）。请检查网络，在电脑上刷新配对码后重试。", error.message)
+        assertEquals(listOf("/api/v1/health", "/api/v1/pair/claim"), paths)
+    }
+
+    @Test fun verificationLifetimeStartsAtHealthAndFailuresImmediatelyRequireReverification() {
+        var now = 0L
+        var probes = 0
+        var status = 200
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            when (request.url.encodedPath) {
+                "/api/v1/health" -> {
+                    probes++
+                    assertNull(request.header("Authorization"))
+                    reply(request, """{"status":"ok","hostId":"$hostId"}""")
+                }
+                "/api/v1/pair/claim" -> reply(request, """{"deviceToken":"$secret",
+                    "hostInfo":{"hostId":"$hostId","hostName":"PC","ips":["$ip"],"companionPort":19527},
+                    "apolloHost":{"ips":["$ip"],"apolloHttpPort":47989}}""")
+                "/api/v1/network/endpoints" -> reply(request, """{"hostId":"$hostId","endpoints":[]}""")
+                "/api/v1/games" -> {
+                    assertEquals("Bearer $secret", request.header("Authorization"))
+                    if (status == 0) throw IOException()
+                    reply(request, "[]", status)
+                }
+                else -> error("Unexpected path")
+            }
+        }.build()
+        val client = CompanionClient(http, null, null, nanoTime = { now })
+        val paired = client.claim(qr, "id", "Phone", "GT8")
+        client.games(paired)
+        now = TimeUnit.SECONDS.toNanos(20) - 1
+        client.games(paired)
+        assertEquals(1, probes)
+        now++
+        client.games(paired)
+        assertEquals(2, probes)
+        val connected = client.connect(paired)
+        client.games(connected)
+        assertEquals(3, probes)
+        for (code in listOf(0, 401, 403, 500)) {
+            val before = probes
+            status = code
+            assertThrows(IOException::class.java) { client.games(connected) }
+            status = 200
+            client.games(connected)
+            assertEquals(before + 1, probes)
+        }
+    }
+
+    @Test fun cachedIdentityNeverTransfersToAnotherHostOriginOrPin() {
+        var probes = 0
+        var authorized = 0
+        val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.header("Authorization") == null) {
+                probes++
+                reply(request, """{"status":"ok","hostId":"$hostId"}""")
+            } else {
+                authorized++
+                reply(request, "[]")
+            }
+        }.build())
+        val lan = session().activeEndpoint
+        client.games(session())
+        client.games(session().bound("apollo"))
+        assertEquals(1, probes)
+        val other = lan.copy(companionPort = 19528)
+        client.games(HostSession(hostId, "PC", listOf(other), other, secret))
+        client.games(HostSession(hostId, "PC", listOf(lan), lan, secret, tlsCertSha256 = "ab".repeat(32)))
+        assertEquals(3, probes)
+        assertThrows(IOException::class.java) {
+            client.games(HostSession("another", "PC", listOf(lan), lan, secret, tlsCertSha256 = "ab".repeat(32)))
+        }
+        assertEquals(4, probes)
+        assertEquals(4, authorized)
+    }
 
     @Test fun failsOverInPriorityOrderAndResyncsRotatedRoomOnReturningToLan() {
         val lan = session().activeEndpoint
