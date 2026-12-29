@@ -2,8 +2,8 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Release-v20.5.1%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.5.1)
-[![Tests](https://img.shields.io/badge/Tests-377%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.6.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.6.0)
+[![Tests](https://img.shields.io/badge/Tests-419%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
 **PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 内置免配置 EasyTier P2P 穿透内核 + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、内置 5G P2P 穿透（无 TUN 不占 VPN 槽位）、异地组网 VPN 或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
@@ -28,7 +28,8 @@
 - **144Hz 零分配虚拟手柄工作室**：自由拖拽布局编辑、云同步、宏按键、连发/锁定切换与抽屉内实时透明度滑条。
 
 ### 4. 内置免配置 5G P2P 穿透 & 任意网络直连 & 在线自升级（OTA）
-- **内置无 TUN 5G P2P 穿透（V11）**（[p2p.ts](pc-hub/backend/src/network/p2p.ts)、[EmbeddedP2pTunnel.kt](android-client/app/src/main/java/com/gameconnector/companion/EmbeddedP2pTunnel.kt)、[V11_BUILTIN_P2P_PLAN.md](docs/V11_BUILTIN_P2P_PLAN.md)）：PC 端与 Android 端直接内嵌 EasyTier `v2.7.2` 用户态核心（`--no-tun --use-smoltcp`，免装虚拟网卡、不占用手机 Android `VpnService` 槽位）；自动生成每台电脑专属随机房间与 256-bit 密钥并支持一键轮换，内置默认拒绝子网 Forward ACL（硬拦截 `47990`/`19527`），隧道内继续强制自签名 TLS 证书 SHA-256 固定。
+- **内置无 TUN 全网必通 5G P2P 穿透（V11–V13）**（[p2p.ts](pc-hub/backend/src/network/p2p.ts)、[EmbeddedP2pTunnel.kt](android-client/app/src/main/java/com/gameconnector/companion/EmbeddedP2pTunnel.kt)、[NetworkMonitor.kt](android-client/app/src/main/java/com/gameconnector/companion/NetworkMonitor.kt)、[V13_ANY_NETWORK_PLAN.md](docs/V13_ANY_NETWORK_PLAN.md)）：PC 端与 Android 端直接内嵌 EasyTier `v2.7.2` 用户态核心（`--no-tun --use-smoltcp`，免装虚拟网卡、不占用手机 Android `VpnService` 槽位）；支持最多 **8 个多主机多协议中继池**（内置双主机 UDP/TCP/WS 默认池 + `wss://域名:443/路径` 严苛防火墙穿墙 + 本机防 SSRF 测速排序）、**IPv4/IPv6 双栈双向打洞**、**Wi-Fi ↔ 5G 切网防抖自动重连**，以及实时 `5G 直连 / IPv6 直连 / 5G 中继` 链路识别与中继安全码率收敛；每台电脑独立 256-bit 随机房间密钥 + 默认拒绝子网 Forward ACL（硬拦截 `47990`/`19527`）+ 隧道内 TLS 证书固定。
+- **连接后智能画质推荐与弱网预警（[StreamNetworkAdvisor.kt](android-client/app/src/main/java/com/gameconnector/display/StreamNetworkAdvisor.kt)）**：连上电脑后综合当前链路（直连/中继、延迟、抖动、丢包率）与手机硬件上限自动评定四档可玩性（`网络极佳 / 网络良好 / 网络受限 / 网络过差`），首页卡片直接给出推荐分辨率/帧率/码率/帧同步/编码并支持 **「一键应用推荐」**；若网络过差暂不支持正常游玩，首页标红预警并在开玩前弹出确认拦截（支持「按最低兼容设置临时尝试 / 仍按当前设置进入 / 取消」）。
 - **多地址自动故障切换**（[remote.ts](pc-hub/backend/src/network/remote.ts)、[EndpointResolver.kt](android-client/app/src/main/java/com/gameconnector/companion/EndpointResolver.kt)）：保留严格绑定安全模型（120 秒一次性配对码 + Android Keystore AES-256-GCM 令牌 + Apollo 证书 + 按 IP 滑动窗口 `429` 限流），支持 **局域网 → 异地组网 VPN → 内置 5G P2P 穿透 → 公网/DDNS** 无感切换，在家连 Wi-Fi 自动停掉 P2P 隧道省电，切 5G 自动拉起隧道并收敛码率防卡顿。
 - **双源安全自升级**（[updates/index.ts](pc-hub/backend/src/updates/index.ts)、[AppUpdater.kt](android-client/app/src/main/java/com/gameconnector/companion/AppUpdater.kt)）：支持自动后台检查（6 小时节流 + 跳过版本）与一键手动检查；默认支持 GitHub Releases 与已绑定 PC Hub 双源更新，安装前强制校验 **字节长度 + SHA-256 + 包名 + 版本递增 + 签名一致** 后拉起系统升级。
 
@@ -67,9 +68,9 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译发行版（Windows + Android）
-前往 [Releases · v20.5.1 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
-- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.5.1-x64.exe`（全新 Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置后端与 EasyTier P2P 核心 + UDP 优先默认信令节点与状态精确识别 + 整数像素清晰放大二维码 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
-- **Android 手机端安装包**：`PocketRig-Android-v20.5.1.apk`（全新 Steam Deck / Daijishō 掌机画廊风首页与动态光晕封面，ARM64 + v2 签名，`versionCode 63`，内置 5.98 MB 静态 `libeasytier_core.so` 穿透核心并针对 5G 冷启动打洞调优至 25 秒等待 / 3.5 秒探活，支持 GitHub Releases / PC Hub 双源在线自升级）
+前往 [Releases · v20.6.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.6.0-x64.exe`（Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置后端与 EasyTier P2P 核心 + 8 节点多主机中继池 & `wss://...:443` 穿墙 + 本机测速排序节点 + IPv6 状态与客户端直连/中继实时遥测 + 整数像素清晰放大二维码 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.6.0.apk`（Steam Deck / Daijishō 掌机画廊风首页与动态光晕封面，ARM64 + v2 签名，`versionCode 64`，内置 5.98 MB 静态 `libeasytier_core.so` 支持 8 节点 / `wss://...:443` 路径 / IPv4+IPv6 双栈打洞 / Wi-Fi↔5G 自动重连 / 中继自适应码率 + **连接后四档智能画质推荐与一键应用 + 网络过差预警与开玩拦截**，支持 GitHub Releases / PC Hub 双源在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -83,7 +84,7 @@ npm run build
 npm run desktop
 # 可选：按 SHA-256 下载并校验 EasyTier v2.7.2 内置 P2P 二进制（不入库 Git）
 ..\scripts\fetch-easytier.ps1 -Platform All
-# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.5.1-x64.exe）
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.6.0-x64.exe）
 npm run dist:win
 ```
 
@@ -110,8 +111,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.p
 
 ## 验证与测试
 
-- **PC Hub**：`npm run typecheck`、`npm test`（166 项单元测试覆盖 V12 Hydra/Fluent 旗舰 UI、5 槽位配对码缓冲与放大二维码、内置 EasyTier P2P 穿透与双核 Forward ACL 实测、省略状态识别与默认节点迁移、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
-- **Android Client**：`testDebugUnitTest`（211 项单元测试覆盖 V12 Steam Deck 掌机画廊与 `LB/RB` 切换导航、扫码抢占、±5 分钟时钟偏差容忍、同层并发探活与脱敏诊断、20 秒主机验证缓存、内置 `EmbeddedP2pTunnel` 25 秒 5G 冷启动打洞与 3.5 秒 P2P 探活 / `P2pDescriptor` / `LAN→VPN→P2P→REMOTE` 故障切换、公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
+- **PC Hub**：`npm run typecheck`、`npm test`（186 项单元测试覆盖 V13 8 节点多主机中继池、`wss://...:443/path` 规范校验、防 DNS 重绑定测速探测、本机 IPv6 检测与实时 `direct/relay/ipv6` 链路遥测、V12 Hydra/Fluent 旗舰 UI、5 槽位配对码缓冲与放大二维码、内置 EasyTier 双核 Forward ACL 实测、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（40 套件 233 项单元测试覆盖 V13 8 节点与 `wss://...:443/path` 穿墙、双栈 UDP 打洞、`NetworkMonitor` 切网防抖自动重连、`StreamNetworkAdvisor` 四档智能画质推荐 / 一键应用 / 网络过差开玩拦截、中继自适应码率上限、V12 Steam Deck 掌机画廊与 `LB/RB` 切换导航、扫码抢占、±5 分钟时钟偏差容忍、同层并发探活与脱敏诊断、20 秒主机验证缓存、公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
 
 ---
 
