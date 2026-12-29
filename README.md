@@ -2,11 +2,11 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Release-v20.3.1%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.1)
-[![Tests](https://img.shields.io/badge/Tests-322%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.4.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.4.0)
+[![Tests](https://img.shields.io/badge/Tests-347%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
-**PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、异地组网 VPN（Tailscale / ZeroTier / WireGuard）或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
+**PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 内置免配置 EasyTier P2P 穿透内核 + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、内置 5G P2P 穿透（无 TUN 不占 VPN 槽位）、异地组网 VPN 或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
 
 ---
 
@@ -27,9 +27,10 @@
 - **手机硬件补强实体手柄**（[GyroAimController.kt](android-client/app/src/main/java/com/gameconnector/gamepad/GyroAimController.kt)、[HapticRumbleEngine.kt](android-client/app/src/main/java/com/gameconnector/gamepad/HapticRumbleEngine.kt)、[StickCurve.kt](android-client/app/src/main/java/com/gameconnector/gamepad/StickCurve.kt)）：用手机高精度陀螺仪为无陀螺仪拉伸手柄补强体感瞄准（支持 **按住 LT 拉弓/开镜自动激活**）；XInput 双马达震动透传至手机 X 轴线性马达；实体/虚拟摇杆抗漂移死区与响应曲线；Switch↔Xbox 键位一键互换；**每款游戏独立记忆全套档案（Per-Game Profile）**。
 - **144Hz 零分配虚拟手柄工作室**：自由拖拽布局编辑、云同步、宏按键、连发/锁定切换与抽屉内实时透明度滑条。
 
-### 4. 任意网络跨网直连 & 手机端在线自升级（OTA）
-- **多地址自动故障切换**（[remote.ts](pc-hub/backend/src/network/remote.ts)、[EndpointResolver.kt](android-client/app/src/main/java/com/gameconnector/companion/EndpointResolver.kt)）：保留严格绑定安全模型（120 秒一次性配对码 + Android Keystore AES-256-GCM 令牌 + Apollo 证书 + 按 IP 滑动窗口 `429` 限流），支持 **局域网 → 异地组网 VPN（Tailscale / ZeroTier / WireGuard / EasyTier）→ 公网/DDNS** 无感切换，非局域网自动收敛码率防卡顿。
-- **双源安全自升级**（[updates/index.ts](pc-hub/backend/src/updates/index.ts)、[AppUpdater.kt](android-client/app/src/main/java/com/gameconnector/companion/AppUpdater.kt)）：支持自动后台检查（6 小时节流 + 跳过版本）与一键手动检查；默认从已绑定的 PC Hub 直拉最新 APK，也支持外部 `https://` 清单源；安装前强制校验 **字节长度 + SHA-256 + 包名一致** 后通过 `FileProvider` 拉起系统升级。
+### 4. 内置免配置 5G P2P 穿透 & 任意网络直连 & 在线自升级（OTA）
+- **内置无 TUN 5G P2P 穿透（V11）**（[p2p.ts](pc-hub/backend/src/network/p2p.ts)、[EmbeddedP2pTunnel.kt](android-client/app/src/main/java/com/gameconnector/companion/EmbeddedP2pTunnel.kt)、[V11_BUILTIN_P2P_PLAN.md](docs/V11_BUILTIN_P2P_PLAN.md)）：PC 端与 Android 端直接内嵌 EasyTier `v2.7.2` 用户态核心（`--no-tun --use-smoltcp`，免装虚拟网卡、不占用手机 Android `VpnService` 槽位）；自动生成每台电脑专属随机房间与 256-bit 密钥并支持一键轮换，内置默认拒绝子网 Forward ACL（硬拦截 `47990`/`19527`），隧道内继续强制自签名 TLS 证书 SHA-256 固定。
+- **多地址自动故障切换**（[remote.ts](pc-hub/backend/src/network/remote.ts)、[EndpointResolver.kt](android-client/app/src/main/java/com/gameconnector/companion/EndpointResolver.kt)）：保留严格绑定安全模型（120 秒一次性配对码 + Android Keystore AES-256-GCM 令牌 + Apollo 证书 + 按 IP 滑动窗口 `429` 限流），支持 **局域网 → 异地组网 VPN → 内置 5G P2P 穿透 → 公网/DDNS** 无感切换，在家连 Wi-Fi 自动停掉 P2P 隧道省电，切 5G 自动拉起隧道并收敛码率防卡顿。
+- **双源安全自升级**（[updates/index.ts](pc-hub/backend/src/updates/index.ts)、[AppUpdater.kt](android-client/app/src/main/java/com/gameconnector/companion/AppUpdater.kt)）：支持自动后台检查（6 小时节流 + 跳过版本）与一键手动检查；默认支持 GitHub Releases 与已绑定 PC Hub 双源更新，安装前强制校验 **字节长度 + SHA-256 + 包名 + 版本递增 + 签名一致** 后拉起系统升级。
 
 ---
 
@@ -66,9 +67,9 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译发行版（Windows + Android）
-前往 [Releases · v20.3.1 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
-- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.3.1-x64.exe`（NSIS 一键安装向导，内置后端与桌面端 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
-- **Android 手机端安装包**：`PocketRig-Android-v20.3.1.apk`（ARM64 + v2 签名，`versionCode 59`，支持 GitHub Releases / PC Hub 双源在线自升级）
+前往 [Releases · v20.4.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.4.0-x64.exe`（NSIS 一键安装向导，内置后端、桌面端与 EasyTier P2P 核心 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.4.0.apk`（ARM64 + v2 签名，`versionCode 60`，内置 5.98 MB 静态 `libeasytier_core.so` 穿透核心，支持 GitHub Releases / PC Hub 双源在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -80,7 +81,9 @@ npm run typecheck
 npm test
 npm run build
 npm run desktop
-# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.3.1-x64.exe）
+# 可选：按 SHA-256 下载并校验 EasyTier v2.7.2 内置 P2P 二进制（不入库 Git）
+..\scripts\fetch-easytier.ps1 -Platform All
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.4.0-x64.exe）
 npm run dist:win
 ```
 
@@ -107,14 +110,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.p
 
 ## 验证与测试
 
-- **PC Hub**：`npm run typecheck`、`npm test`（144 项单元测试覆盖配对、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器、Win32 CCD 模拟与前端 UI）、`npm run build`、`npm run smoke:desktop`
-- **Android Client**：`testDebugUnitTest`（178 项单元测试覆盖公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、多端点故障切换、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
+- **PC Hub**：`npm run typecheck`、`npm test`（153 项单元测试覆盖内置 EasyTier P2P 穿透与双核 Forward ACL 实测、配对、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器、Win32 CCD 模拟与前端 UI）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（194 项单元测试覆盖内置 `EmbeddedP2pTunnel` / `P2pDescriptor` / `LAN→VPN→P2P→REMOTE` 故障切换、公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
 
 ---
 
 ## 安全模型与开源许可
 
-- **安全边界**：所有本地高权限管理 API 严格限制于回环地址（拒绝 `X-Forwarded-*` 反代头伪造）；跨网接口强制 256-bit Bearer 令牌 + 滑动窗口限流；外部 OTA 更新源强制仅允许 HTTPS 且绝不携带电脑令牌，安装前校验长度、SHA-256 与包名；游戏配置文件修改前均创建 SHA-256 原子备份并自动无损还原。
+- **安全边界**：所有本地高权限管理 API 严格限制于回环地址（拒绝 `X-Forwarded-*` 反代头伪造）；跨网接口强制 256-bit Bearer 令牌 + 滑动窗口限流；内置 P2P 隧道采用每机随机 256-bit 密钥 + 默认拒绝 Forward ACL（硬拦截 `47990`/`19527`）+ 隧道内 TLS 证书固定；外部 OTA 更新源强制仅允许 HTTPS 且绝不携带电脑令牌，安装前校验长度、SHA-256、包名、版本与签名；游戏配置文件修改前均创建 SHA-256 原子备份并自动无损还原。
 - **上游致谢与许可证**：
   - `android-client` 基于 [ClassicOldSong/moonlight-android (Artemis)](https://github.com/ClassicOldSong/moonlight-android) 与 [moonlight-common-c](https://github.com/ClassicOldSong/moonlight-common-c) 深度定制，沿用 **GPLv3** 许可证；详细上游提交与版权声明见 [android-client/UPSTREAM.md](android-client/UPSTREAM.md)。
-  - 串流服务端与虚拟显示驱动致谢 [Apollo](https://github.com/ClassicOldSong/Apollo)、SudoVDA 与 ViGEmBus。
+  - 内置 P2P 穿透核心基于 [EasyTier/EasyTier](https://github.com/EasyTier/EasyTier)（**LGPL-3.0**）；串流服务端与虚拟显示驱动致谢 [Apollo](https://github.com/ClassicOldSong/Apollo)、SudoVDA 与 ViGEmBus。
