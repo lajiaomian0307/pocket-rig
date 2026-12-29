@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.*
 import androidx.lifecycle.lifecycleScope
 import com.gameconnector.display.SafeAreaInsetsHelper.Margins
+import com.gameconnector.ui.ConnectorDesign
 import androidx.activity.ComponentActivity
 import kotlinx.coroutines.*
 
@@ -29,7 +30,7 @@ internal class LayoutEditorOverlay(
     var draft = initial.layout
         private set
     private val painter = PadPainter()
-    private val gridPaint = Paint().apply { color = 0x381CE8A5; strokeWidth = 1f }
+    private val gridPaint = Paint().apply { color = ConnectorDesign.BLUE_SOFT; strokeWidth = 1f }
     private val history = ArrayDeque<ControllerLayout>()
     private var selection: String? = null
     private var snap = false
@@ -51,7 +52,7 @@ internal class LayoutEditorOverlay(
 
     init {
         elevation = dp(30).toFloat()
-        setBackgroundColor(0x73060D1A)
+        setBackgroundColor(0x7309090B)
         setWillNotDraw(false)
         isClickable = true
         tools.addView(chip("模板") {
@@ -110,7 +111,7 @@ internal class LayoutEditorOverlay(
     }
 
     private fun bar(items: LinearLayout, gravity: Int) {
-        items.setBackgroundColor(0xf0060d1a.toInt())
+        items.setBackgroundColor(ConnectorDesign.BG_SURFACE)
         val scroll = HorizontalScrollView(context).apply { addView(items) }
         addView(scroll, LayoutParams(-2, -2, gravity or Gravity.CENTER_HORIZONTAL))
     }
@@ -121,8 +122,8 @@ internal class LayoutEditorOverlay(
         minHeight = dp(44)
         minWidth = dp(52)
         setPadding(dp(12), 0, dp(12), 0)
-        setTextColor(if (primary) NAVY else MINT)
-        if (primary) setBackgroundColor(MINT)
+        setTextColor(if (primary) ConnectorDesign.INK_DARK else ConnectorDesign.TEXT_PRIMARY)
+        if (primary) background = ConnectorDesign.pillDrawable(context, ConnectorDesign.TEXT_PRIMARY)
         isFocusable = true
         setOnClickListener { if (!busy) action() }
     }

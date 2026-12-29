@@ -7,6 +7,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.gameconnector.ui.ConnectorDesign
 
 class ReconnectBanner(activity: Activity, retry: Runnable, cancel: Runnable) : LinearLayout(activity) {
     init {
@@ -16,14 +17,11 @@ class ReconnectBanner(activity: Activity, retry: Runnable, cancel: Runnable) : L
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         elevation = 40 * density
-        background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(0xF0112030.toInt())
-            cornerRadius = 14 * density
-            setStroke(density.toInt().coerceAtLeast(1), 0xFF1CE8A5.toInt())
-        }
+        background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE,
+            ConnectorDesign.BORDER_ELEVATED, 14)
         addView(TextView(activity).apply {
             text = "正在无感重连…"
-            setTextColor(0xFFDAFFF2.toInt())
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
         })
         addView(Button(activity).apply {
             text = "重试"

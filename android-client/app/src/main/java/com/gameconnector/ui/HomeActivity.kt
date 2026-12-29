@@ -3,6 +3,7 @@ package com.gameconnector.ui
 import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -11,12 +12,10 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import com.gameconnector.gamepad.ControllerNavigation
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -27,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -35,9 +35,8 @@ import com.gameconnector.companion.CompanionDiscovery
 import com.gameconnector.companion.HostSession
 import com.gameconnector.companion.LibraryGame
 import com.gameconnector.companion.QrScannerActivity
-import com.gameconnector.display.DisplayAspectMode
-import com.gameconnector.display.QualityPreset
 import com.gameconnector.display.SafeAreaInsetsHelper
+import com.gameconnector.gamepad.ControllerNavigation
 import com.gameconnector.gamepad.conflictDialog
 import com.gameconnector.gamepad.dialog
 import com.gameconnector.ui.ConnectorDesign.installPressScale
@@ -45,10 +44,14 @@ import com.google.android.material.button.MaterialButton
 import com.limelight.R
 import com.limelight.preferences.StreamSettings
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class HomeActivity : AppCompatActivity() {
-    private val model by lazy { ViewModelProvider(this)[HomeModel::class.java] }
+    private val model by lazy {
+        ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(application))[HomeModel::class.java]
+    }
     private val discovery by lazy { CompanionDiscovery(applicationContext) }
     private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) it.data?.getStringExtra("pair")?.let(model::claim)
@@ -62,13 +65,15 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var hostNameText: TextView
     private lateinit var hostMetaText: TextView
     private lateinit var endpointBadge: TextView
-    private lateinit var scanBtn: MaterialButton
+    private lateinit var scanBtn: ImageButton
     private lateinit var refreshBtn: ImageButton
     private lateinit var settingsBtn: ImageButton
     private lateinit var bannerArea: LinearLayout
     private lateinit var nearbyBanner: LinearLayout
     private lateinit var nearbyText: TextView
-    private lateinit var libraryCountBadge: TextView
+    private lateinit var modeBadge: TextView
+    private lateinit var aspectBadge: TextView
+    private lateinit var legend: TextView
     private lateinit var librarySection: LinearLayout
     private lateinit var summary: TextView
     private var pulseAnimator: ValueAnimator? = null
@@ -77,6 +82,9 @@ class HomeActivity : AppCompatActivity() {
     private val navigationStick = ControllerNavigation.Stick()
     private val gameActions = mutableMapOf<View, LibraryGame>()
 
+    private var gallery: GameGallery? = null
+    private var selectedHostId: String? = null
+    private var selectedGameId: String? = null
     private val iconJobs = mutableListOf<Job>()
 
     private fun dp(value: Int) = ConnectorDesign.dp(this, value)
@@ -84,10 +92,13 @@ class HomeActivity : AppCompatActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         updateDialog = UpdateDialog(this, model)
+        selectedHostId = state?.getString("selectedHost")
+        selectedGameId = state?.getString("selectedGame")
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ConnectorDesign.BG_OBSIDIAN)
             clipToPadding = true
+            isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
         }
@@ -107,14 +118,14 @@ class HomeActivity : AppCompatActivity() {
             background = ConnectorDesign.cardDrawable(
                 this@HomeActivity,
                 ConnectorDesign.BG_SURFACE,
-                0x551CE8A5,
+                ConnectorDesign.BORDER_ELEVATED,
                 16
             )
             setPadding(dp(14), dp(11), dp(14), dp(11))
             visibility = View.GONE
             addView(ImageView(this@HomeActivity).apply {
                 setImageResource(R.drawable.ic_gc_qr)
-                setColorFilter(ConnectorDesign.EMERALD)
+                setColorFilter(ConnectorDesign.TEXT_PRIMARY)
             }, LinearLayout.LayoutParams(dp(18), dp(18)))
             nearbyText = label("", 13f, ConnectorDesign.TEXT_PRIMARY, false).apply {
                 setPadding(dp(10), 0, dp(8), 0)
@@ -125,32 +136,20 @@ class HomeActivity : AppCompatActivity() {
         }
         body.addView(nearbyBanner, spaced(10))
 
-        // 2. Game Showcase Gallery Section
-        body.addView(row().apply {
-            addView(label("掌机游戏库", 20f, ConnectorDesign.TEXT_PRIMARY, true), flex())
-            libraryCountBadge = TextView(this@HomeActivity).apply {
-                text = "准备就绪"
-                textSize = 12f
-                setTextColor(ConnectorDesign.EMERALD)
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(11), dp(4), dp(11), dp(4))
-                background = ConnectorDesign.pillDrawable(this@HomeActivity, ConnectorDesign.EMERALD_SOFT, 0x441CE8A5)
-            }
-            addView(libraryCountBadge)
-        }, spaced(18))
-
         librarySection = column()
         body.addView(librarySection, spaced(12))
-
-        // 3. Unified Display Quality & Aspect Ratio Console Deck
-        body.addView(buildDisplayControlDeck(), spaced(20))
+        body.addView(buildDisplayControlDeck(), spaced(12))
+        body.addView(Space(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        legend = label("", 11.5f, ConnectorDesign.TEXT_MUTED).apply { gravity = Gravity.CENTER }
+        body.addView(legend, spaced(16))
 
         scroll.addView(body)
         setContentView(scroll)
         controllerRoot = scroll
+        ControllerNavigation.prepare(controllerRoot)
 
-        val padH = dp(if (wide) 28 else 18)
-        SafeAreaInsetsHelper.applyEdgeToEdge(this, scroll, padH, dp(14), padH, dp(26))
+        val padH = dp(if (wide) 24 else 14)
+        SafeAreaInsetsHelper.applyEdgeToEdge(this, scroll, padH, dp(10), padH, dp(16))
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -172,22 +171,22 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("selectedHost", selectedHostId)
+        outState.putString("selectedGame", selectedGameId)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun buildTopStatusCapsule(): LinearLayout {
         return row().apply {
-            background = ConnectorDesign.cardDrawable(
-                this@HomeActivity,
-                ConnectorDesign.BG_SURFACE,
-                ConnectorDesign.BORDER_SUBTLE,
-                20
-            )
-            setPadding(dp(14), dp(12), dp(12), dp(12))
+            background = ConnectorDesign.cardDrawable(context, radiusDp = 16, strokeDp = 0)
+            setPadding(dp(10), dp(6), dp(6), dp(6))
 
-            // Breathing indicator dot
             val indicatorFrame = FrameLayout(this@HomeActivity)
             statusGlow = View(this@HomeActivity).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0x381CE8A5)
+                    setColor(ConnectorDesign.EMERALD_SOFT)
                 }
             }
             statusDot = View(this@HomeActivity).apply {
@@ -200,47 +199,24 @@ class HomeActivity : AppCompatActivity() {
             indicatorFrame.addView(statusDot, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.CENTER))
             addView(indicatorFrame, LinearLayout.LayoutParams(dp(22), dp(22)))
 
-            // Host info stack
-            val infoCol = column().apply {
-                setPadding(dp(10), 0, dp(8), 0)
-                hostNameText = label("连接游戏电脑", 16f, ConnectorDesign.TEXT_PRIMARY, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-                hostMetaText = label("扫码即可自动配对", 11.5f, ConnectorDesign.TEXT_MUTED, false).apply {
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-                endpointBadge = label("", 11.5f, ConnectorDesign.EMERALD, true)
-                addView(hostNameText)
-                addView(endpointBadge)
-                addView(hostMetaText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
-            }
-            addView(infoCol, flex())
+            addView(column().apply {
+                setPadding(dp(6), 0, dp(6), 0)
+                hostNameText = singleLine("", 15f, ConnectorDesign.TEXT_PRIMARY, true)
+                endpointBadge = chip("", active = true)
+                addView(row().apply {
+                    addView(hostNameText, flex())
+                    if (!wide) addView(endpointBadge)
+                })
+                hostMetaText = singleLine("", 11.5f, ConnectorDesign.TEXT_MUTED)
+                addView(hostMetaText, spaced(1))
+            }, flex())
 
-            // Right vector actions
-            scanBtn = MaterialButton(this@HomeActivity).apply {
-                text = "扫码配对"
-                contentDescription = "扫码配对"
-                isAllCaps = false
-                maxLines = 1
-                textSize = 12.5f
-                setTypeface(typeface, Typeface.BOLD)
-                icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_qr)
-                iconSize = dp(16)
-                iconPadding = dp(5)
-                cornerRadius = dp(13)
-                minHeight = dp(38)
-                minWidth = 0
-                setPadding(dp(10), 0, dp(10), 0)
-                installPressScale()
-                setOnClickListener { openScanner() }
-            }
-            addView(scanBtn)
-
-            refreshBtn = buildIconActionButton(R.drawable.ic_gc_refresh, "刷新") { model.refresh() }
-            addView(refreshBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
-
+            if (wide) addView(endpointBadge, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            fun actionSize() = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4) }
+            scanBtn = buildIconActionButton(R.drawable.ic_gc_qr, "扫码配对", ::openScanner)
+            addView(scanBtn, actionSize())
+            refreshBtn = buildIconActionButton(R.drawable.ic_gc_refresh, "刷新", model::refresh)
+            addView(refreshBtn, actionSize())
             settingsBtn = buildIconActionButton(R.drawable.ic_gc_settings, "设置") {
                 val state = model.ui.value
                 PopupMenu(this@HomeActivity, settingsBtn).apply {
@@ -261,7 +237,7 @@ class HomeActivity : AppCompatActivity() {
                     show()
                 }
             }
-            addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
+            addView(settingsBtn, actionSize())
         }
     }
 
@@ -270,12 +246,7 @@ class HomeActivity : AppCompatActivity() {
             contentDescription = description
             setImageResource(iconRes)
             setColorFilter(ConnectorDesign.TEXT_PRIMARY)
-            background = ConnectorDesign.cardDrawable(
-                this@HomeActivity,
-                ConnectorDesign.BG_SURFACE_ELEVATED,
-                ConnectorDesign.BORDER_SUBTLE,
-                13
-            )
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(9), dp(9), dp(9), dp(9))
             installPressScale()
@@ -284,23 +255,23 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun buildDisplayControlDeck() = row().apply {
-        background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 20)
-        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = ConnectorDesign.cardDrawable(context, radiusDp = 16, strokeDp = 0)
+        setPadding(dp(14), dp(12), dp(10), dp(12))
         addView(column().apply {
-            addView(label("性能与画面", 12f, ConnectorDesign.TEXT_MUTED).apply {
-                val icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_hud)?.mutate()
-                icon?.setBounds(0, 0, dp(14), dp(14))
-                icon?.setTint(ConnectorDesign.EMERALD)
-                compoundDrawablePadding = dp(6)
-                setCompoundDrawablesRelative(icon, null, null, null)
+            addView(row().apply {
+                modeBadge = chip("", active = true)
+                aspectBadge = chip("")
+                addView(modeBadge)
+                addView(aspectBadge, afterGap())
             })
-            summary = label("", 12f, ConnectorDesign.TEXT_PRIMARY, true).apply { maxLines = 4 }
-            addView(summary, spaced(3))
+            summary = label("", 12f, ConnectorDesign.TEXT_MUTED)
+            addView(summary, spaced(6))
         }, flex())
-        addView(label("调节  ›", 14f, ConnectorDesign.EMERALD, true).apply {
-            setPadding(dp(8), dp(10), dp(4), dp(10))
+        addView(label("调节  ›", 14f, ConnectorDesign.TEXT_PRIMARY, true).apply {
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_ELEVATED)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
             setOnClickListener { showPerformanceSettings() }
-        })
+        }, afterGap())
         installPressScale()
         setOnClickListener { showPerformanceSettings() }
     }
@@ -315,19 +286,31 @@ class HomeActivity : AppCompatActivity() {
         if (!ControllerNavigation.isPad(event) || !::controllerRoot.isInitialized) return super.dispatchKeyEvent(event)
         val direction = ControllerNavigation.direction(event.keyCode)
         if (direction != 0) {
-            if (event.action == KeyEvent.ACTION_DOWN) ControllerNavigation.move(controllerRoot, direction)
+            if (event.action == KeyEvent.ACTION_DOWN) move(direction)
             return true
         }
         when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    gallery?.cycle(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1) -1 else 1)
+                }
+                return true
+            }
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_BUTTON_A -> {
                             val focused = controllerRoot.findFocus()
-                            if (focused?.isClickable == true && focused !== controllerRoot) focused.performClick()
-                            else ControllerNavigation.move(controllerRoot, View.FOCUS_DOWN)
+                            when {
+                                focused?.isClickable == true && focused.isEnabled -> focused.performClick()
+                                gallery != null -> gallery?.play()
+                                else -> move(View.FOCUS_DOWN)
+                            }
                         }
-                        KeyEvent.KEYCODE_BUTTON_X -> showPerformanceSettings(gameActions[controllerRoot.findFocus()])
+                        KeyEvent.KEYCODE_BUTTON_X -> {
+                            val focus = controllerRoot.findFocus()
+                            showPerformanceSettings(if (focus == null || focus === controllerRoot) gallery?.game else gameActions[focus])
+                        }
                         KeyEvent.KEYCODE_BUTTON_Y -> model.refresh()
                     }
                 }
@@ -340,8 +323,14 @@ class HomeActivity : AppCompatActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(event)
         val direction = navigationStick.direction(event)
-        if (direction != 0) ControllerNavigation.move(controllerRoot, direction)
+        if (direction != 0) move(direction)
         return true
+    }
+
+    private fun move(direction: Int) {
+        if (gallery?.move(controllerRoot.findFocus(), direction) != true) {
+            ControllerNavigation.move(controllerRoot, direction)
+        }
     }
 
     private fun openScanner() {
@@ -386,7 +375,7 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun render(state: HomeState) {
+    internal fun render(state: HomeState) {
         val busy = state.progress.isNotEmpty()
         scanBtn.isEnabled = !busy
         refreshBtn.isEnabled = !busy
@@ -400,21 +389,17 @@ class HomeActivity : AppCompatActivity() {
         }
 
         val activePreset = state.performance.resolve(model.device)
-        val mode = if (state.performance.autoMax) "自动满血" else "${activePreset.height}p"
+        modeBadge.text = if (state.performance.autoMax) "自动满血" else "自定义 · ${activePreset.height}p"
+        aspectBadge.text = state.performance.aspect.shortTitle
         val target = state.performance.aspect.resolve(activePreset)
         val device = model.device
-        summary.text = "本机硬件上限：${device.nativeWidth}×${device.nativeHeight} · ${device.supportedRefreshRates.last()}Hz\n" +
-            "$mode · ${target.width}×${target.height} @ ${target.fps}Hz · ${state.performance.aspect.shortTitle}"
-        if (
-            previous?.games != state.games ||
-            previous?.host != state.host ||
-            previous?.connected != state.connected ||
-            previous?.performance != state.performance ||
-            previous?.profileRevision != state.profileRevision
-        ) {
-            gameActions.clear()
+        val separator = if (wide) "     ·     " else "\n"
+        summary.text = "${target.width}×${target.height} @ ${target.fps}Hz" + separator +
+            "本机硬件上限 ${device.nativeWidth}×${device.nativeHeight} · ${device.supportedRefreshRates.last()}Hz"
+        if (previous?.games != state.games || previous?.host != state.host || previous?.connected != state.connected) {
             renderGamesGallery(state)
-            ControllerNavigation.prepare(controllerRoot)
+        } else if (previous?.performance != state.performance || previous?.profileRevision != state.profileRevision) {
+            gallery?.updateProfile()
         }
         previous = state
     }
@@ -428,43 +413,23 @@ class HomeActivity : AppCompatActivity() {
         }
         (statusDot.background as? GradientDrawable)?.setColor(dotColor)
         statusGlow.visibility = if (state.connected) View.VISIBLE else View.INVISIBLE
-        endpointBadge.text = pc?.activeEndpoint?.kind?.badge.orEmpty()
+        endpointBadge.text = pc?.activeEndpoint?.kind?.shortBadge.orEmpty()
         endpointBadge.visibility = if (state.connected && pc != null) View.VISIBLE else View.GONE
-
-        if (pc == null) {
-            hostNameText.text = "未配对游戏电脑"
-            hostMetaText.text = "电脑打开 PC Hub → 手机配对 · 零打字扫码直连"
-        } else {
-            hostNameText.text = pc.name
-            val gpuCheck = state.checks.firstOrNull { it.id == "gpu_nvenc" }
-            val apolloCheck = state.checks.firstOrNull { it.id == "apollo_host" }
-            val gpuTag = if (gpuCheck?.summary?.contains("3060") == true) "RTX 3060" else "NVIDIA"
-            val engineTag = when {
-                !state.connected -> "主机离线"
-                pc.apolloId == null -> "待完成引擎授权"
-                apolloCheck?.status == "ok" -> "引擎就绪"
-                else -> "主机在线"
+        hostNameText.text = pc?.name ?: "PocketRig"
+        hostMetaText.text = when {
+            pc == null -> "尚未配对"
+            !state.connected -> "主机离线"
+            pc.apolloId == null -> "等待引擎授权"
+            else -> {
+                val gpu = state.telemetry?.gpuName?.removePrefix("NVIDIA GeForce ")?.removeSuffix(" Laptop GPU")
+                listOfNotNull(
+                    state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
+                    gpu?.let { state.telemetry.gpuTempC?.let { temp -> "$it $temp°C" } ?: it }
+                ).joinToString(" · ").ifEmpty { "主机在线" }
             }
-            hostMetaText.text = listOfNotNull(pc.ip.takeUnless { state.connected || it == "127.0.0.1" },
-                state.ping?.let { String.format(java.util.Locale.US, "%.1f ms", it.medianMs) },
-                state.telemetry?.gpuName?.let { name ->
-                    state.telemetry.gpuTempC?.let { "$name $it°C" } ?: name
-                } ?: gpuTag,
-                engineTag.takeIf { !state.connected || pc.apolloId == null }).joinToString(" · ")
         }
-
-        val emphasizeScan = !state.connected
-        scanBtn.text = if (emphasizeScan) "扫码配对" else "扫码"
-        scanBtn.backgroundTintList = ColorStateList.valueOf(
-            if (emphasizeScan) ConnectorDesign.EMERALD else ConnectorDesign.BG_SURFACE_ELEVATED
-        )
-        scanBtn.iconTint = ColorStateList.valueOf(
-            if (emphasizeScan) ConnectorDesign.INK_DARK else ConnectorDesign.EMERALD
-        )
-        scanBtn.setTextColor(if (emphasizeScan) ConnectorDesign.INK_DARK else ConnectorDesign.TEXT_PRIMARY)
-        scanBtn.strokeWidth = if (emphasizeScan) 0 else dp(1)
-        scanBtn.strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_SUBTLE)
-        scanBtn.alpha = if (busy) 0.6f else 1f
+        scanBtn.alpha = if (busy) 0.5f else 1f
+        refreshBtn.alpha = scanBtn.alpha
     }
 
     private fun renderBanners(state: HomeState, busy: Boolean) {
@@ -472,35 +437,24 @@ class HomeActivity : AppCompatActivity() {
         val pc = state.host
         if (busy) {
             bannerArea.addView(row().apply {
-                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 14)
+                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_SUBTLE, 14)
                 setPadding(dp(14), dp(10), dp(14), dp(10))
-                addView(label("●  ${state.progress}", 13.5f, ConnectorDesign.EMERALD, true))
+                addView(label("●  ${state.progress}", 13.5f, ConnectorDesign.TEXT_PRIMARY, true))
             }, spaced(10))
         }
         if (state.notice.isNotEmpty()) {
             bannerArea.addView(row().apply {
-                background = ConnectorDesign.cardDrawable(this@HomeActivity, 0xFF231C10.toInt(), 0x77FFB84D, 14)
+                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_ELEVATED, 14)
                 setPadding(dp(14), dp(10), dp(14), dp(10))
                 addView(label(state.notice, 13.5f, ConnectorDesign.WARNING_AMBER, false))
             }, spaced(10))
         }
         if (state.connected && pc != null && pc.apolloId == null && !busy) {
             bannerArea.addView(row().apply {
-                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_EMERALD, 16)
+                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_ELEVATED, 16)
                 setPadding(dp(14), dp(11), dp(12), dp(11))
-                addView(label("串流引擎尚未完成证书绑定，点击右侧一键自动绑定", 13f, ConnectorDesign.TEXT_PRIMARY, false), flex())
-                addView(MaterialButton(this@HomeActivity).apply {
-                    text = "重试绑定 Apollo"
-                    isAllCaps = false
-                    textSize = 12.5f
-                    setTypeface(typeface, Typeface.BOLD)
-                    cornerRadius = dp(12)
-                    minHeight = dp(38)
-                    backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                    setTextColor(ConnectorDesign.INK_DARK)
-                    installPressScale()
-                    setOnClickListener { model.retry() }
-                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+                addView(label("串流引擎尚未绑定", 13f, ConnectorDesign.TEXT_PRIMARY), flex())
+                addView(action("重试绑定 Apollo", primary = true, onClick = model::retry), afterGap())
             }, spaced(10))
         }
     }
@@ -508,316 +462,283 @@ class HomeActivity : AppCompatActivity() {
     private fun renderGamesGallery(state: HomeState) {
         iconJobs.forEach { it.cancel() }
         iconJobs.clear()
+        gallery = null
+        gameActions.clear()
         librarySection.removeAllViews()
-
         val session = state.host
-        if (!state.connected || session == null) {
-            libraryCountBadge.text = "待连接"
-            librarySection.addView(buildEmptyGalleryCard(
-                iconRes = R.drawable.ic_gc_qr,
-                title = "扫码配对你的游戏电脑",
-                subtitle = "确保手机与电脑处于同一局域网 Wi-Fi，打开电脑端 PC Hub 点击「手机配对」，扫码一次即可畅玩游戏库。",
-                buttonLabel = "立即扫码连接",
-                onAction = ::openScanner
-            ))
+        if (!state.connected || session == null || state.games.isEmpty()) {
+            val empty = state.connected && session != null
+            librarySection.addView(buildEmptyGalleryCard(empty))
+            legend.text = if (empty) "X 性能档位  ·  Y 刷新" else "A 选择  ·  X 性能档位"
+            ControllerNavigation.prepare(librarySection)
             return
         }
 
-        if (state.games.isEmpty()) {
-            libraryCountBadge.text = "0 款游戏"
-            librarySection.addView(buildEmptyGalleryCard(
-                iconRes = R.drawable.ic_gc_gamepad,
-                title = "电脑游戏库暂无托管游戏",
-                subtitle = "请在电脑端 PC Hub 一键导入游戏（如 Longshot）并点击「同步到 Apollo」，引擎将自动热重载生效。",
-                buttonLabel = "刷新游戏库",
-                onAction = model::refresh
-            ))
-            return
-        }
-
-        libraryCountBadge.text = "${state.games.size} 款就绪"
-
-        // Featured Hero Showcase Card for the primary game
-        val heroGame = state.games.first()
-        val hero = model.profile(heroGame).performance
-        librarySection.addView(buildHeroGameCard(session, heroGame, hero.resolve(model.device), hero.aspect))
-        if (heroGame.lastPlayedAt != null) librarySection.addView(buildMetaPill("最近游玩", true), spaced(6))
-
-        // Adaptive grid for remaining games
-        val rest = state.games.drop(1)
-        if (rest.isNotEmpty()) {
-            val cols = if (wide) 3 else 2
-            rest.chunked(cols).forEach { rowGames ->
-                librarySection.addView(row().apply {
-                    repeat(cols) { colIdx ->
-                        val game = rowGames.getOrNull(colIdx)
-                        if (game == null) {
-                            addView(Space(context), flex(colIdx > 0))
-                        } else {
-                            addView(buildCompactGameCard(session, game), flex(colIdx > 0))
-                        }
-                    }
-                }, spaced(12))
-            }
-        }
+        gallery = GameGallery(session, state.games)
+        legend.text = "A 开始游玩  ·  X 性能档位  ·  Y 刷新" +
+            if (state.games.size > 1) "  ·  LB/RB 切换" else ""
     }
 
-    private fun buildEmptyGalleryCard(
-        iconRes: Int,
-        title: String,
-        subtitle: String,
-        buttonLabel: String,
-        onAction: () -> Unit,
-    ): LinearLayout = column().apply {
+    private fun buildEmptyGalleryCard(empty: Boolean) = column().apply {
         gravity = Gravity.CENTER_HORIZONTAL
-        background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 22)
-        val pad = dp(24)
-        setPadding(pad, dp(28), pad, dp(26))
-
-        val badgeFrame = FrameLayout(this@HomeActivity).apply {
-            background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 18)
-        }
-        badgeFrame.addView(ImageView(this@HomeActivity).apply {
-            setImageResource(iconRes)
-            setColorFilter(ConnectorDesign.EMERALD)
-            val p = dp(14)
-            setPadding(p, p, p, p)
-        }, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
-        addView(badgeFrame, LinearLayout.LayoutParams(dp(56), dp(56)))
-
-        addView(label(title, 18f, ConnectorDesign.TEXT_PRIMARY, true).apply {
-            gravity = Gravity.CENTER
-        }, spaced(14))
-        addView(label(subtitle, 13.5f, ConnectorDesign.TEXT_MUTED, false).apply {
-            gravity = Gravity.CENTER
-        }, spaced(6))
-
-        addView(MaterialButton(this@HomeActivity).apply {
-            text = buttonLabel
-            isAllCaps = false
-            textSize = 14.5f
-            setTypeface(typeface, Typeface.BOLD)
-            icon = ContextCompat.getDrawable(this@HomeActivity, iconRes)
-            iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
-            iconSize = dp(18)
-            iconPadding = dp(8)
-            cornerRadius = dp(15)
-            minHeight = dp(48)
-            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-            setTextColor(ConnectorDesign.INK_DARK)
-            installPressScale()
-            setOnClickListener { onAction() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
+        background = ConnectorDesign.heroDrawable(context)
+        val vertical = dp(if (wide) 20 else 36)
+        setPadding(dp(16), vertical, dp(16), vertical)
+        addView(ImageView(context).apply {
+            setImageResource(if (empty) R.drawable.ic_gc_gamepad else R.drawable.ic_gc_display)
+            setColorFilter(ConnectorDesign.TEXT_PRIMARY)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_ELEVATED)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }, LinearLayout.LayoutParams(dp(60), dp(60)))
+        addView(label(if (empty) "游戏库暂时为空" else "把电脑游戏带到掌上", 21f, ConnectorDesign.TEXT_PRIMARY, true)
+            .apply { gravity = Gravity.CENTER }, spaced(14))
+        val hint = if (empty) "在 PC Hub 导入游戏并同步到 Apollo。" else "打开电脑端 PC Hub，选择「手机配对」。"
+        addView(label(hint, 13f, ConnectorDesign.TEXT_MUTED).apply { gravity = Gravity.CENTER }, spaced(6))
+        addView(action("扫码连接游戏电脑", R.drawable.ic_gc_qr, primary = true, onClick = ::openScanner),
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
+        if (empty) addView(action("刷新游戏库", R.drawable.ic_gc_refresh, onClick = model::refresh),
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
     }
 
-    private fun buildHeroGameCard(
-        session: HostSession,
-        game: LibraryGame,
-        preset: QualityPreset,
-        aspect: DisplayAspectMode,
-    ): LinearLayout {
-        val heroCard = column().apply {
-            background = ConnectorDesign.heroDrawable(this@HomeActivity, ConnectorDesign.EMERALD)
-            val pad = dp(if (wide) 22 else 18)
-            setPadding(pad, pad, pad, pad)
+    /** The shelf and action views survive selection changes, including gamepad focus and icon loads. */
+    private inner class GameGallery(private val session: HostSession, private val games: List<LibraryGame>) {
+        private val recent = games.maxBy { it.lastPlayedAt ?: 0L }
+        private var index = games.indexOfFirst { session.hostId == selectedHostId && it.id == selectedGameId }
+            .takeIf { it >= 0 } ?: games.indexOf(recent)
+        val game get() = games[index]
+        private val hero = column()
+        private val art = ImageView(this@HomeActivity)
+        private val heading = singleLine("", 11f, ConnectorDesign.TEXT_MUTED, true)
+        private val title = label("", if (wide) 27f else 23f, ConnectorDesign.TEXT_PRIMARY, true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        private val displayChip = chip("")
+        private val quality = chip("")
+        private val controllerChip = chip("")
+        private val playButton = action(if (session.apolloId == null) "绑定引擎" else "立即开玩",
+            R.drawable.ic_gc_play, primary = true, onClick = ::play)
+        private val layoutButton = action("手柄布局", if (wide) R.drawable.ic_gc_gamepad else 0) { showLayoutPicker(game) }
+        private val qualityButton = action("本游画质", if (wide) R.drawable.ic_gc_hud else 0) { showPerformanceSettings(game) }
+        private val shelf = HorizontalScrollView(this@HomeActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        private val posters = games.mapIndexed { position, item -> Poster(position, item) }
+
+        init {
+            val pad = dp(if (wide) 18 else 14)
+            hero.setPadding(pad, dp(14), pad, dp(14))
+            val details = column().apply {
+                addView(heading)
+                addView(title, spaced(3))
+                addView(row().apply {
+                    addView(displayChip)
+                    addView(quality, afterGap())
+                    if (wide) addView(controllerChip, afterGap())
+                }, spaced(7))
+            }
+            hero.addView(row().apply {
+                val size = dp(if (wide) 118 else 76)
+                art.background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_ELEVATED, 18)
+                art.clipToOutline = true
+                addView(art, LinearLayout.LayoutParams(size, size))
+                addView(details, flex().apply { marginStart = dp(14) })
+            })
+            val compact = resources.configuration.screenWidthDp < 370 || resources.configuration.fontScale > 1.15f
+            val actions = row()
+            if (compact && !wide) hero.addView(playButton, spaced(16))
+            else actions.addView(playButton, LinearLayout.LayoutParams(0, -2, 1.35f))
+            actions.addView(layoutButton, flex(actions.childCount > 0))
+            actions.addView(qualityButton, flex(true))
+            val actionGap = when {
+                wide -> 9
+                compact -> 6
+                else -> 14
+            }
+            (if (wide) details else hero).addView(actions, spaced(actionGap))
+            librarySection.addView(hero)
+            ControllerNavigation.prepare(hero)
+
+            if (games.size > 1) {
+                val strip = row()
+                for (poster in posters) {
+                    strip.addView(poster.card, LinearLayout.LayoutParams(dp(if (wide) 108 else 116), -2).apply {
+                        if (strip.childCount > 0) marginStart = dp(10)
+                    })
+                }
+                shelf.addView(strip)
+                librarySection.addView(shelf, spaced(12))
+            }
+            select(index, animate = false)
+            posters.forEach { it.load() }
+            if (!hero.isInTouchMode) playButton.requestFocus()
         }
 
-        val topSection = row().apply {
-            gravity = Gravity.CENTER_VERTICAL
+        fun play() {
+            if (session.apolloId == null) model.retry() else model.play(game)
         }
 
-        val iconBox = FrameLayout(this).apply {
-            background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ELEVATED, 0x33FFFFFF, 20)
-            clipToOutline = true
+        fun updateProfile() {
+            val settings = model.profile(game)
+            controllerChip.text = if (settings.swapNintendoButtons) "手柄方案 · Nintendo" else "手柄方案 · Xbox"
+            val profile = settings.performance
+            val spec = profile.aspect.resolve(profile.resolve(model.device, session.activeEndpoint.kind))
+            quality.text = "${spec.height}p · ${spec.fps}Hz"
         }
-        val iconView = ImageView(this).apply {
-            setImageResource(R.drawable.ic_gc_gamepad)
-            setColorFilter(ConnectorDesign.EMERALD)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            val p = dp(16)
-            setPadding(p, p, p, p)
-        }
-        iconBox.addView(iconView, FrameLayout.LayoutParams(-1, -1))
-        topSection.addView(iconBox, LinearLayout.LayoutParams(dp(76), dp(76)))
 
-        if (game.hasIcon) {
-            iconJobs += lifecycleScope.launch {
-                model.loadIcon(session, game)?.let { bmp ->
-                    iconView.clearColorFilter()
-                    val p = dp(9)
-                    iconView.setPadding(p, p, p, p)
-                    iconView.setImageBitmap(bmp)
-                    val ambient = ConnectorDesign.extractAmbientAccent(bmp)
-                    heroCard.background = ConnectorDesign.heroDrawable(this@HomeActivity, ambient)
+        private fun select(position: Int, animate: Boolean = true) {
+            val old = posters[index]
+            index = position
+            selectedGameId = game.id
+            selectedHostId = session.hostId
+            val poster = posters[index]
+            old.card.isSelected = false
+            old.decorate()
+            poster.card.isSelected = true
+            poster.decorate()
+            updateArt(poster)
+            val section = if (game == recent && game.lastPlayedAt != null) "最近游玩" else "游戏库"
+            heading.text = "$section    ·    ${index + 1} / ${games.size}"
+            title.text = game.name
+            displayChip.text = if (game.virtualDisplay) "独立虚拟屏" else "物理主屏"
+            updateProfile()
+            listOf(playButton, layoutButton, qualityButton).forEach { gameActions[it] = game }
+            if (animate) {
+                hero.alpha = .76f
+                hero.animate().alpha(1f).setDuration(160).start()
+            }
+            if (games.size > 1) shelf.doOnLayout {
+                val center = poster.card.left - (it.width - poster.card.width) / 2
+                if (animate) shelf.smoothScrollTo(center, 0) else shelf.scrollTo(center, 0)
+            }
+        }
+
+        private fun updateArt(poster: Poster) {
+            hero.background = ConnectorDesign.heroDrawable(this@HomeActivity, poster.accent)
+            art.showIcon(game.name, poster.bitmap, poster.accent)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun View.focusFromPad(): Boolean = if (isInTouchMode) requestFocusFromTouch() else requestFocus()
+
+        fun cycle(delta: Int) {
+            if (games.size < 2) return
+            val next = (index + delta + games.size) % games.size
+            val card = posters[next].card
+            if (!card.focusFromPad() || !card.isSelected) select(next)
+        }
+
+        fun move(focus: View?, direction: Int): Boolean {
+            val onShelf = shelf.hasFocus()
+            val horizontal = direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT
+            if (horizontal && games.size > 1 && (onShelf || focus == null || focus === controllerRoot)) {
+                cycle(if (direction == View.FOCUS_LEFT) -1 else 1)
+                return true
+            }
+            if (direction == View.FOCUS_DOWN && games.size > 1 && gameActions.containsKey(focus) && !onShelf) {
+                return posters[index].card.focusFromPad()
+            }
+            if ((onShelf && direction == View.FOCUS_UP) || focus == null || focus === controllerRoot) {
+                return playButton.focusFromPad()
+            }
+            return false
+        }
+
+        private inner class Poster(private val position: Int, private val item: LibraryGame) {
+            var bitmap: Bitmap? = null
+            var accent = ConnectorDesign.placeholderAccent(item.name)
+            private val image = ImageView(this@HomeActivity)
+            val card = column().apply {
+                contentDescription = item.name
+                gravity = Gravity.CENTER_HORIZONTAL
+                val vertical = dp(if (wide) 7 else 14)
+                setPadding(dp(8), vertical, dp(8), vertical)
+                isFocusable = true
+                val size = dp(if (wide) 62 else 90)
+                image.showIcon(item.name, null, accent)
+                addView(image, LinearLayout.LayoutParams(size, size))
+                addView(singleLine(item.name, 12f, ConnectorDesign.TEXT_PRIMARY, true)
+                    .apply { gravity = Gravity.CENTER }, spaced(7))
+                background = ConnectorDesign.posterStageDrawable(context, accent)
+                installPressScale()
+                setOnFocusChangeListener { _, focused ->
+                    if (focused && !isSelected) select(position) else decorate()
+                }
+                setOnClickListener { if (isSelected) play() else select(position) }
+                gameActions[this] = item
+            }
+
+            fun decorate() {
+                card.foreground = when {
+                    card.isFocused -> ConnectorDesign.focusRingDrawable(card.context, accent)
+                    card.isSelected -> ConnectorDesign.cardDrawable(card.context, 0, ConnectorDesign.ACCENT_BLUE, 16, 2)
+                    else -> null
                 }
             }
-        }
 
-        val metaCol = column().apply {
-            setPadding(dp(16), 0, 0, 0)
-            addView(label("FEATURED  ·  低延迟掌机直连", 11f, ConnectorDesign.EMERALD, true))
-            addView(label(game.name, 23f, ConnectorDesign.TEXT_PRIMARY, true).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }, spaced(3))
-
-            val tagsRow = row().apply {
-                addView(buildMetaPill(if (game.virtualDisplay) "专属虚拟屏" else "物理主屏", true))
-                addView(
-                    buildMetaPill("${preset.fps}Hz · ${aspect.shortTitle}", false),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }
-                )
-            }
-            addView(tagsRow, spaced(8))
-        }
-        topSection.addView(metaCol, flex())
-        heroCard.addView(topSection)
-
-        // Hero Action Buttons
-        val actionsRow = row().apply {
-            val needBind = session.apolloId == null
-            val playBtn = MaterialButton(this@HomeActivity).apply {
-                text = if (needBind) "绑定引擎并启动" else "开始游玩"
-                isAllCaps = false
-                maxLines = 1
-                textSize = 15f
-                setTypeface(typeface, Typeface.BOLD)
-                icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_play)
-                iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
-                iconSize = dp(19)
-                iconPadding = dp(7)
-                iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-                cornerRadius = dp(16)
-                minHeight = dp(52)
-                minWidth = 0
-                setPadding(dp(12), 0, dp(12), 0)
-                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                setTextColor(ConnectorDesign.INK_DARK)
-                installPressScale()
-                setOnClickListener { if (needBind) model.retry() else model.play(game) }
-                gameActions[this] = game
-            }
-            addView(playBtn, LinearLayout.LayoutParams(0, -2, 1.15f))
-
-            val padBtn = MaterialButton(this@HomeActivity).apply {
-                text = "手柄方案"
-                isAllCaps = false
-                maxLines = 1
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_gamepad)
-                iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                iconSize = dp(17)
-                iconPadding = dp(6)
-                iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-                cornerRadius = dp(16)
-                minHeight = dp(52)
-                minWidth = 0
-                setPadding(dp(10), 0, dp(10), 0)
-                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
-                strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
-                strokeWidth = dp(1)
-                setTextColor(ConnectorDesign.TEXT_PRIMARY)
-                installPressScale()
-                setOnClickListener { showLayoutPicker(game) }
-            }
-            addView(padBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
-        }
-        heroCard.addView(actionsRow, spaced(18))
-        heroCard.addView(buildMetaPill("串流与手柄配置", false).apply {
-            setOnClickListener { showPerformanceSettings(game) }
-            gameActions[this] = game
-        }, spaced(6))
-        return heroCard
-    }
-
-    private fun buildCompactGameCard(session: HostSession, game: LibraryGame): LinearLayout {
-        return column().apply {
-            background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 18)
-            val pad = dp(14)
-            setPadding(pad, pad, pad, pad)
-
-            val top = row()
-            val iconFrame = FrameLayout(this@HomeActivity).apply {
-                background = ConnectorDesign.cardDrawable(this@HomeActivity, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE, 14)
-                clipToOutline = true
-            }
-            val img = ImageView(this@HomeActivity).apply {
-                setImageResource(R.drawable.ic_gc_gamepad)
-                setColorFilter(ConnectorDesign.EMERALD)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                val p = dp(11)
-                setPadding(p, p, p, p)
-            }
-            iconFrame.addView(img, FrameLayout.LayoutParams(-1, -1))
-            top.addView(iconFrame, LinearLayout.LayoutParams(dp(50), dp(50)))
-
-            if (game.hasIcon) {
+            fun load() {
+                if (!item.hasIcon) return
                 iconJobs += lifecycleScope.launch {
-                    model.loadIcon(session, game)?.let { bmp ->
-                        img.clearColorFilter()
-                        val p = dp(6)
-                        img.setPadding(p, p, p, p)
-                        img.setImageBitmap(bmp)
-                    }
+                    val icon = model.loadIcon(session, item) ?: return@launch
+                    bitmap = icon
+                    accent = ConnectorDesign.extractAmbientAccent(icon)
+                    image.showIcon(item.name, icon, accent)
+                    card.background = ConnectorDesign.posterStageDrawable(card.context, accent)
+                    decorate()
+                    if (index == position) updateArt(this@Poster)
                 }
             }
-
-            val titleStack = column().apply {
-                setPadding(dp(11), 0, 0, 0)
-                addView(label(game.name, 16f, ConnectorDesign.TEXT_PRIMARY, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                addView(label(if (game.virtualDisplay) "虚拟屏" else "物理主屏", 12f, ConnectorDesign.EMERALD, false), spaced(2))
-            }
-            top.addView(titleStack, flex())
-            addView(top)
-
-            val actions = row().apply {
-                val needBind = session.apolloId == null
-                addView(MaterialButton(this@HomeActivity).apply {
-                    text = if (needBind) "绑定" else "开始游玩"
-                    isAllCaps = false
-                    textSize = 13.5f
-                    setTypeface(typeface, Typeface.BOLD)
-                    icon = ContextCompat.getDrawable(this@HomeActivity, R.drawable.ic_gc_play)
-                    iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
-                    iconSize = dp(16)
-                    iconPadding = dp(5)
-                    cornerRadius = dp(13)
-                    minHeight = dp(44)
-                    backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                    setTextColor(ConnectorDesign.INK_DARK)
-                    installPressScale()
-                    setOnClickListener { if (needBind) model.retry() else model.play(game) }
-                gameActions[this] = game
-                }, flex())
-
-                addView(buildIconActionButton(R.drawable.ic_gc_gamepad, "手柄方案 · ${game.name}") {
-                    showLayoutPicker(game)
-                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(8) })
-            }
-            addView(actions, spaced(12))
-            addView(buildMetaPill("串流与手柄配置", false).apply {
-                setOnClickListener { showPerformanceSettings(game) }
-                gameActions[this] = game
-            }, spaced(6))
         }
     }
 
-    private fun buildMetaPill(text: String, highlight: Boolean) = TextView(this).apply {
-        this.text = text
-        textSize = 11.5f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(if (highlight) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED)
-        setPadding(dp(9), dp(3), dp(9), dp(3))
-        background = ConnectorDesign.pillDrawable(
-            this@HomeActivity,
-            if (highlight) ConnectorDesign.EMERALD_SOFT else ConnectorDesign.BG_SURFACE_ELEVATED,
-            if (highlight) 0x441CE8A5 else ConnectorDesign.BORDER_SUBTLE
-        )
+    private fun ImageView.showIcon(name: String, icon: Bitmap?, accent: Int) {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val padding = dp(5)
+        setPadding(padding, padding, padding, padding)
+        if (icon == null) setImageDrawable(ConnectorDesign.Monogram(name, accent)) else setImageBitmap(icon)
     }
+
+    private fun action(text: String, iconRes: Int = 0, primary: Boolean = false, onClick: () -> Unit) =
+        MaterialButton(this).apply {
+            this.text = text
+            isAllCaps = false
+            textSize = if (primary) 14f else 13f
+            minWidth = 0
+            minHeight = dp(46)
+            insetTop = 0
+            insetBottom = 0
+            setPadding(dp(if (primary) 12 else 7), dp(6), dp(if (primary) 12 else 7), dp(6))
+            val ink = if (primary) ConnectorDesign.INK_DARK else ConnectorDesign.TEXT_PRIMARY
+            setTextColor(ink)
+            setTypeface(typeface, Typeface.BOLD)
+            if (iconRes != 0) {
+                icon = ContextCompat.getDrawable(context, iconRes)
+                iconTint = ColorStateList.valueOf(ink)
+                iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+                iconSize = dp(17)
+                iconPadding = dp(4)
+            }
+            cornerRadius = dp(999)
+            backgroundTintList = ColorStateList.valueOf(if (primary) ConnectorDesign.TEXT_PRIMARY else ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeWidth = if (primary) 0 else 1
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
+            installPressScale()
+            setOnClickListener { onClick() }
+        }
+
+    private fun chip(value: String, active: Boolean = false) = singleLine(value, 11f, ConnectorDesign.TEXT_PRIMARY, true).apply {
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+        background = ConnectorDesign.pillDrawable(context, if (active) ConnectorDesign.BLUE_SOFT else ConnectorDesign.BG_SURFACE_ACTIVE)
+    }
+
+    private fun singleLine(value: String, size: Float, color: Int, bold: Boolean = false) = label(value, size, color, bold).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun afterGap() = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }
 
     private fun showLayoutPicker(game: LibraryGame) {
         lifecycleScope.launch {
@@ -839,7 +760,7 @@ class HomeActivity : AppCompatActivity() {
     private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
     private fun spaced(topDp: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(topDp) }
     private fun flex(gap: Boolean = false) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        .apply { if (gap) marginStart = dp(10) }
+        .apply { if (gap) marginStart = dp(6) }
 
     private fun label(value: String, sizeSp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value

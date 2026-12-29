@@ -65,7 +65,7 @@ class QrScannerActivity : AppCompatActivity() {
             contentDescription = "返回"
             setImageResource(R.drawable.ic_gc_close)
             setColorFilter(ConnectorDesign.TEXT_PRIMARY)
-            background = ConnectorDesign.cardDrawable(this@QrScannerActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 14)
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_ELEVATED)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(10), dp(10), dp(10), dp(10))
             installPressScale()
@@ -83,7 +83,7 @@ class QrScannerActivity : AppCompatActivity() {
                 setTypeface(typeface, Typeface.BOLD)
             })
             hint = TextView(this@QrScannerActivity).apply {
-                text = "打开电脑端 PC Hub → 手机配对，对准 120 秒动态二维码"
+                text = "打开 PC Hub 的「手机配对」，对准二维码。"
                 textSize = 13f
                 setTextColor(ConnectorDesign.TEXT_MUTED)
             }
@@ -94,8 +94,8 @@ class QrScannerActivity : AppCompatActivity() {
 
         // Framed camera viewfinder card
         val cameraFrame = FrameLayout(this).apply {
-            background = ConnectorDesign.cardDrawable(this@QrScannerActivity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_EMERALD, 22)
-            val inner = dp(4)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_ELEVATED, 22)
+            val inner = dp(3)
             setPadding(inner, inner, inner, inner)
             clipToOutline = true
         }
@@ -115,7 +115,7 @@ class QrScannerActivity : AppCompatActivity() {
             null,
             0
         )
-        camera.setStatusText("保持 20~35cm 距离自动对焦 · 零打字自动配对")
+        camera.setStatusText("与屏幕保持 20–35 cm 距离")
         camera.decodeContinuous { result -> if (!editing && !done) accept(result.text) }
         cameraFrame.addView(camera, FrameLayout.LayoutParams(-1, -1))
         root.addView(cameraFrame, LinearLayout.LayoutParams(-1, 0, 1f).apply {
@@ -126,18 +126,17 @@ class QrScannerActivity : AppCompatActivity() {
         val pasteButton = MaterialButton(this).apply {
             text = "手动粘贴配对链接"
             isAllCaps = false
-            textSize = 15f
+            textSize = 14f
+            setPadding(dp(8), 0, dp(8), 0)
             setTypeface(typeface, Typeface.BOLD)
             icon = ContextCompat.getDrawable(this@QrScannerActivity, R.drawable.ic_gc_paste)
-            iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
             iconPadding = dp(8)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            cornerRadius = dp(16)
+            cornerRadius = dp(999)
             minHeight = dp(52)
-            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE)
-            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
-            strokeWidth = dp(1)
-            setTextColor(ConnectorDesign.EMERALD)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
+            setTextColor(ConnectorDesign.INK_DARK)
             installPressScale()
             setOnClickListener { paste() }
         }
@@ -148,9 +147,13 @@ class QrScannerActivity : AppCompatActivity() {
                 text = "开启补光"
                 isEnabled = allowed()
                 minHeight = dp(52)
-                cornerRadius = dp(16)
-                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.EMERALD)
-                setTextColor(ConnectorDesign.BG_OBSIDIAN)
+                cornerRadius = dp(999)
+                minWidth = 0
+                setPadding(dp(12), 0, dp(12), 0)
+                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+                strokeWidth = 1
+                strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
+                setTextColor(ConnectorDesign.TEXT_PRIMARY)
                 installPressScale()
                 setOnClickListener { setTorch(!torchOn) }
             }
@@ -169,7 +172,12 @@ class QrScannerActivity : AppCompatActivity() {
         if (on == torchOn) return
         if (on) camera.setTorchOn() else camera.setTorchOff()
         torchOn = on
-        torchButton?.text = if (on) "关闭补光" else "开启补光"
+        torchButton?.apply {
+            text = if (on) "关闭补光" else "开启补光"
+            isSelected = on
+            backgroundTintList = ColorStateList.valueOf(if (on) ConnectorDesign.BLUE_SOFT else ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeColor = ColorStateList.valueOf(if (on) ConnectorDesign.ACCENT_BLUE else ConnectorDesign.BORDER_ELEVATED)
+        }
     }
     private fun pauseCamera() {
         setTorch(false)
@@ -192,6 +200,9 @@ class QrScannerActivity : AppCompatActivity() {
         pauseCamera()
         val field = EditText(this).apply {
             hint = "gc://pair?d=… 或 JSON"
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            setHintTextColor(ConnectorDesign.TEXT_MUTED)
+            setPadding(dp(22), dp(14), dp(22), dp(14))
             isSaveEnabled = false
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             filters = arrayOf(InputFilter.LengthFilter(8192))

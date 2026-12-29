@@ -1,6 +1,7 @@
 package com.gameconnector.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.text.InputType
 import androidx.core.widget.doAfterTextChanged
 import android.widget.CheckBox
@@ -14,6 +15,14 @@ import com.gameconnector.companion.HostEndpoint
 import com.gameconnector.companion.HostSession
 import com.gameconnector.companion.QrPairParser
 import com.gameconnector.gamepad.dialog
+
+internal val EndpointKind.shortBadge: String
+    get() = when (this) {
+        EndpointKind.LAN -> "局域网"
+        EndpointKind.VPN -> "VPN"
+        EndpointKind.P2P -> "5G P2P"
+        EndpointKind.REMOTE -> "远程"
+    }
 
 internal val EndpointKind.badge: String
     get() = when (this) {
@@ -31,6 +40,11 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
         setPadding(inset, inset, inset, 0)
     }
     body.addView(TextView(this).apply {
+        textSize = 13f
+        setTextColor(ConnectorDesign.TEXT_MUTED)
+        background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 14, 0)
+        val pad = ConnectorDesign.dp(context, 12)
+        setPadding(pad, pad, pad, pad)
         text = host.endpoints.sortedBy { it.kind }.joinToString("\n") { endpoint ->
             val kind = when (endpoint.kind) {
                 EndpointKind.LAN -> "LAN"
@@ -45,6 +59,11 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
     })
     fun field(hint: String, value: String, type: Int) = EditText(this).apply {
         this.hint = hint
+        setTextColor(ConnectorDesign.TEXT_PRIMARY)
+        setHintTextColor(ConnectorDesign.TEXT_MUTED)
+        textSize = 15f
+        backgroundTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(ConnectorDesign.ACCENT_BLUE, ConnectorDesign.BORDER_ELEVATED))
         inputType = type
         setSingleLine()
         setText(value)
@@ -56,11 +75,14 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
     val apollo = field("Apollo 端口", (custom?.apolloPort ?: 47989).toString(), InputType.TYPE_CLASS_NUMBER)
     val https = CheckBox(this).apply {
         text = "使用 HTTPS 连接 PC Hub"
+        setTextColor(ConnectorDesign.TEXT_PRIMARY)
+        buttonTintList = ColorStateList.valueOf(ConnectorDesign.ACCENT_BLUE)
         isChecked = custom?.scheme != "http"
         body.addView(this)
     }
     fun updateHttpsControl() {
         https.isEnabled = QrPairParser.vpn(address.text.toString().trim())
+        https.alpha = if (https.isEnabled) 1f else .65f
         if (!https.isEnabled) https.isChecked = true
     }
     updateHttpsControl()
@@ -70,6 +92,7 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
         .setNegativeButton("取消", null)
     if (custom != null) builder.setNeutralButton("移除自定义") { _, _ -> save(null) }
     val shown = builder.show()
+    if (custom != null) shown.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(ConnectorDesign.DANGER_RED)
     shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         val value = address.text.toString().trim()
         val port = companion.text.toString().toIntOrNull()

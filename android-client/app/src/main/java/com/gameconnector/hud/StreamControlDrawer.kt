@@ -13,7 +13,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
@@ -146,7 +145,7 @@ class StreamControlDrawer(
 
         // Tapping outside the drawer closes it immediately
         scrimView = View(context).apply {
-            setBackgroundColor(0x94040810.toInt())
+            setBackgroundColor(0x9909090B.toInt())
             alpha = 0f
             setOnClickListener { close() }
         }
@@ -158,9 +157,9 @@ class StreamControlDrawer(
             isClickable = true
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xF5121C2E.toInt(), 0xF70B1220.toInt())
+                intArrayOf(ConnectorDesign.BG_SURFACE, ConnectorDesign.BG_OBSIDIAN)
             ).apply {
-                setStroke(dp(1).coerceAtLeast(1), 0x381CE8A5)
+                setStroke(1, ConnectorDesign.BORDER_ELEVATED)
                 cornerRadius = dp(20).toFloat()
             }
             elevation = dp(16).toFloat()
@@ -197,7 +196,7 @@ class StreamControlDrawer(
             contentDescription = "关闭总控抽屉"
             setImageResource(R.drawable.ic_gc_close)
             setColorFilter(ConnectorDesign.TEXT_MUTED)
-            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE, 11)
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(7), dp(7), dp(7), dp(7))
             installPressScale()
@@ -208,14 +207,14 @@ class StreamControlDrawer(
 
         val telemetryBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = ConnectorDesign.cardDrawable(context, 0xCC0A111E.toInt(), ConnectorDesign.BORDER_SUBTLE, 12)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_OBSIDIAN, ConnectorDesign.BORDER_SUBTLE, 12)
             setPadding(dp(12), dp(7), dp(12), dp(7))
         }
         telemetryPrimary = TextView(context).apply {
             text = "— FPS   ·   解码 — ms   ·   RTT —"
             textSize = 12f
             typeface = Typeface.MONOSPACE
-            setTextColor(ConnectorDesign.EMERALD)
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
             setTypeface(typeface, Typeface.BOLD)
         }
         telemetrySecondary = TextView(context).apply {
@@ -246,7 +245,7 @@ class StreamControlDrawer(
         drawerCard.addView(sectionLabel("显示范围"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         val scopes = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ConnectorDesign.cardDrawable(context, 0xCC09101C.toInt(), ConnectorDesign.BORDER_SUBTLE, 14)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_OBSIDIAN, ConnectorDesign.BORDER_SUBTLE, 22, 0)
             val p = dp(4)
             setPadding(p, p, p, p)
         }
@@ -277,10 +276,10 @@ class StreamControlDrawer(
         drawerCard.addView(repair.apply {
             text = "修复独立虚拟屏"
             textSize = 12f
-            cornerRadius = dp(10)
+            cornerRadius = dp(999)
             backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
-            setTextColor(ConnectorDesign.EMERALD)
-            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
             strokeWidth = dp(1)
             installPressScale()
             setOnClickListener { monitorDisplay(true) }
@@ -294,19 +293,17 @@ class StreamControlDrawer(
             textSize = 11.5f
             setTypeface(typeface, Typeface.BOLD)
             icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_play)
-            iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.INK_DARK)
             iconSize = dp(13)
             iconPadding = dp(4)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            cornerRadius = dp(10)
+            cornerRadius = dp(999)
             minHeight = dp(34)
             insetTop = 0
             insetBottom = 0
             setPadding(dp(8), 0, dp(8), 0)
-            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
-            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
-            strokeWidth = dp(1)
-            setTextColor(ConnectorDesign.EMERALD)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
+            setTextColor(ConnectorDesign.INK_DARK)
             installPressScale()
             setOnClickListener {
                 callbacks.onFocusGameWindow()
@@ -324,7 +321,7 @@ class StreamControlDrawer(
             iconSize = dp(13)
             iconPadding = dp(4)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            cornerRadius = dp(10)
+            cornerRadius = dp(999)
             minHeight = dp(34)
             insetTop = 0
             insetBottom = 0
@@ -347,7 +344,7 @@ class StreamControlDrawer(
         drawerCard.addView(sectionLabel("画面比例快切 · 零重连即时生效"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val aspectRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ConnectorDesign.cardDrawable(context, 0xCC09101C.toInt(), ConnectorDesign.BORDER_SUBTLE, 14)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_OBSIDIAN, ConnectorDesign.BORDER_SUBTLE, 22, 0)
             val p = dp(4)
             setPadding(p, p, p, p)
         }
@@ -393,7 +390,7 @@ class StreamControlDrawer(
         drawerCard.addView(sectionLabel("操控模式"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val modes = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ConnectorDesign.cardDrawable(context, 0xCC09101C.toInt(), ConnectorDesign.BORDER_SUBTLE, 14)
+            background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_OBSIDIAN, ConnectorDesign.BORDER_SUBTLE, 22, 0)
             val p = dp(4)
             setPadding(p, p, p, p)
         }
@@ -473,6 +470,8 @@ class StreamControlDrawer(
         drawerCard.addView(hardware)
 
         drawerCard.addView(sectionLabel("虚拟手柄透明度"))
+        opacity.progressTintList = ColorStateList.valueOf(ConnectorDesign.ACCENT_BLUE)
+        opacity.thumbTintList = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
         opacity.contentDescription = "虚拟手柄透明度"
         opacity.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
@@ -501,7 +500,7 @@ class StreamControlDrawer(
         drawerPanel.addView(drawerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // 6. Pinned Bottom Session Exit Footer — ALWAYS visible without scrolling!
-        val divider = View(context).apply { setBackgroundColor(0x28FFFFFF) }
+        val divider = View(context).apply { setBackgroundColor(ConnectorDesign.BORDER_ELEVATED) }
         drawerPanel.addView(divider, LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
 
         val footerRow = LinearLayout(context).apply {
@@ -518,7 +517,7 @@ class StreamControlDrawer(
             iconSize = dp(16)
             iconPadding = dp(5)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            cornerRadius = dp(12)
+            cornerRadius = dp(999)
             minHeight = dp(42)
             insetTop = 0
             insetBottom = 0
@@ -544,7 +543,7 @@ class StreamControlDrawer(
             iconSize = dp(16)
             iconPadding = dp(5)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            cornerRadius = dp(12)
+            cornerRadius = dp(999)
             minHeight = dp(42)
             insetTop = 0
             insetBottom = 0
@@ -573,10 +572,15 @@ class StreamControlDrawer(
             gravity = Gravity.CENTER
             textSize = 12f
             setTextColor(ConnectorDesign.TEXT_PRIMARY)
-            minHeight = dp(42)
+            minHeight = dp(38)
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE_ELEVATED, ConnectorDesign.BORDER_SUBTLE)
+            installPressScale()
             setOnClickListener { click() }
         }
-        row.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            topMargin = dp(6)
+            if (row.childCount > 0) marginStart = dp(4)
+        })
         return button
     }
 
@@ -614,7 +618,7 @@ class StreamControlDrawer(
         setPadding(dp(12), dp(11), dp(12), dp(11))
         addView(ImageView(context).apply {
             setImageResource(iconRes)
-            setColorFilter(ConnectorDesign.EMERALD)
+            setColorFilter(ConnectorDesign.TEXT_PRIMARY)
         }, LinearLayout.LayoutParams(dp(20), dp(20)))
         addView(TextView(context).apply {
             text = title
@@ -681,16 +685,18 @@ class StreamControlDrawer(
         val active = callbacks.currentScaleMode()
         scaleButtons.forEach { (mode, container) ->
             val selected = mode == active
-            container.isSelected = selected
-            container.background = if (selected) {
-                ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11)
-            } else null
+            container.showSelection(selected)
             val icon = container.findViewWithTag<ImageView>("icon")
             val label = container.findViewWithTag<TextView>("label")
-            val tint = if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_MUTED
-            icon?.setColorFilter(tint)
-            label?.setTextColor(if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY)
+            icon?.setColorFilter(if (selected) ConnectorDesign.TEXT_PRIMARY else ConnectorDesign.TEXT_MUTED)
+            label?.setTextColor(ConnectorDesign.TEXT_PRIMARY)
         }
+    }
+
+    private fun View.showSelection(selected: Boolean) {
+        isSelected = selected
+        background = if (selected) ConnectorDesign.pillDrawable(context,
+            ConnectorDesign.BLUE_SOFT, ConnectorDesign.ACCENT_BLUE) else null
     }
 
     private fun updateHudTile(visibleNow: Boolean) {
@@ -702,10 +708,8 @@ class StreamControlDrawer(
         val mode = callbacks.inputMode()
         modeHint.text = mode.hint
         modeButtons.forEach { (key, button) ->
-            button.isSelected = key == mode
-            button.setTextColor(if (key == mode) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY)
-            button.background = if (key == mode) ConnectorDesign.cardDrawable(context,
-                ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11) else null
+            button.showSelection(key == mode)
+            button.setTextColor(ConnectorDesign.TEXT_PRIMARY)
         }
         exitBadge.text = if (callbacks.autoExit()) "已开启" else "已关闭"
     }
@@ -717,11 +721,8 @@ class StreamControlDrawer(
             if (hint.contains("遮挡")) ConnectorDesign.WARNING_AMBER else ConnectorDesign.TEXT_MUTED
         )
         scopeButtons.forEach { (scope, button) ->
-            val selected = callbacks.scope() == scope
-            button.isSelected = selected
-            button.setTextColor(if (selected) ConnectorDesign.EMERALD else ConnectorDesign.TEXT_PRIMARY)
-            button.background = if (selected) ConnectorDesign.cardDrawable(context,
-                ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_EMERALD, 11) else null
+            button.showSelection(callbacks.scope() == scope)
+            button.setTextColor(ConnectorDesign.TEXT_PRIMARY)
         }
     }
 

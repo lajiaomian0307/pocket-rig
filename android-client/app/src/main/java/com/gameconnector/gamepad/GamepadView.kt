@@ -2,7 +2,6 @@ package com.gameconnector.gamepad
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -15,12 +14,16 @@ import android.os.VibratorManager
 import android.view.MotionEvent
 import android.view.View
 import com.gameconnector.display.SafeAreaInsetsHelper.Margins
+import com.gameconnector.ui.ConnectorDesign.ACCENT_BLUE
+import com.gameconnector.ui.ConnectorDesign.BG_OBSIDIAN
+import com.gameconnector.ui.ConnectorDesign.BG_SURFACE
+import com.gameconnector.ui.ConnectorDesign.BG_SURFACE_ACTIVE
+import com.gameconnector.ui.ConnectorDesign.BG_SURFACE_ELEVATED
+import com.gameconnector.ui.ConnectorDesign.TEXT_MUTED
+import com.gameconnector.ui.ConnectorDesign.TEXT_PRIMARY
 import com.limelight.nvstream.input.ControllerPacket
 import kotlin.math.*
 
-internal val MINT = Color.rgb(28, 232, 165)
-internal val NAVY = Color.rgb(7, 11, 20)
-internal val PANEL = Color.rgb(17, 26, 43)
 internal fun View.dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
 internal fun View.safe(margins: Margins) = SafeArea(margins.left.toDouble(), margins.top.toDouble(),
     max(1, width - margins.left - margins.right).toDouble(),
@@ -79,7 +82,7 @@ internal class PadPainter {
             val origin = finger?.center ?: s.origin
             val x = origin.x.toFloat()
             val y = origin.y.toFloat()
-            val rimColor = if (active) MINT else 0xFFD9ECFF.toInt()
+            val rimColor = if (active) ACCENT_BLUE else TEXT_PRIMARY
 
             if (c.isPad) {
                 drawTouchLookZone(canvas, s, x, y, active, opacity, rimColor, area, engine == null)
@@ -108,7 +111,7 @@ internal class PadPainter {
     ) {
         val endX = x + s.w.toFloat()
         val endY = y + s.h.toFloat()
-        ink(if (active) 0xFF103831.toInt() else PANEL, if (editorPreview) 75 else 36, opacity)
+        ink(if (active) BG_SURFACE_ACTIVE else BG_SURFACE, if (editorPreview) 75 else 36, opacity)
         canvas.drawRoundRect(x, y, endX, endY, 26f, 26f, p)
         ink(rimColor, if (active) 220 else 135, opacity, if (active) 3.5f else 1.6f)
         canvas.drawRoundRect(x, y, endX, endY, 26f, 26f, p)
@@ -129,23 +132,23 @@ internal class PadPainter {
         opacity: Float,
         rimColor: Int,
     ) {
-        // Tactile slight compression + emerald halo bloom when pressed
+        // Tactile slight compression + halo bloom when pressed
         val r = if (active) baseR * 0.955f else baseR
         if (active) {
-            ink(MINT, 44, opacity)
+            ink(ACCENT_BLUE, 44, opacity)
             canvas.drawCircle(x, y, baseR * 1.20f, p)
-            ink(MINT, 84, opacity)
+            ink(ACCENT_BLUE, 84, opacity)
             canvas.drawCircle(x, y, baseR * 1.08f, p)
         } else {
             // Soft drop shadow
-            ink(0xFF02040A.toInt(), 115, opacity)
+            ink(BG_OBSIDIAN, 115, opacity)
             canvas.drawCircle(x, y + r * 0.06f, r * 1.02f, p)
         }
 
         // Frosted obsidian-slate layered dome
-        ink(if (active) 0xFF0E3E33.toInt() else 0xFF0E1726.toInt(), 210, opacity)
+        ink(if (active) BG_SURFACE_ACTIVE else BG_SURFACE, 210, opacity)
         canvas.drawCircle(x, y, r, p)
-        ink(if (active) 0xFF165B4B.toInt() else 0xFF192942.toInt(), 155, opacity)
+        ink(if (active) ACCENT_BLUE else BG_SURFACE_ELEVATED, 155, opacity)
         canvas.drawCircle(x, y - r * 0.05f, r * 0.84f, p)
 
         // Subtle top-lit specular sheen
@@ -161,14 +164,14 @@ internal class PadPainter {
         canvas.drawCircle(x, y, r - borderW * 0.5f, p)
 
         // Crisp label typography
-        ink(if (active) MINT else 0xFFF1F7FF.toInt(), 255, opacity)
+        ink(TEXT_PRIMARY, 255, opacity)
         val label = c.title.take(8)
         p.textSize = r * 0.84f
         p.textSize *= min(1f, r * 1.56f / p.measureText(label).coerceAtLeast(1f))
         canvas.drawText(label, x, y - (p.ascent() + p.descent()) * 0.5f, p)
 
         if (c.mode == Press.TOGGLE || c.mode == Press.TURBO) {
-            ink(MINT, 235, opacity)
+            ink(ACCENT_BLUE, 235, opacity)
             p.textSize = r * 0.30f
             canvas.drawText(if (c.mode == Press.TOGGLE) "锁" else "连", x, y + r * 0.70f, p)
         }
@@ -186,14 +189,14 @@ internal class PadPainter {
         opacity: Float,
     ) {
         // Outer recessed well + concentric calibrated dial
-        ink(0xFF02040A.toInt(), 110, opacity)
+        ink(BG_OBSIDIAN, 110, opacity)
         canvas.drawCircle(x, y + r * 0.04f, r * 1.02f, p)
 
-        ink(0xFF0A111F.toInt(), 185, opacity)
+        ink(BG_OBSIDIAN, 185, opacity)
         canvas.drawCircle(x, y, r, p)
 
         val outerRimW = max(1.5f, r * 0.036f)
-        ink(if (active) 0xFF7BEFD0.toInt() else 0xFFAEC7E4.toInt(), 145, opacity, outerRimW)
+        ink(if (active) ACCENT_BLUE else TEXT_MUTED, 145, opacity, outerRimW)
         canvas.drawCircle(x, y, r - outerRimW * 0.5f, p)
 
         // Inner concentric calibration ring
@@ -203,20 +206,20 @@ internal class PadPainter {
         // 4 cardinal calibration tick marks
         val tickInner = r * 0.83f
         val tickOuter = r * 0.94f
-        ink(if (active) MINT else 0xFFB8CEE8.toInt(), 130, opacity, max(1.4f, r * 0.028f))
+        ink(if (active) ACCENT_BLUE else TEXT_MUTED, 130, opacity, max(1.4f, r * 0.028f))
         canvas.drawLine(x, y - tickInner, x, y - tickOuter, p)
         canvas.drawLine(x, y + tickInner, x, y + tickOuter, p)
         canvas.drawLine(x - tickInner, y, x - tickOuter, y, p)
         canvas.drawLine(x + tickInner, y, x + tickOuter, y, p)
 
-        // Directional emerald glow arc along outer rim when stick is deflected
+        // Directional glow arc along outer rim when stick is deflected
         val mag = hypot(v.x, v.y).toFloat()
         if (mag > 0.12f) {
             val angleDeg = Math.toDegrees(atan2(-v.y, v.x)).toFloat()
             val sweep = (42f + 38f * mag.coerceAtMost(1f))
             val pad = outerRimW
             arcRect.set(x - r + pad, y - r + pad, x + r - pad, y + r - pad)
-            ink(MINT, (150 + (105 * mag.coerceAtMost(1f)).toInt()), opacity, max(2.6f, r * 0.072f))
+            ink(ACCENT_BLUE, (150 + (105 * mag.coerceAtMost(1f)).toInt()), opacity, max(2.6f, r * 0.072f))
             canvas.drawArc(arcRect, angleDeg - sweep * 0.5f, sweep, false, p)
         }
 
@@ -226,25 +229,25 @@ internal class PadPainter {
         val capR = r * 0.41f
 
         if (touched) {
-            ink(MINT, 52, opacity)
+            ink(ACCENT_BLUE, 52, opacity)
             canvas.drawCircle(capX, capY, capR * 1.24f, p)
         }
         // Cap shadow
-        ink(0xFF02040A.toInt(), 145, opacity)
+        ink(BG_OBSIDIAN, 145, opacity)
         canvas.drawCircle(capX, capY + capR * 0.12f, capR, p)
 
         // Stereoscopic frosted cap dome
-        ink(if (active) 0xFF13483C.toInt() else 0xFF18273E.toInt(), 235, opacity)
+        ink(if (active) BG_SURFACE_ACTIVE else BG_SURFACE_ELEVATED, 235, opacity)
         canvas.drawCircle(capX, capY, capR, p)
-        ink(if (active) MINT else 0xFFD9ECFF.toInt(), if (active) 250 else 200, opacity, max(1.6f, capR * 0.10f))
+        ink(if (active) ACCENT_BLUE else TEXT_PRIMARY, if (active) 250 else 200, opacity, max(1.6f, capR * 0.10f))
         canvas.drawCircle(capX, capY, capR - max(0.8f, capR * 0.05f), p)
 
         // Inner concave thumb grip ring
-        ink(if (active) MINT else 0xFFFFFFFF.toInt(), if (active) 140 else 58, opacity, max(1.1f, capR * 0.06f))
+        ink(if (active) ACCENT_BLUE else 0xFFFFFFFF.toInt(), if (active) 140 else 58, opacity, max(1.1f, capR * 0.06f))
         canvas.drawCircle(capX, capY, capR * 0.56f, p)
 
         if (!touched) {
-            ink(0xFFE6F2FF.toInt(), 215, opacity)
+            ink(TEXT_PRIMARY, 215, opacity)
             p.textSize = r * 0.28f
             canvas.drawText(c.title.take(3), capX, capY - (p.ascent() + p.descent()) * 0.5f, p)
         }
@@ -260,18 +263,18 @@ internal class PadPainter {
         opacity: Float,
     ) {
         // Recessed circular base housing
-        ink(0xFF02040A.toInt(), 115, opacity)
+        ink(BG_OBSIDIAN, 115, opacity)
         canvas.drawCircle(x, y + r * 0.05f, r * 1.02f, p)
-        ink(0xFF0B1322.toInt(), 195, opacity)
+        ink(BG_OBSIDIAN, 195, opacity)
         canvas.drawCircle(x, y, r, p)
-        ink(if (active) 0xFF6AE8C0.toInt() else 0xFFA5BEDA.toInt(), 135, opacity, max(1.4f, r * 0.036f))
+        ink(if (active) ACCENT_BLUE else TEXT_MUTED, 135, opacity, max(1.4f, r * 0.036f))
         canvas.drawCircle(x, y, r - r * 0.02f, p)
 
         // Unified frosted cross body
         val armHalf = r * 0.25f
         val armReach = r * 0.82f
         val corner = r * 0.11f
-        ink(0xFF17273E.toInt(), 230, opacity)
+        ink(BG_SURFACE_ELEVATED, 230, opacity)
         canvas.drawRoundRect(x - armHalf, y - armReach, x + armHalf, y + armReach, corner, corner, p)
         canvas.drawRoundRect(x - armReach, y - armHalf, x + armReach, y + armHalf, corner, corner, p)
 
@@ -282,41 +285,41 @@ internal class PadPainter {
         val rightOn = (pressedMask and ControllerPacket.RIGHT_FLAG) != 0
 
         if (upOn) {
-            ink(MINT, 95, opacity)
+            ink(ACCENT_BLUE, 95, opacity)
             canvas.drawRoundRect(x - armHalf, y - armReach, x + armHalf, y - armHalf * 0.4f, corner, corner, p)
         }
         if (downOn) {
-            ink(MINT, 95, opacity)
+            ink(ACCENT_BLUE, 95, opacity)
             canvas.drawRoundRect(x - armHalf, y + armHalf * 0.4f, x + armHalf, y + armReach, corner, corner, p)
         }
         if (leftOn) {
-            ink(MINT, 95, opacity)
+            ink(ACCENT_BLUE, 95, opacity)
             canvas.drawRoundRect(x - armReach, y - armHalf, x - armHalf * 0.4f, y + armHalf, corner, corner, p)
         }
         if (rightOn) {
-            ink(MINT, 95, opacity)
+            ink(ACCENT_BLUE, 95, opacity)
             canvas.drawRoundRect(x + armHalf * 0.4f, y - armHalf, x + armReach, y + armHalf, corner, corner, p)
         }
 
         // Cross specular stroke
         val strokeW = max(1.3f, r * 0.032f)
-        ink(if (active) MINT else 0xFFD5E9FF.toInt(), 175, opacity, strokeW)
+        ink(if (active) ACCENT_BLUE else TEXT_PRIMARY, 175, opacity, strokeW)
         canvas.drawRoundRect(x - armHalf, y - armReach, x + armHalf, y + armReach, corner, corner, p)
         canvas.drawRoundRect(x - armReach, y - armHalf, x + armReach, y + armHalf, corner, corner, p)
         // Mask inner cross intersection lines cleanly
-        ink(0xFF17273E.toInt(), 235, opacity)
+        ink(BG_SURFACE_ELEVATED, 235, opacity)
         canvas.drawRect(x - armHalf + strokeW, y - armHalf + strokeW, x + armHalf - strokeW, y + armHalf - strokeW, p)
 
         // Directional chevron triangles on each arm
         val d = r * 0.57f
         val tri = r * 0.11f
-        drawDirectionTriangle(canvas, x, y - d, 0f, tri, if (upOn) MINT else 0xFFD9ECFF.toInt(), if (upOn) 255 else 195, opacity)
-        drawDirectionTriangle(canvas, x, y + d, 180f, tri, if (downOn) MINT else 0xFFD9ECFF.toInt(), if (downOn) 255 else 195, opacity)
-        drawDirectionTriangle(canvas, x - d, y, 270f, tri, if (leftOn) MINT else 0xFFD9ECFF.toInt(), if (leftOn) 255 else 195, opacity)
-        drawDirectionTriangle(canvas, x + d, y, 90f, tri, if (rightOn) MINT else 0xFFD9ECFF.toInt(), if (rightOn) 255 else 195, opacity)
+        drawDirectionTriangle(canvas, x, y - d, 0f, tri, if (upOn) ACCENT_BLUE else TEXT_PRIMARY, if (upOn) 255 else 195, opacity)
+        drawDirectionTriangle(canvas, x, y + d, 180f, tri, if (downOn) ACCENT_BLUE else TEXT_PRIMARY, if (downOn) 255 else 195, opacity)
+        drawDirectionTriangle(canvas, x - d, y, 270f, tri, if (leftOn) ACCENT_BLUE else TEXT_PRIMARY, if (leftOn) 255 else 195, opacity)
+        drawDirectionTriangle(canvas, x + d, y, 90f, tri, if (rightOn) ACCENT_BLUE else TEXT_PRIMARY, if (rightOn) 255 else 195, opacity)
 
         // Center concave pivot
-        ink(0xFF0B1322.toInt(), 235, opacity)
+        ink(BG_OBSIDIAN, 235, opacity)
         canvas.drawCircle(x, y, r * 0.13f, p)
     }
 

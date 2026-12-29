@@ -1,6 +1,8 @@
 package com.gameconnector.ui
 
 import android.app.Activity
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -32,9 +34,12 @@ internal class PerformanceProfileSheet(
 
     init {
         panel.setPadding(dp(18), dp(12), dp(18), dp(24))
-        panel.background = ConnectorDesign.cardDrawable(activity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 24)
-        panel.addView(label(gameName ?: "全局显示、性能与手柄设置", 20f))
+        panel.background = ConnectorDesign.cardDrawable(activity, ConnectorDesign.BG_SURFACE, ConnectorDesign.BORDER_SUBTLE, 24, 0)
+        panel.addView(label(gameName ?: "全局显示、性能与手柄设置", 20f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        })
         summary.setTextColor(ConnectorDesign.TEXT_MUTED)
+        summary.textSize = 13f
         panel.addView(summary)
         val resolutionPanel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         choices(panel, "性能模式", listOf("自动满血", "自定义"), { if (performance.autoMax) 0 else 1 }) {
@@ -105,7 +110,7 @@ internal class PerformanceProfileSheet(
         choices(panel, "串流视野", StreamViewScope.entries.map { it.label }, { draft.viewScope.ordinal }) {
             draft = draft.copy(viewScope = StreamViewScope.entries[it])
         }
-        choices(panel, "配置更改", listOf("取消", "应用"), { -1 }) {
+        choices(panel, "配置更改", listOf("取消", "应用"), { -1 }, primaryIndex = 1) {
             if (it == 1) apply(draft)
             dismiss()
         }
@@ -125,7 +130,8 @@ internal class PerformanceProfileSheet(
     private fun toggle(title: String, current: () -> Boolean, choose: (Boolean) -> Unit) =
         choices(panel, title, listOf("关闭", "开启"), { if (current()) 1 else 0 }) { choose(it == 1) }
 
-    private fun choices(parent: LinearLayout, title: String, values: List<String>, current: () -> Int, choose: (Int) -> Unit) {
+    private fun choices(parent: LinearLayout, title: String, values: List<String>, current: () -> Int,
+                        primaryIndex: Int? = null, choose: (Int) -> Unit) {
         parent.addView(label(title, 14f))
         values.indices.chunked(3).forEach { group ->
             val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -133,14 +139,28 @@ internal class PerformanceProfileSheet(
                 val item = MaterialButton(activity).apply {
                     text = values[index]
                     isAllCaps = false
+                    textSize = 13f
+                    minWidth = 0
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
                     minHeight = dp(44)
+                    cornerRadius = dp(999)
+                    insetTop = dp(2)
+                    insetBottom = dp(2)
                     setOnClickListener { choose(index); refresh() }
                 }
                 ControllerNavigation.focusable(item)
                 renderGroups += {
-                    item.backgroundTintList = android.content.res.ColorStateList.valueOf(
-                        if (index == current()) ConnectorDesign.EMERALD else ConnectorDesign.BG_SURFACE_ELEVATED)
-                    item.setTextColor(if (index == current()) ConnectorDesign.INK_DARK else ConnectorDesign.TEXT_PRIMARY)
+                    val selected = index == current()
+                    item.isSelected = selected
+                    item.backgroundTintList = ColorStateList.valueOf(when {
+                        index == primaryIndex -> ConnectorDesign.TEXT_PRIMARY
+                        selected -> ConnectorDesign.BLUE_SOFT
+                        else -> ConnectorDesign.BG_SURFACE_ELEVATED
+                    })
+                    item.strokeWidth = if (selected) dp(1) else 1
+                    item.strokeColor = ColorStateList.valueOf(
+                        if (selected) ConnectorDesign.ACCENT_BLUE else ConnectorDesign.BORDER_SUBTLE)
+                    item.setTextColor(if (index == primaryIndex) ConnectorDesign.INK_DARK else ConnectorDesign.TEXT_PRIMARY)
                 }
                 row.addView(item, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(5) })
             }
@@ -155,6 +175,8 @@ internal class PerformanceProfileSheet(
         addView(label)
         val bar = SeekBar(activity).apply {
             this.max = max - min
+            progressTintList = ColorStateList.valueOf(ConnectorDesign.ACCENT_BLUE)
+            thumbTintList = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
             progress = initial.coerceIn(min, max) - min
             contentDescription = title
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {

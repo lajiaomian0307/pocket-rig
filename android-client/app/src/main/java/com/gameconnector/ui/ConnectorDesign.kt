@@ -3,29 +3,38 @@ package com.gameconnector.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.graphics.ColorUtils
 import kotlin.math.roundToInt
 
 object ConnectorDesign {
-    const val BG_OBSIDIAN = 0xFF070B14.toInt()
-    const val BG_SURFACE = 0xFF111A2B.toInt()
-    const val BG_SURFACE_ELEVATED = 0xFF162238.toInt()
-    const val BG_SURFACE_ACTIVE = 0xFF0D282C.toInt()
-    const val BORDER_SUBTLE = 0x1FFFFFFF
-    const val BORDER_ELEVATED = 0x2EFFFFFF
-    const val BORDER_EMERALD = 0x801CE8A5.toInt()
-    const val EMERALD = 0xFF1CE8A5.toInt()
-    const val EMERALD_SOFT = 0x241CE8A5
-    const val TEXT_PRIMARY = 0xFFF1F5F9.toInt()
-    const val TEXT_MUTED = 0xFF94A3B8.toInt()
-    const val WARNING_AMBER = 0xFFFFB84D.toInt()
-    const val DANGER_RED = 0xFFFF5C72.toInt()
-    const val DANGER_SURFACE = 0xFF28121B.toInt()
-    const val DANGER_BORDER = 0x88FF5C72.toInt()
-    const val INK_DARK = 0xFF04151B.toInt()
+    const val BG_OBSIDIAN = 0xFF09090B.toInt()
+    const val BG_SURFACE = 0xFF131318.toInt()
+    const val BG_SURFACE_ELEVATED = 0xFF1A1A22.toInt()
+    const val BG_SURFACE_ACTIVE = 0xFF1E202B.toInt()
+    const val BORDER_SUBTLE = 0x16FFFFFF
+    const val BORDER_ELEVATED = 0x26FFFFFF
+    const val ACCENT_BLUE = 0xFF3B82F6.toInt()
+    const val BLUE_SOFT = 0x383B82F6
+    const val BORDER_EMERALD = 0x7022C55E
+    const val EMERALD = 0xFF22C55E.toInt()
+    const val EMERALD_SOFT = 0x3022C55E
+    const val TEXT_PRIMARY = 0xFFF4F4F6.toInt()
+    const val TEXT_MUTED = 0xFFACADB9.toInt()
+    const val WARNING_AMBER = 0xFFF59E0B.toInt()
+    const val DANGER_RED = 0xFFF43F5E.toInt()
+    const val DANGER_SURFACE = 0xFF271218.toInt()
+    const val DANGER_BORDER = 0x88F43F5E.toInt()
+    const val INK_DARK = BG_OBSIDIAN
 
     fun dp(context: Context, value: Int): Int =
         (context.resources.displayMetrics.density * value).roundToInt()
@@ -42,18 +51,73 @@ object ConnectorDesign {
         cornerRadius = dp(context, radiusDp).toFloat()
     }
 
-    fun heroDrawable(context: Context, accentColor: Int = EMERALD): GradientDrawable {
-        val r = Color.red(accentColor)
-        val g = Color.green(accentColor)
-        val b = Color.blue(accentColor)
-        val topTint = Color.argb(255, (14 + r / 6).coerceAtMost(72), (24 + g / 5).coerceAtMost(84), (40 + b / 5).coerceAtMost(96))
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(topTint, BG_SURFACE, 0xFF0B1322.toInt())
-        ).apply {
-            setStroke(dp(context, 1).coerceAtLeast(1), Color.argb(115, r, g, b))
-            cornerRadius = dp(context, 22).toFloat()
+    fun heroDrawable(context: Context, accentColor: Int = ACCENT_BLUE): GradientDrawable =
+        ambientStage(context, accentColor, 22, context.resources.configuration.screenWidthDp.coerceIn(320, 540))
+
+    fun posterStageDrawable(context: Context, accentColor: Int): GradientDrawable =
+        ambientStage(context, accentColor, 16, 152)
+
+    private fun ambientStage(context: Context, accent: Int, radius: Int, reach: Int) = GradientDrawable().apply {
+        gradientType = GradientDrawable.RADIAL_GRADIENT
+        setGradientCenter(.12f, .08f)
+        gradientRadius = dp(context, reach).toFloat()
+        colors = intArrayOf(
+            ColorUtils.blendARGB(BG_SURFACE_ELEVATED, accent, .36f),
+            ColorUtils.blendARGB(BG_SURFACE, accent, .10f),
+            BG_SURFACE
+        )
+        setStroke(1, BORDER_ELEVATED)
+        cornerRadius = dp(context, radius).toFloat()
+    }
+
+    fun focusRingDrawable(context: Context, accentColor: Int): GradientDrawable =
+        cardDrawable(context, Color.TRANSPARENT, ColorUtils.blendARGB(accentColor, TEXT_PRIMARY, .62f), 16, 2)
+
+    /** A stable cover for libraries that don't provide artwork. */
+    internal fun placeholderAccent(name: String): Int {
+        // Spread consecutive titles (e.g. editions 1, 2, 3) around the color wheel.
+        val hue = Math.floorMod(name.hashCode() * 137, 360).toFloat()
+        return Color.HSVToColor(floatArrayOf(hue, .62f, .9f))
+    }
+
+    internal class Monogram(name: String, accent: Int) : Drawable() {
+        private val initial = name.trim().ifEmpty { "?" }.let { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase()
+        private val tilt = Math.floorMod(name.hashCode(), 80) - 40f
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.blendARGB(accent, TEXT_PRIMARY, .22f)
+            strokeWidth = 2f
         }
+        private val letter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create("sans-serif-black", Typeface.ITALIC)
+            textAlign = Paint.Align.CENTER
+            textSize = if (initial.first().code > 127) 48f else 56f
+            color = TEXT_PRIMARY
+        }
+
+        override fun getIntrinsicWidth() = 100
+        override fun getIntrinsicHeight() = 100
+        override fun draw(canvas: Canvas) {
+            val checkpoint = canvas.save()
+            canvas.translate(bounds.exactCenterX(), bounds.exactCenterY())
+            val scale = minOf(bounds.width(), bounds.height()) / 100f
+            canvas.scale(scale, scale)
+            canvas.rotate(tilt)
+            for (i in 0..3) {
+                val radius = 34f + 4f * i
+                line.alpha = letter.alpha * (4 - i) / 6
+                canvas.drawArc(-radius, -radius, radius, radius, i * 18f, 128f, false, line)
+                canvas.drawArc(-radius, -radius, radius, radius, i * 18f + 180f, 128f, false, line)
+            }
+            canvas.rotate(-tilt)
+            canvas.drawText(initial, -2f, -(letter.ascent() + letter.descent()) / 2f, letter)
+            canvas.restoreToCount(checkpoint)
+        }
+
+        override fun setAlpha(alpha: Int) { letter.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(filter: ColorFilter?) { letter.colorFilter = filter; invalidateSelf() }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
     fun pillDrawable(
@@ -67,46 +131,25 @@ object ConnectorDesign {
         cornerRadius = dp(context, radiusDp).toFloat()
     }
 
-    /** Extract a rich ambient tint from a game icon without extra dependencies or blocking. */
+    /** Prefer one dominant hue so complementary colors don't average to grey. */
     fun extractAmbientAccent(bitmap: Bitmap?): Int {
-        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return EMERALD
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        var weightSum = 0L
-        val stepX = (bitmap.width / 8).coerceAtLeast(1)
-        val stepY = (bitmap.height / 8).coerceAtLeast(1)
-        var y = 0
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
+        if (bitmap == null || bitmap.isRecycled) return ACCENT_BLUE
+        val weights = FloatArray(12)
+        val hsv = FloatArray(3)
+        for (y in 0 until bitmap.height step (bitmap.height / 8).coerceAtLeast(1)) {
+            for (x in 0 until bitmap.width step (bitmap.width / 8).coerceAtLeast(1)) {
                 val pixel = bitmap.getPixel(x, y)
-                val a = Color.alpha(pixel)
-                if (a > 128) {
-                    val r = Color.red(pixel)
-                    val g = Color.green(pixel)
-                    val b = Color.blue(pixel)
-                    val max = maxOf(r, g, b)
-                    val min = minOf(r, g, b)
-                    val sat = max - min
-                    if (max in 45..245 && sat >= 24) {
-                        val w = (sat + 16).toLong()
-                        rSum += r * w
-                        gSum += g * w
-                        bSum += g * w
-                        weightSum += w
-                    }
+                if (Color.alpha(pixel) <= 128) continue
+                Color.colorToHSV(pixel, hsv)
+                if (hsv[1] >= .18f && hsv[2] >= .22f) {
+                    val bin = (hsv[0] / 30f).roundToInt() % weights.size
+                    weights[bin] += hsv[1] * hsv[2]
                 }
-                x += stepX
             }
-            y += stepY
         }
-        if (weightSum == 0L) return EMERALD
-        return Color.rgb(
-            (rSum / weightSum).toInt().coerceIn(28, 235),
-            (gSum / weightSum).toInt().coerceIn(48, 240),
-            (bSum / weightSum).toInt().coerceIn(64, 245)
-        )
+        val dominant = weights.indices.maxBy { weights[it] }
+        if (weights[dominant] == 0f) return ACCENT_BLUE
+        return Color.HSVToColor(floatArrayOf(dominant * 30f, .68f, .92f))
     }
 
     @SuppressLint("ClickableViewAccessibility")

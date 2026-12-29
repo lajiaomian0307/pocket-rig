@@ -88,8 +88,8 @@ class GameLaunchSplashOverlay(
         haloView = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x161CE8A5)
-                setStroke(dp(2).coerceAtLeast(1), 0x661CE8A5)
+                setColor(ConnectorDesign.BLUE_SOFT)
+                setStroke(dp(2).coerceAtLeast(1), ConnectorDesign.BORDER_ELEVATED)
             }
         }
         emblemBox.addView(haloView, LayoutParams(dp(116), dp(116), Gravity.CENTER))
@@ -98,7 +98,7 @@ class GameLaunchSplashOverlay(
             background = ConnectorDesign.cardDrawable(
                 context,
                 fillColor = ConnectorDesign.BG_SURFACE_ELEVATED,
-                strokeColor = ConnectorDesign.BORDER_EMERALD,
+                strokeColor = ConnectorDesign.BORDER_ELEVATED,
                 radiusDp = 24
             )
             elevation = dp(8).toFloat()
@@ -106,7 +106,7 @@ class GameLaunchSplashOverlay(
         }
         iconImage = ImageView(context).apply {
             setImageResource(R.drawable.ic_gc_gamepad)
-            setColorFilter(ConnectorDesign.EMERALD)
+            setColorFilter(ConnectorDesign.TEXT_PRIMARY)
             scaleType = ImageView.ScaleType.FIT_CENTER
             val pad = dp(18)
             setPadding(pad, pad, pad, pad)
@@ -119,10 +119,10 @@ class GameLaunchSplashOverlay(
         val badge = TextView(context).apply {
             text = if (useVirtualDisplay) "SudoVDA 专属虚拟屏  ·  HEVC 低延迟直连" else "物理主屏  ·  HEVC 低延迟直连"
             textSize = 11.5f
-            setTextColor(ConnectorDesign.EMERALD)
+            setTextColor(ConnectorDesign.TEXT_PRIMARY)
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(12), dp(5), dp(12), dp(5))
-            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.EMERALD_SOFT, 0x551CE8A5)
+            background = ConnectorDesign.pillDrawable(context, ConnectorDesign.BG_SURFACE_ACTIVE, ConnectorDesign.BORDER_ELEVATED)
         }
         center.addView(badge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
 
@@ -144,7 +144,7 @@ class GameLaunchSplashOverlay(
         }
         center.addView(stageLabel, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
 
-        // Smooth animated emerald shimmer bar
+        // Smooth animated shimmer bar
         progressBar = ShimmerProgressView(context)
         center.addView(progressBar, LinearLayout.LayoutParams(dp(240), dp(5)).apply { topMargin = dp(20) })
 
@@ -156,12 +156,12 @@ class GameLaunchSplashOverlay(
             isAllCaps = false
             textSize = 13f
             icon = ContextCompat.getDrawable(context, R.drawable.ic_gc_play)
-            iconTint = ColorStateList.valueOf(ConnectorDesign.EMERALD)
+            iconTint = ColorStateList.valueOf(ConnectorDesign.TEXT_PRIMARY)
             iconSize = dp(16)
             iconPadding = dp(6)
             cornerRadius = dp(18)
-            backgroundTintList = ColorStateList.valueOf(0xD9111A2B.toInt())
-            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_EMERALD)
+            backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ELEVATED)
+            strokeColor = ColorStateList.valueOf(ConnectorDesign.BORDER_ELEVATED)
             strokeWidth = dp(1)
             setTextColor(ConnectorDesign.TEXT_PRIMARY)
             alpha = 0f
@@ -320,7 +320,7 @@ class GameLaunchSplashOverlay(
 
     private class AmbientBackdropViewDrawable : GradientDrawable(
         Orientation.TL_BR,
-        intArrayOf(0xFF050913.toInt(), 0xFF0B1628.toInt(), 0xFF070B14.toInt())
+        intArrayOf(ConnectorDesign.BG_OBSIDIAN, ConnectorDesign.BG_SURFACE, ConnectorDesign.BG_OBSIDIAN)
     ) {
         private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var lastW = -1
@@ -339,7 +339,7 @@ class GameLaunchSplashOverlay(
                     w * 0.5f,
                     h * 0.44f,
                     radius,
-                    intArrayOf(0x2E1CE8A5, 0x101CE8A5, Color.TRANSPARENT),
+                    intArrayOf(ConnectorDesign.BLUE_SOFT, 0x103B82F6, Color.TRANSPARENT),
                     floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
                 )
@@ -383,7 +383,7 @@ class GameLaunchSplashOverlay(
             val startX = -segW + (w + segW) * phase
             barPaint.shader = LinearGradient(
                 startX, 0f, startX + segW, 0f,
-                intArrayOf(Color.TRANSPARENT, ConnectorDesign.EMERALD, Color.TRANSPARENT),
+                intArrayOf(Color.TRANSPARENT, ConnectorDesign.ACCENT_BLUE, Color.TRANSPARENT),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )

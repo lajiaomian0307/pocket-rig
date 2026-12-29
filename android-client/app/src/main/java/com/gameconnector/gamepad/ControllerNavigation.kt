@@ -1,13 +1,15 @@
 package com.gameconnector.gamepad
 
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
+import com.gameconnector.ui.ConnectorDesign
+import com.google.android.material.button.MaterialButton
 import kotlin.math.abs
 
 object ControllerNavigation {
@@ -19,10 +21,10 @@ object ControllerNavigation {
     fun focusable(view: View) {
         view.isFocusable = true
         view.foreground = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply {
-                setColor(Color.TRANSPARENT)
-                cornerRadius = view.resources.displayMetrics.density * 10
-                setStroke((view.resources.displayMetrics.density * 2).toInt().coerceAtLeast(1), 0xFF1CE8A5.toInt())
+            addState(intArrayOf(android.R.attr.state_focused), ConnectorDesign.focusRingDrawable(
+                view.context, ConnectorDesign.ACCENT_BLUE
+            ).apply {
+                if (view is MaterialButton || view is ImageButton) cornerRadius = ConnectorDesign.dp(view.context, 999).toFloat()
             })
             addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         }

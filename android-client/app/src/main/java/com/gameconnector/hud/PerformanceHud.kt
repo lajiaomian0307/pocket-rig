@@ -73,10 +73,10 @@ class PerformanceHud @JvmOverloads constructor(
         setPadding(dp(12), dp(7), dp(12), dp(7))
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xEB152338.toInt(), 0xD9070B14.toInt())
+            intArrayOf(0xEB1A1A22.toInt(), 0xD909090B.toInt())
         ).apply {
             cornerRadius = dp(17).toFloat()
-            setStroke(dp(1).coerceAtLeast(1), 0x661CE8A5)
+            setStroke(dp(1).coerceAtLeast(1), ConnectorDesign.BORDER_ELEVATED)
         }
         elevation = dp(12).toFloat()
         setOnClickListener {
@@ -110,7 +110,7 @@ class PerformanceHud @JvmOverloads constructor(
             iconRes = R.drawable.ic_gc_settings,
             label = "总控",
             description = "打开控制面板",
-            accent = ConnectorDesign.EMERALD
+            accent = ConnectorDesign.TEXT_PRIMARY
         ) {
             setHudVisibility(HudVisibility.BRIEF, persist = false)
             openControlsAction?.invoke()
@@ -148,8 +148,8 @@ class PerformanceHud @JvmOverloads constructor(
         isFocusable = true
         setPadding(dp(10), dp(7), dp(11), dp(7))
         background = GradientDrawable().apply {
-            setColor(0xEB0D1626.toInt())
-            setStroke(dp(1).coerceAtLeast(1), if (accent == ConnectorDesign.EMERALD) 0x661CE8A5 else ConnectorDesign.BORDER_SUBTLE)
+            setColor(0xEB131318.toInt())
+            setStroke(dp(1).coerceAtLeast(1), if (accent == ConnectorDesign.TEXT_PRIMARY) ConnectorDesign.BORDER_ELEVATED else ConnectorDesign.BORDER_SUBTLE)
             cornerRadius = dp(17).toFloat()
         }
         addView(ImageView(context).apply {
@@ -159,7 +159,7 @@ class PerformanceHud @JvmOverloads constructor(
         addView(TextView(context).apply {
             text = label
             textSize = 11.5f
-            setTextColor( if (accent == ConnectorDesign.EMERALD) ConnectorDesign.TEXT_PRIMARY else ConnectorDesign.TEXT_MUTED )
+            setTextColor(accent)
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(5), 0, 0, 0)
         })
@@ -260,8 +260,8 @@ class PerformanceHud @JvmOverloads constructor(
 
     companion object {
         internal fun healthColor(rtt: Int, loss: Double) = when {
-            rtt >= 60 || loss >= 2.0 -> 0xFFFF8379.toInt()
-            rtt >= 25 || loss >= 0.5 -> 0xFFFFC56D.toInt()
+            rtt >= 60 || loss >= 2.0 -> ConnectorDesign.DANGER_RED
+            rtt >= 25 || loss >= 0.5 -> ConnectorDesign.WARNING_AMBER
             else -> ConnectorDesign.EMERALD
         }
 

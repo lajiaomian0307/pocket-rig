@@ -3,12 +3,18 @@ package com.gameconnector
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Rect
 import android.os.Looper
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.Insets
@@ -19,8 +25,11 @@ import com.gameconnector.display.DisplayAspectMode
 import com.gameconnector.display.QualityPreset
 import com.gameconnector.display.StreamProfile
 import com.gameconnector.hud.PerformanceHud
+import com.gameconnector.ui.ConnectorDesign
 import com.gameconnector.ui.HomeActivity
 import com.gameconnector.ui.HomeModel
+import com.gameconnector.ui.HomeState
+import com.gameconnector.ui.shortBadge
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.shadows.ShadowMoonBridge
 import okhttp3.OkHttpClient
@@ -32,6 +41,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -182,6 +192,158 @@ class HomeTest {
         val recreatedRoot = controller.get().findViewById<ViewGroup>(android.R.id.content)
         assertTrue(recreatedRoot.descendants().filterIsInstance<TextView>().any { it.text.contains("16:9 适配") })
         controller.pause().stop().destroy()
+    }
+
+    private fun HomeActivity.press(key: Int, repeat: Int = 0): Boolean =
+        dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, key, repeat).apply {
+            source = InputDevice.SOURCE_GAMEPAD
+        })
+
+    private val games = listOf(
+        LibraryGame("a", "Rally", "Rally", true, false, lastPlayedAt = 10L),
+        LibraryGame("b", "Orbit", "Orbit", false, false, lastPlayedAt = 30L),
+        LibraryGame("c", "Journey", "Journey", false, false)
+    )
+
+    private fun library() = HomeState(
+        host = HostSession(hostId, "Gaming PC", ip, 19527, 47989, secret, "bound"),
+        connected = true, games = games, performance = com.gameconnector.display.StreamPerformanceConfig(),
+        ping = LanPing(4.1, 0.2), telemetry = HostTelemetry("NVIDIA GeForce RTX 3060 Laptop GPU", 41)
+    )
+
+    @Test fun handheldGalleryCyclesAndKeepsTheSelectedGameAcrossUpdates() {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val state = library()
+        fun labels() = root.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        fun featured(name: String, count: Int = games.size) {
+            val shelf = root.descendants().filterIsInstance<HorizontalScrollView>().single()
+            val posters = shelf.descendants().filter { it.isClickable }.toList()
+            assertEquals(count, posters.size)
+            assertTrue(posters.all { it.isFocusable })
+            assertEquals(name, posters.single { it.isSelected }.contentDescription)
+            assertEquals(2, labels().count { it == name })
+            assertEquals(1, labels().count { it == "立即开玩" })
+        }
+        activity.render(state)
+        assertEquals("5G P2P", EndpointKind.P2P.shortBadge)
+        assertTrue(labels().containsAll(listOf("局域网", "4.1 ms · RTX 3060 41°C", "手柄布局", "本游画质")))
+        featured("Orbit")
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_R1))
+        featured("Journey")
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_R1, repeat = 1))
+        featured("Journey")
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_R1))
+        featured("Rally")
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_L1))
+        featured("Journey")
+        activity.render(state.copy(profileRevision = 1, ping = null))
+        featured("Journey")
+        activity.render(state.copy(connected = false, games = emptyList(), progress = "同步中"))
+        activity.render(state)
+        featured("Journey")
+        activity.render(state.copy(games = games.take(2)))
+        featured("Orbit", count = 2)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun posterClicksAndPadFocusUpdateHeroAndProfileTarget() {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        activity.render(library())
+        val shelf = root.descendants().filterIsInstance<HorizontalScrollView>().single()
+        val posters = shelf.descendants().filter { it.isClickable }.toList()
+        posters.first().performClick()
+        assertTrue(posters.first().isSelected)
+        assertTrue(root.descendants().filterIsInstance<TextView>().any { it.text == "独立虚拟屏" })
+        assertTrue(posters[1].requestFocus())
+        assertTrue(posters[1].isSelected)
+        assertTrue(activity.press(KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertTrue(posters.last().isFocused && posters.last().isSelected)
+        val stick = MotionEvent.obtain(0, 0, MotionEvent.ACTION_MOVE, -1f, 0f, 0).apply {
+            source = InputDevice.SOURCE_JOYSTICK
+        }
+        try {
+            assertTrue(activity.dispatchGenericMotionEvent(stick))
+            assertTrue(activity.dispatchGenericMotionEvent(stick))
+            assertTrue(posters[1].isFocused && posters[1].isSelected)
+        } finally {
+            stick.recycle()
+        }
+        var activated = false
+        posters[1].setOnClickListener { activated = true }
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_A))
+        assertTrue(activated)
+        assertTrue(activity.press(KeyEvent.KEYCODE_BUTTON_X))
+        val sheet = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        assertTrue(sheet.window!!.decorView.descendants().filterIsInstance<TextView>().any { it.text == "Orbit" })
+        sheet.dismiss()
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun onboardingAndSingleGameHaveNoStalePosterActions() {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val state = library()
+        fun has(label: String) = root.descendants().filterIsInstance<TextView>().any { it.text == label }
+        assertTrue(has("扫码连接游戏电脑"))
+        activity.render(state)
+        activity.render(state.copy(games = games.take(1)))
+        activity.press(KeyEvent.KEYCODE_BUTTON_L1)
+        assertTrue(has("Rally"))
+        assertFalse(has("Orbit"))
+        activity.render(state.copy(games = emptyList()))
+        activity.press(KeyEvent.KEYCODE_BUTTON_R1)
+        assertFalse(has("立即开玩"))
+        assertTrue(has("刷新游戏库"))
+        assertTrue(root.descendants().none { it is HorizontalScrollView })
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h400dp-land-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun landscapeHeroKeepsActionsAndShelfInView() = checkGallerySize(800, 400)
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-port-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitHeroKeepsActionsAndShelfInView() = checkGallerySize(360, 740)
+
+    private fun checkGallerySize(width: Int, height: Int) {
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val density = activity.resources.displayMetrics.density
+        fun exact(value: Int) = View.MeasureSpec.makeMeasureSpec((value * density).toInt(), View.MeasureSpec.EXACTLY)
+        val library = library()
+        activity.render(library.copy(games = games + (4..10).map { LibraryGame("g$it", "游戏 $it", "g$it", false, false) }))
+        root.measure(exact(width), exact(height))
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        val shelf = root.descendants().filterIsInstance<HorizontalScrollView>().single()
+        val rect = Rect(0, 0, shelf.width, shelf.height)
+        root.offsetDescendantRectToMyCoords(shelf, rect)
+        assertTrue(rect.bottom <= root.height)
+        assertTrue(shelf.canScrollHorizontally(1))
+        val buttons = root.descendants().filterIsInstance<TextView>().filter {
+            it.text in listOf("立即开玩", "手柄布局", "本游画质")
+        }.toList()
+        assertEquals(3, buttons.size)
+        assertTrue(buttons.all { it.width > 0 && it.lineCount == 1 })
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun posterTintsPreferTheDominantHueAndIgnoreTransparentPixels() {
+        val icon = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        assertEquals(ConnectorDesign.ACCENT_BLUE, ConnectorDesign.extractAmbientAccent(icon))
+        icon.eraseColor(Color.RED)
+        for (x in 0..2) for (y in 0..7) icon.setPixel(x, y, Color.CYAN)
+        val accent = ConnectorDesign.extractAmbientAccent(icon)
+        assertTrue(Color.red(accent) > Color.green(accent) * 2)
+        assertTrue(Color.red(accent) > Color.blue(accent) * 2)
     }
 
     @Test fun profileOnlyChangesExplicitLaunches() {

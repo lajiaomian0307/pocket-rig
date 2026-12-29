@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.widget.*
+import com.gameconnector.ui.ConnectorDesign
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.limelight.R
 import java.util.UUID
@@ -19,7 +20,7 @@ internal class Properties(private val context: Context) {
     }
 
     fun slider(name: String, value: Double, min: Int, max: Int, change: (Double) -> Unit) {
-        val label = TextView(column.context).apply { textSize = 15f; setTextColor(MINT) }
+        val label = TextView(column.context).apply { textSize = 15f; setTextColor(ConnectorDesign.TEXT_PRIMARY) }
         column.addView(label)
         column.addView(SeekBar(column.context).apply {
             this.max = max - min

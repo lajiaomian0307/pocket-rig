@@ -2,6 +2,7 @@ package com.gameconnector.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -64,8 +65,15 @@ internal class UpdateDialog(private val activity: AppCompatActivity, private val
                 val body = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(inset, inset, inset, 0)
-                    progressText = TextView(activity).also { addView(it) }
-                    progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).also { addView(it) }
+                    progressText = TextView(activity).apply {
+                        setTextColor(ConnectorDesign.TEXT_PRIMARY)
+                        textSize = 14f
+                        setPadding(0, 0, 0, inset / 2)
+                    }.also { addView(it) }
+                    progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        progressTintList = ColorStateList.valueOf(ConnectorDesign.ACCENT_BLUE)
+                        progressBackgroundTintList = ColorStateList.valueOf(ConnectorDesign.BG_SURFACE_ACTIVE)
+                    }.also { addView(it) }
                 }
                 updateProgress(state)
                 builder.setTitle("正在下载更新").setView(body)
