@@ -2,8 +2,8 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Release-v20.5.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.5.0)
-[![Tests](https://img.shields.io/badge/Tests-368%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.5.1%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.5.1)
+[![Tests](https://img.shields.io/badge/Tests-377%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
 **PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 内置免配置 EasyTier P2P 穿透内核 + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、内置 5G P2P 穿透（无 TUN 不占 VPN 槽位）、异地组网 VPN 或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
@@ -67,9 +67,9 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译发行版（Windows + Android）
-前往 [Releases · v20.5.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
-- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.5.0-x64.exe`（全新 Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置后端与 EasyTier P2P 核心 + 整数像素清晰放大二维码 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
-- **Android 手机端安装包**：`PocketRig-Android-v20.5.0.apk`（全新 Steam Deck / Daijishō 掌机画廊风首页与动态光晕封面，ARM64 + v2 签名，`versionCode 62`，内置 5.98 MB 静态 `libeasytier_core.so` 穿透核心，支持 GitHub Releases / PC Hub 双源在线自升级）
+前往 [Releases · v20.5.1 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.5.1-x64.exe`（全新 Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置后端与 EasyTier P2P 核心 + UDP 优先默认信令节点与状态精确识别 + 整数像素清晰放大二维码 + 3 步首次引导 + 原生 TLS，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.5.1.apk`（全新 Steam Deck / Daijishō 掌机画廊风首页与动态光晕封面，ARM64 + v2 签名，`versionCode 63`，内置 5.98 MB 静态 `libeasytier_core.so` 穿透核心并针对 5G 冷启动打洞调优至 25 秒等待 / 3.5 秒探活，支持 GitHub Releases / PC Hub 双源在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -83,7 +83,7 @@ npm run build
 npm run desktop
 # 可选：按 SHA-256 下载并校验 EasyTier v2.7.2 内置 P2P 二进制（不入库 Git）
 ..\scripts\fetch-easytier.ps1 -Platform All
-# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.5.0-x64.exe）
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.5.1-x64.exe）
 npm run dist:win
 ```
 
@@ -110,8 +110,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.p
 
 ## 验证与测试
 
-- **PC Hub**：`npm run typecheck`、`npm test`（158 项单元测试覆盖 V12 Hydra/Fluent 旗舰 UI、5 槽位配对码缓冲与放大二维码、内置 EasyTier P2P 穿透与双核 Forward ACL 实测、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
-- **Android Client**：`testDebugUnitTest`（210 项单元测试覆盖 V12 Steam Deck 掌机画廊与 `LB/RB` 切换导航、扫码抢占、±5 分钟时钟偏差容忍、同层并发探活与脱敏诊断、20 秒主机验证缓存、内置 `EmbeddedP2pTunnel` / `P2pDescriptor` / `LAN→VPN→P2P→REMOTE` 故障切换、公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
+- **PC Hub**：`npm run typecheck`、`npm test`（166 项单元测试覆盖 V12 Hydra/Fluent 旗舰 UI、5 槽位配对码缓冲与放大二维码、内置 EasyTier P2P 穿透与双核 Forward ACL 实测、省略状态识别与默认节点迁移、TLS 证书固定、限流、远程端点、OTA、桌面检查更新、3 步上手向导、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（211 项单元测试覆盖 V12 Steam Deck 掌机画廊与 `LB/RB` 切换导航、扫码抢占、±5 分钟时钟偏差容忍、同层并发探活与脱敏诊断、20 秒主机验证缓存、内置 `EmbeddedP2pTunnel` 25 秒 5G 冷启动打洞与 3.5 秒 P2P 探活 / `P2pDescriptor` / `LAN→VPN→P2P→REMOTE` 故障切换、公网 HTTPS 指纹固定、GitHub 302 跳转安全 OTA、四重安装包验签、陀螺仪、震动、组合键、一游一档与画质上限）、`assembleDebug`、`verify-android-apk.ps1`
 
 ---
 
