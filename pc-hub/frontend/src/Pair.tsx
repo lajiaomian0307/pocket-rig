@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download } from 'lucide-react'
+import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download, ZoomIn } from 'lucide-react'
 import {
   api, secondsLeft, timeText, type Device, type Endpoint, type Page, type P2pStatus, type RemoteConfig, type RemoteStatus,
   type Session, type UpdateConfig, type UpdateManifest,
@@ -8,6 +8,7 @@ import { Heading, Modal } from './ui'
 
 const endpointLabels = { lan: '局域网', vpn: 'VPN / 组网', remote: '远程' }
 const apkSources = { hosted: '手动托管', release: 'Release 构建', debug: 'Debug 构建' }
+const qrPixelsPerModule = 8
 
 const p2pErrors: Record<string, string> = {
   p2p_tls_unavailable: '请启用可用于穿透的 Companion HTTPS 端口。',
@@ -37,6 +38,8 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: {
         <input type="checkbox" role="switch" disabled={busy} checked={status.enabled}
           onChange={e => save({ enabled: e.target.checked })}/>启用内置 5G 穿透
       </label>
+      {status.enabled && status.running && !status.relayConnected &&
+        <p className="warn">当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。</p>}
       <details className="remote-checklist">
         <summary>高级：自定义中继节点与重置密钥</summary>
         <form onSubmit={e => {
@@ -131,10 +134,36 @@ export function UpdateSettings({ manifest, busy, refresh, save }: {
   </>
 }
 
+export function PairQr({ image, legacy, remaining, busy, refresh }: {
+  image: string; legacy: boolean; remaining: number; busy: boolean; refresh: () => void
+}) {
+  const [zoomed, setZoomed] = useState(false)
+  const [modules, setModules] = useState(0)
+  const alt = legacy ? '旧版局域网配对二维码' : '本机一次性配对二维码'
+  if (!remaining) return <div className="qr">
+    <button disabled={busy} onClick={refresh}><RefreshCw/>二维码已过期，点击刷新</button>
+  </div>
+  // Keep every module the same number of screen pixels, including on scaled Windows displays.
+  // If even two pixels per module won't fit, use all available space.
+  const step = modules && modules / window.devicePixelRatio
+  const qrImage = <img alt={alt} src={image} onLoad={e => setModules(e.currentTarget.naturalWidth / qrPixelsPerModule)}
+    style={step ? { width: `min(100%, max(${2 * step}px, round(down, 100%, ${step}px)))` } : undefined}/>
+  return <>
+    <div className="qr">{qrImage}</div>
+    <div className="flex flex-wrap items-center justify-center gap-3">
+      <span className="countdown">剩余 <b>{remaining}</b> 秒</span>
+      <button className="compact" aria-haspopup="dialog" onClick={() => setZoomed(true)}><ZoomIn/>放大二维码</button>
+    </div>
+    {zoomed && <Modal title="放大二维码" close={() => setZoomed(false)}>
+      <div className="qr qr-zoom">{qrImage}</div>
+    </Modal>}
+  </>
+}
+
 export function Pair({ hub, reload, busy, run }: Page) {
   const [current, setCurrent] = useState<{
     modern: { image: string; uri: string }; legacy?: { image: string; uri: string }
-    end: number; hasEndpoints: boolean
+    end: number; hasEndpoints: boolean; room?: string
   }>()
   const [legacyMode, setLegacyMode] = useState(false)
   const [tick, setTick] = useState(Date.now)
@@ -169,17 +198,21 @@ export function Pair({ hub, reload, busy, run }: Page) {
         if (!active) return
         setP2p(status)
         setP2pError(false)
-        const room = status.running ? status.networkName : undefined
-        if (publishedRoom.current !== room) {
-          publishedRoom.current = room
-          refresh(n => n + 1)
-        }
       } catch { if (active) setP2pError(true) }
       if (active) timer = setTimeout(poll, 3000)
     }
     void poll()
     return () => { active = false; clearTimeout(timer) }
   }, [busy])
+  useEffect(() => {
+    // The first poll and QR can arrive in either order. Retry at most once per room
+    // change because the backend may omit P2P to fit the QR payload limit.
+    if (!current || !p2p || busy) return
+    const room = p2p.running ? p2p.networkName : undefined
+    if (publishedRoom.current === room) return
+    publishedRoom.current = room
+    if (current.room !== room) refresh(n => n + 1)
+  }, [current, p2p, busy])
   function mutateP2p(change?: { enabled?: boolean; relayPeers?: string[] }) {
     void run(async () => {
       const status = change ? await api<P2pStatus>('/network/p2p', 'PUT', change) :
@@ -202,12 +235,12 @@ export function Pair({ hub, reload, busy, run }: Page) {
       if (!active || !data) return
       const { qr, uri, legacyUri } = data
       const toImage = async (link: string) => ({
-        image: await QRCode.toDataURL(link, { width: 800, margin: 3, errorCorrectionLevel: 'L' }), uri: link,
+        image: await QRCode.toDataURL(link, { scale: qrPixelsPerModule, margin: 4, errorCorrectionLevel: 'L' }), uri: link,
       })
       const [modern, legacy] = await Promise.all([toImage(uri), legacyUri ? toImage(legacyUri) : undefined])
       if (active) {
         setTick(Date.now())
-        setCurrent({ modern, ...(legacy && { legacy }), end: qr.expiresAt,
+        setCurrent({ modern, ...(legacy && { legacy }), end: qr.expiresAt, room: qr.p2p?.networkName,
           hasEndpoints: !!(qr.p2p || qr.endpoints?.length || qr.ips.length) })
       }
     }).catch(() => { if (active) setError(true) })
@@ -218,6 +251,13 @@ export function Pair({ hub, reload, busy, run }: Page) {
   const paired = current && hub.devices.some(d => d.pairedAt >= current.end - 120000)
   const showingLegacy = !!(legacyMode && current?.legacy)
   const code = showingLegacy ? current?.legacy : current?.modern
+  const refreshQr = () => {
+    refresh(n => n + 1)
+    void run(async () => {
+      setRemote(await api<RemoteStatus>('/network/remote'))
+      setRemoteError(false)
+    })
+  }
   const copyUri = async () => {
     if (!code) return
     try { await navigator.clipboard.writeText(code.uri); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* clipboard optional */ }
@@ -228,20 +268,11 @@ export function Pair({ hub, reload, busy, run }: Page) {
       <section className="panel pair">
         <h2><QrCode/>扫码连接本机</h2>
         <p>通过局域网、内置 P2P、VPN 或已配置的远程地址扫码绑定。</p>
-        <div className="qr">
-          {paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : !code ? '正在生成…' :
-            !remaining ? '二维码已过期' : <img alt={showingLegacy ? '旧版局域网配对二维码' : '本机一次性配对二维码'} src={code.image}/>}
-        </div>
-        {current && !paired && !!remaining && <div className="countdown">剩余 <b>{remaining}</b> 秒</div>}
+        {code && !paired ? <PairQr image={code.image} legacy={showingLegacy} remaining={remaining} busy={busy} refresh={refreshQr}/> :
+          <div className="qr">{paired ? <span className="ok"><Check/> 配对成功</span> : error ? '生成失败' : '正在生成…'}</div>}
         {current && !current.hasEndpoints && <p className="warn">未检测到可用地址，联网后请刷新。</p>}
         <div className="flex flex-wrap justify-center gap-2">
-          <button disabled={busy || (!current && !error)} onClick={() => {
-            refresh(n => n + 1)
-            void run(async () => {
-              setRemote(await api<RemoteStatus>('/network/remote'))
-              setRemoteError(false)
-            })
-          }}><RefreshCw/>刷新二维码</button>
+          <button disabled={busy || (!current && !error)} onClick={refreshQr}><RefreshCw/>刷新二维码</button>
           {current?.legacy && !paired && !!remaining && <button onClick={() => {
             setLegacyMode(!showingLegacy)
             setCopied(false)

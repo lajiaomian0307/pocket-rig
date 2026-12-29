@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
 import { Library } from '../src/Library'
-import { Pair, P2pSettings, RemoteSettings, UpdateSettings } from '../src/Pair'
+import { Pair, PairQr, P2pSettings, RemoteSettings, UpdateSettings } from '../src/Pair'
 import { Onboarding } from '../src/Onboarding'
 import { TelemetryStrip } from '../src/ui'
 import { hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry, type Hub, type Layout, type Page } from '../src/api'
@@ -32,6 +32,33 @@ it('renders P2P readiness, NAT, peers and the local management controls', () => 
     [{ running: false, relayConnected: false, binaryAvailable: false }, '未安装内置内核'],
     [{ running: false, relayConnected: false, enabled: false }, '已关闭'],
   ] as const) expect(renderToStaticMarkup(<P2pSettings {...props} status={{ ...status, ...change }}/>)).toContain(label)
+})
+
+it('offers relay guidance only for a running, enabled P2P core without a relay', () => {
+  const status = { enabled: true, running: true, binaryAvailable: true, relayConnected: false,
+    natType: null, peerCount: 0, networkName: 'pr-test', relayPeers: [], hostIp: '10.126.127.1', error: null }
+  const render = (change: Partial<typeof status>) => renderToStaticMarkup(
+    <P2pSettings status={{ ...status, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
+  const hint = '当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。'
+  expect(render({})).toContain(hint)
+  for (const change of [{ enabled: false }, { running: false }, { relayConnected: true }])
+    expect(render(change)).not.toContain(hint)
+})
+
+it('offers zoom for both live QR variants and replaces expired images with an inline refresh', () => {
+  const props = { image: 'test-qr.png', legacy: false, busy: false, refresh: () => {} }
+  for (const legacy of [false, true]) {
+    const markup = renderToStaticMarkup(<PairQr {...props} legacy={legacy} remaining={1}/>)
+    expect(markup).toContain(legacy ? '旧版局域网配对二维码' : '本机一次性配对二维码')
+    expect(markup).toContain('aria-haspopup="dialog"')
+    expect(markup).toContain('放大二维码')
+    expect(markup).not.toContain('二维码已过期')
+  }
+  const expired = renderToStaticMarkup(<PairQr {...props} remaining={0}/>)
+  expect(expired).toContain('<div class="qr"><button')
+  expect(expired).toContain('二维码已过期，点击刷新')
+  expect(expired).not.toContain('放大二维码')
+  expect(expired).not.toContain('<img')
 })
 
 it('renders ordered LAN, VPN and remote destinations with the preset ports and HTTPS selection', () => {

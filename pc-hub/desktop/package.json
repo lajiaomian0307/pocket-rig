@@ -1,7 +1,7 @@
 {
   "name": "@game-connector/desktop",
   "private": true,
-  "version": "20.4.0",
+  "version": "20.4.1",
   "description": "PocketRig PC Hub",
   "author": "lajiaomian0307",
   "type": "commonjs",

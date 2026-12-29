@@ -17,7 +17,7 @@ const validHash = /^[a-f0-9]{64}$/
 export class Pairing {
   readonly hostId: string
   private readonly devices: Table<Device>
-  private session?: { hash: string; expiresAt: number; ips: string[]; endpoints: Endpoint[] }
+  private sessions: Array<{ hash: string; expiresAt: number; ips: string[]; endpoints: Endpoint[] }> = []
 
   constructor(private cfg: Config, private now: () => number, private endpoints: () => Endpoint[],
     private readonly tlsInfo: { tlsPort: number; tlsCertSha256?: string },
@@ -27,6 +27,11 @@ export class Pairing {
     this.hostId = readFileSync(path, 'utf8').trim()
     this.devices = new Table<Device>(join(cfg.dataDir, 'devices.json'), d =>
       !!d && typeof d.deviceId === 'string' && validHash.test(d.tokenHash) && Number.isInteger(d.pairedAt))
+  }
+
+  private pruneSessions() {
+    const now = this.now()
+    this.sessions = this.sessions.filter(session => now < session.expiresAt)
   }
 
   create() {
@@ -57,18 +62,20 @@ export class Pairing {
       uri = encoded(qr)
     }
     if (uri.length > 2953) throw new ApiError(400, 'pair_qr_too_large')
-    this.session = { hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips, endpoints }
+    this.pruneSessions()
+    this.sessions.push({ hash: digest(qr.pairToken), expiresAt: qr.expiresAt, ips, endpoints })
+    if (this.sessions.length > 5) this.sessions.shift()
     const lan = endpoints.filter(endpoint => endpoint.kind === 'lan').map(endpoint => endpoint.address)
     return { qr, uri, legacyUri: lan.length ? encoded({ ...legacy, ips: lan }) : null, ...this.tlsInfo }
   }
 
   claim({ pairToken, deviceId, deviceName, model }: Claim) {
-    if (this.session && this.now() >= this.session.expiresAt) delete this.session
-    const current = this.session
-    if (!current || digest(pairToken) !== current.hash) {
-      throw new ApiError(401, 'invalid_pair_token')
-    }
-    delete this.session
+    this.pruneSessions()
+    const hash = digest(pairToken)
+    const index = this.sessions.findIndex(session => session.hash === hash)
+    const current = this.sessions[index]
+    if (!current) throw new ApiError(401, 'invalid_pair_token')
+    this.sessions.splice(index, 1)
     const deviceToken = token()
     const rows = this.devices.read().filter(d => d.deviceId !== deviceId)
     rows.push({ deviceId, deviceName, model, pairedAt: this.now(), tokenHash: digest(deviceToken) })
@@ -91,7 +98,7 @@ export class Pairing {
   }
 
   invalidateSession() {
-    delete this.session
+    this.sessions = []
   }
 
   revoke(id: string) {

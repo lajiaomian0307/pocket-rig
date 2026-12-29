@@ -16,10 +16,23 @@ export async function smokeWave1() {
   let imported = false
   let apolloInstalled = false
   let apolloInitialized = false
+  const networkName = 'pr-' + 'a'.repeat(24)
+  let pairSessions = 0
   window.fetch = async (input, init) => {
     const url = String(input)
     let body: unknown
     switch (url) {
+      case '/api/v1/pair/session':
+        pairSessions++
+        body = { qr: { expiresAt: Date.now() + 120000, ips: [], p2p: { networkName } },
+          uri: 'gc://pair?d=' + 'a'.repeat(2400) + pairSessions }
+        break
+      case '/api/v1/network/p2p':
+        // Reproduce the first status arriving after a matching, dense QR is already visible.
+        await waitFor(() => Boolean(document.querySelector('.qr img')), 'initial QR missing')
+        body = { enabled: true, binaryAvailable: true, running: true, networkName,
+          relayConnected: false, peerCount: 0, relayPeers: [] }
+        break
       case '/api/v1/host/telemetry':
         body = { gpu: { name: 'RTX Fixture', utilPercent: 40, tempC: 50, vramUsedMb: 512, vramTotalMb: 6144 },
           display: { topology: 'extended', virtualDisplayWidth: 2560, virtualDisplayHeight: 1440, virtualDisplayHz: 144 } }
@@ -120,8 +133,18 @@ export async function smokeWave1() {
       document.querySelector('.autostart-card')?.textContent?.includes('未注册') === true,
       'NVENC preset result or task status not rendered')
     document.querySelector<HTMLAnchorElement>('.onboarding a[href="#pair"]')?.click()
-    await waitFor(() => window.location.hash === '#pair' && Boolean(document.querySelector('.qr img')),
-      'wizard pairing link did not open the QR')
+    await waitFor(() => window.location.hash === '#pair' && Boolean(document.querySelector('.qr img')) &&
+      document.querySelector('.p2p-settings')?.textContent?.includes('当前信令中继未连通') === true,
+      'wizard pairing link did not show the QR and relay guidance')
+    const qr = document.querySelector<HTMLImageElement>('.qr img')!
+    button('放大二维码')?.click()
+    await waitFor(() => {
+      const large = document.querySelector<HTMLImageElement>('dialog[open] .qr img')
+      return !!large?.naturalWidth && large.src === qr.src && large.width > qr.width
+    }, 'QR zoom did not enlarge the original image')
+    document.querySelector<HTMLButtonElement>('dialog [aria-label="关闭"]')?.click()
+    await waitFor(() => !document.querySelector('dialog[open]'), 'QR zoom did not close')
+    if (pairSessions !== 1) throw Error('Matching P2P status or zoom regenerated the QR')
     window.location.hash = 'settings'
     await waitFor(() => Boolean(button('检查桌面端更新')), 'desktop update check action missing')
     button('检查桌面端更新')?.click()
