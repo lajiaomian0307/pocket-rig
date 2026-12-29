@@ -35,8 +35,27 @@ class P2pTunnelTest {
         }
         val ready = tunnel.ensureStarted(descriptor, "phone") { resolver.verifies(hostId, it) }
         assertEquals(HostEndpoint.p2p(), ready)
-        assertEquals(listOf(2500L, 2500L), timeouts)
+        assertEquals(listOf(3500L, 3500L), timeouts)
         tunnel.stop()
+    }
+
+    @Test fun defaultReadinessWindowAllowsSlowCellularStartupAndExpiresAt25Seconds() {
+        fun probeAfter(elapsedMillis: Long): HostEndpoint? {
+            var now = 0L
+            val tunnel = EmbeddedP2pTunnel(executable, { Child() }, { 19528 },
+                pollMillis = 0, nanoTime = { TimeUnit.MILLISECONDS.toNanos(now) })
+            try {
+                return tunnel.ensureStarted(descriptor, "phone") {
+                    val ready = now > 0
+                    now = elapsedMillis
+                    ready
+                }
+            } finally { tunnel.stop() }
+        }
+
+        assertEquals(HostEndpoint.p2p(), probeAfter(13_000L))
+        assertEquals(HostEndpoint.p2p(), probeAfter(24_999L))
+        assertNull(probeAfter(25_000L))
     }
 
     @Test fun descriptorRoundTripsAndRejectsMalformedFieldsWithoutLeakingCredentials() {

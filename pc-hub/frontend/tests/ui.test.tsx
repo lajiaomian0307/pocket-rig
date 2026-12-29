@@ -20,11 +20,11 @@ it('shows built-in P2P, remote access, OTA and the existing pairing controls', (
 it('renders P2P readiness, NAT, peers and the local management controls', () => {
   const status = { enabled: true, running: true, binaryAvailable: true, relayConnected: true,
     natType: 'FullCone', peerCount: 2, networkName: 'pr-' + 'a'.repeat(24),
-    relayPeers: ['tcp://public.easytier.top:11010'], hostIp: '10.126.127.1', error: null }
+    relayPeers: ['udp://161.33.207.13:51010', 'tcp://161.33.207.13:51010'], hostIp: '10.126.127.1', error: null }
   const props = { status, busy: false, save: () => {}, rotate: () => {} }
   const markup = renderToStaticMarkup(<P2pSettings {...props}/>)
   for (const label of ['5G 穿透就绪', 'FullCone', '在线对等数 · 2', 'role="switch"',
-    '高级：自定义中继节点与重置密钥', 'tcp://public.easytier.top:11010', '保存并刷新二维码', '重置 P2P 房间密钥']) {
+    '高级：自定义中继节点与重置密钥', ...status.relayPeers, '保存并刷新二维码', '重置 P2P 房间密钥']) {
     expect(markup).toContain(label)
   }
   for (const [change, label] of [

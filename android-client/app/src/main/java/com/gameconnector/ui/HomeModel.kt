@@ -118,7 +118,7 @@ class HomeModel internal constructor(
 
     private fun stage(stage: AutoPairCoordinator.Stage) {
         val label = when (stage) {
-            AutoPairCoordinator.Stage.CLAIMING -> "正在确认电脑身份…"
+            AutoPairCoordinator.Stage.CLAIMING -> "正在连接电脑（跨网穿透约 5–15 秒）…"
             AutoPairCoordinator.Stage.SAVED -> "PC Hub 已配对"
             AutoPairCoordinator.Stage.BINDING -> "正在连接串流引擎…"
             AutoPairCoordinator.Stage.SENDING_PIN -> "正在自动完成证书授权…"

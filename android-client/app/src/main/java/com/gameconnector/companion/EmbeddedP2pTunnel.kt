@@ -21,9 +21,10 @@ class EmbeddedP2pTunnel internal constructor(
     private val binary: File,
     private val launch: (List<String>) -> Process,
     private val selectPort: () -> Int = ::freeCompanionPort,
-    private val timeoutMillis: Long = 10_000,
+    private val timeoutMillis: Long = 25_000L,
     private val pollMillis: Long = 400,
     private val supported: Boolean = true,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : P2pTunnel {
     constructor(context: Context) : this(
         File(context.applicationInfo.nativeLibraryDir, "libeasytier_core.so"),
@@ -97,10 +98,10 @@ class EmbeddedP2pTunnel internal constructor(
     }
 
     private fun awaitReady(core: Running, verifyReady: (HostEndpoint) -> Boolean): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         while (core.process.isAlive && !Thread.currentThread().isInterrupted) {
             if (runCatching { verifyReady(core.endpoint) }.getOrDefault(false) && core.process.isAlive) return true
-            val remaining = deadline - System.nanoTime()
+            val remaining = deadline - nanoTime()
             if (remaining <= 0 || !core.process.isAlive) return false
             try {
                 TimeUnit.NANOSECONDS.sleep(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(pollMillis)))
@@ -108,7 +109,7 @@ class EmbeddedP2pTunnel internal constructor(
                 Thread.currentThread().interrupt()
                 return false
             }
-            if (System.nanoTime() >= deadline) return false
+            if (nanoTime() >= deadline) return false
         }
         return false
     }

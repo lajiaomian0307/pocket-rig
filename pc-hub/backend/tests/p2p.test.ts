@@ -16,6 +16,8 @@ import { base, device, fixture, remoteAddress, session, temp } from './fixture.j
 const p2pUrl = base + '/network/p2p'
 const tlsPort = 19528
 const pin = 'c'.repeat(64)
+const defaultPeers = ['udp://161.33.207.13:51010', 'tcp://161.33.207.13:51010']
+const legacyPeer = 'tcp://public.easytier.top:11010'
 
 function fakeProcess() {
   const child = new EventEmitter()
@@ -52,7 +54,7 @@ function setup(overrides: Partial<ConstructorParameters<typeof P2pNetwork>[0]> =
 it('persists a random private room and rotates both credentials while retaining settings', async () => {
   const { p2p, file, options } = setup()
   const first = JSON.parse(readFileSync(file, 'utf8'))
-  expect(first).toMatchObject({ enabled: true, relayPeers: ['tcp://public.easytier.top:11010'] })
+  expect(first).toMatchObject({ enabled: true, relayPeers: defaultPeers })
   expect(first.networkName).toMatch(/^pr-[a-f0-9]{24}$/)
   expect(first.networkSecret).toMatch(/^[a-f0-9]{64}$/)
   expect(JSON.parse(readFileSync(setup().file, 'utf8')).networkSecret).not.toBe(first.networkSecret)
@@ -66,6 +68,26 @@ it('persists a random private room and rotates both credentials while retaining 
   expect(next.networkSecret).not.toBe(first.networkSecret)
   const loaded = new P2pNetwork(options)
   expect(await loaded.status()).toMatchObject({ enabled: false, networkName: next.networkName, relayPeers })
+})
+
+it('migrates the retired single default on load without changing the room or enabled flag', async () => {
+  const { p2p, file, options } = setup()
+  await p2p.save({ enabled: false, relayPeers: [legacyPeer] })
+  const before = JSON.parse(readFileSync(file, 'utf8'))
+  const loaded = new P2pNetwork(options)
+  expect(await loaded.status()).toMatchObject({ enabled: false, relayPeers: defaultPeers })
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...before, relayPeers: defaultPeers })
+})
+
+it('preserves custom relay lists even when they include the retired default', async () => {
+  const { p2p, file, options } = setup()
+  const custom = 'udp://relay.example.net:51010'
+  for (const relayPeers of [[custom], [legacyPeer, custom]]) {
+    await p2p.save({ relayPeers })
+    const before = readFileSync(file, 'utf8')
+    expect((await new P2pNetwork(options).status()).relayPeers).toEqual(relayPeers)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  }
 })
 
 it('rejects malformed payloads, invalid port ranges, unsafe characters and private relay literals', () => {
@@ -99,7 +121,7 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
       '--proxy-networks', '192.168.1.101/32->10.126.127.1/32', '--tcp-whitelist', '19528', '47984', '47989', '48010',
       '--udp-whitelist', '47998-48000', '48010', '--relay-network-whitelist', descriptor.networkName,
       '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0', '--rpc-portal', '127.0.0.1:19999',
-      '--peers', 'tcp://public.easytier.top:11010',
+      '--peers', ...defaultPeers,
     ])
     expect(args).not.toContain('19527')
     expect(args).not.toContain('47990')
@@ -116,6 +138,24 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
     expect(spawnCore).toHaveBeenCalledTimes(2)
     for (const result of spawnCore.mock.results) expect(result.value.kill).toHaveBeenCalledWith('SIGTERM')
     expect(p2p.descriptor()).toBeUndefined()
+  } finally { await p2p.close() }
+})
+
+const connector = { url: { url: 'udp://161.33.207.13:51010' } }
+const relay = { ipv4: '0.0.0.0', tunnel_proto: 'udp' }
+it.each([
+  { name: 'omitted status with active relay', row: connector, peers: [relay], connected: true },
+  { name: 'omitted status without relay', row: connector, peers: [], connected: false },
+  { name: 'inactive relay', row: connector, peers: [{ tunnel_proto: '-' }], connected: false },
+  { name: 'missing URL', row: {}, peers: [relay], connected: false },
+  { name: 'disconnected', row: { ...connector, status: 'DISCONNECTED' }, peers: [relay], connected: false },
+  { name: 'connecting', row: { ...connector, status: 'CONNECTING' }, peers: [relay], connected: false },
+])('handles EasyTier v2.7.2 connector JSON: $name', async ({ row, peers, connected }) => {
+  const { p2p } = setup({ inspect: async (_file, _port, command) => command === 'connector'
+    ? [row] : [{ ipv4: '10.126.126.1', cost: 'Local' }, ...peers] })
+  try {
+    await p2p.start()
+    expect((await p2p.status()).relayConnected).toBe(connected)
   } finally { await p2p.close() }
 })
 

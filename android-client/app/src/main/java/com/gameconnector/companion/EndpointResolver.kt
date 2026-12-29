@@ -44,7 +44,7 @@ class EndpointResolver(private val probe: (HostEndpoint, Long) -> String) {
     private fun timeoutMs(kind: EndpointKind) = when (kind) {
         EndpointKind.LAN -> 2000L
         EndpointKind.VPN -> 4500L
-        EndpointKind.P2P -> 2500L
+        EndpointKind.P2P -> 3500L
         EndpointKind.REMOTE -> 5000L
     }
 

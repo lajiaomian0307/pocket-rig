@@ -12,6 +12,7 @@ const hostIp = '10.126.127.1'
 const apolloPort = 47989
 const streamTcp = ['47984', String(apolloPort), '48010']
 const streamUdp = ['47998-48000', '48010']
+const defaultRelayPeers = ['udp://161.33.207.13:51010', 'tcp://161.33.207.13:51010']
 const relayPattern = /^(tcp|udp|wss?):\/\/([A-Za-z0-9._-]{1,253}):([0-9]{1,5})$/
 const identity = () => ({
   networkName: 'pr-' + randomBytes(12).toString('hex'),
@@ -200,12 +201,17 @@ export class P2pNetwork {
 
   constructor(private readonly options: Options) {
     this.file = join(options.dataDir, 'p2p.json')
-    this.config = { enabled: options.active !== false, ...identity(), relayPeers: ['tcp://public.easytier.top:11010'] }
+    this.config = { enabled: options.active !== false, ...identity(), relayPeers: [...defaultRelayPeers] }
     if (options.active === false) return
     try {
       const stored = readJson(this.file)
-      if (isConfig(stored) && stored.relayPeers.every(validRelay)) this.config = stored
-      else if (stored === undefined) this.write(this.config)
+      if (isConfig(stored) && stored.relayPeers.every(validRelay)) {
+        this.config = stored
+        if (stored.relayPeers.length === 1 && stored.relayPeers[0] === 'tcp://public.easytier.top:11010') {
+          this.config.relayPeers = [...defaultRelayPeers]
+          this.write(this.config)
+        }
+      } else if (stored === undefined) this.write(this.config)
       else throw Error('Invalid P2P configuration')
     } catch {
       this.config.enabled = false
@@ -345,10 +351,13 @@ export class P2pNetwork {
     const own = peers.find(row => row.cost === 'Local' && row.ipv4 === '10.126.126.1')
     const nat = own?.nat_type
     const connectors = connectorResult.status === 'fulfilled' ? connectorResult.value : undefined
+    const hasForeignPeer = !!own && peers.some(row => row !== own && (!row.ipv4 || row.ipv4 === '0.0.0.0') &&
+      typeof row.tunnel_proto === 'string' && !!row.tunnel_proto && row.tunnel_proto !== '-')
+    // EasyTier v2.7.2 can omit the default protobuf enum CONNECTED (0). Require a live relay in that case.
     const relayConnected = Array.isArray(connectors)
-      ? connectors.some(row => row?.status === 'CONNECTED')
-      : !!own && peers.some(row => row !== own && (!row.ipv4 || row.ipv4 === '0.0.0.0') &&
-        typeof row.tunnel_proto === 'string' && !!row.tunnel_proto && row.tunnel_proto !== '-')
+      ? connectors.some(row => row?.status === 'CONNECTED' ||
+        (row && typeof row === 'object' && 'url' in row && row.status === undefined && hasForeignPeer))
+      : hasForeignPeer
     return {
       relayConnected,
       natType: typeof nat === 'string' && /^[a-zA-Z0-9 _-]{1,48}$/.test(nat) ? nat : null,
