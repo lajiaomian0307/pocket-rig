@@ -40,8 +40,12 @@ import com.gameconnector.ui.HomeActivity
 import com.gameconnector.ui.HomeModel
 import com.gameconnector.ui.HomeState
 import com.gameconnector.ui.shortBadge
+import com.limelight.nvstream.StreamConfiguration
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.shadows.ShadowMoonBridge
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Test
@@ -241,11 +245,12 @@ class HomeTest {
         val direct = P2pLinkQuality(P2pLinkMode.DIRECT, 38.9, 0.0)
         sample(direct)
         assertTrue(labels().containsAll(listOf("5G 直连", "网络良好", "38.9 ms · RTX 3060 38°C")))
+        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("18 Mbps · HEVC · 丝滑防抖") })
         sample(direct.copy(ipv6 = true, lossPct = 0.5))
         assertTrue(labels().containsAll(listOf("IPv6 直连", "38.9 ms · 丢包 0.5% · RTX 3060 38°C")))
         sample(direct.copy(mode = P2pLinkMode.RELAY))
         assertTrue(labels().containsAll(listOf("5G 中继", "网络受限")))
-        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("15 Mbps · HEVC · 丝滑防抖") })
+        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("15 Mbps · HEVC · 极致顺滑") })
         sample(direct.copy(lossPct = 5.0))
         assertTrue(labels().containsAll(listOf("网络过差", "当前网络过差，暂不支持正常游玩")))
         activity.render(state.copy(connected = false))
@@ -274,7 +279,7 @@ class HomeTest {
         assertEquals(DisplayAspectMode.NATIVE_WIDE, saved.performance.aspect)
         assertEquals(StreamAudioMode.BOTH, saved.performance.audioMode)
         assertEquals(12, saved.performance.bitrateMbps)
-        assertEquals(FramePacingMode.BALANCED, saved.performance.framePacing)
+        assertEquals(FramePacingMode.SMOOTH, saved.performance.framePacing)
         assertEquals(StreamCodecMode.HEVC, saved.performance.codec)
         assertEquals(global, store.read(null))
         assertEquals(global, store.read("b"))
@@ -289,7 +294,8 @@ class HomeTest {
     }
 
     private fun launchModel(targets: MutableList<ResolvedStreamSpec>, requests: MutableList<String>,
-                            legacyHub: Boolean = false): HomeModel {
+                            legacyHub: Boolean = false, host: HostSession = p2pHost(),
+                            link: String = """{"mode":"relay","latencyMs":130,"lossPct":5}"""): HomeModel {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("gc.updates", 0).edit().putLong("checkedAt", System.currentTimeMillis()).commit()
         val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
@@ -303,7 +309,7 @@ class HomeTest {
                 "games" -> """[{"id":"a","name":"Rally","apolloAppName":"Rally","useVirtualDisplay":true}]"""
                 "doctor" -> """{"checks":[]}"""
                 "network/ping" -> """{"ok":true,"serverTimeMs":42}"""
-                "host/telemetry" -> """{"p2pLink":{"mode":"relay","latencyMs":130,"lossPct":5}}"""
+                "host/telemetry" -> """{"p2pLink":$link}"""
                 "stream/prepare" -> """{"applied":true}"""
                 else -> error("Unexpected request")
             })
@@ -311,9 +317,42 @@ class HomeTest {
         val bridge = Mockito.mock(ArtemisBridge::class.java) { call ->
             val target = call.getArgument<ResolvedStreamSpec>(2)
             targets.add(target)
-            Intent(app, Activity::class.java).also { StreamProfile.attach(it, target, call.getArgument(3)) }
+            Intent(app, Activity::class.java).also {
+                StreamProfile.attachEndpoint(it, call.getArgument<HostSession>(0).activeEndpoint, 47984, call.getArgument(4))
+                StreamProfile.attach(it, target, call.getArgument(3))
+            }
         }
-        return HomeModel(app, client, TestSessions(p2pHost()), artemis = bridge)
+        return HomeModel(app, client, TestSessions(host), artemis = bridge)
+    }
+
+    private fun checkRemoteLaunch(intent: Intent, kind: EndpointKind, mode: P2pLinkMode, pacing: FramePacingMode) {
+        assertEquals(kind.name, intent.getStringExtra("gc.endpointKind"))
+        assertEquals(mode.name, intent.getStringExtra("gc.p2pMode"))
+        assertEquals(pacing.name, intent.getStringExtra("gc.framePacing"))
+        assertEquals(1024, StreamProfile.maxPacketSize(intent))
+        assertEquals(StreamConfiguration.STREAM_CFG_REMOTE, StreamProfile.remoteConfiguration(intent))
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h800dp-port-xxhdpi")
+    fun playUsesDirectRttOrUnsampledWanDefaultsWithoutPersistingAutoPacing() {
+        val remote = HostEndpoint("home.example.com", 443, 48100, "https", EndpointKind.REMOTE)
+        val vpn = HostEndpoint("100.64.1.4", 19527, 47989, "http", EndpointKind.VPN)
+        for (endpoint in listOf(HostEndpoint.p2p(), remote, vpn)) {
+            val p2p = endpoint.kind == EndpointKind.P2P
+            val host = if (p2p) p2pHost() else HostSession(hostId, "PC", listOf(endpoint), endpoint, secret, "bound")
+            val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+            val requests = CopyOnWriteArrayList<String>()
+            val model = launchModel(targets, requests, host = host, link = """{"mode":"direct","latencyMs":35}""")
+            awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+            model.play(games.first())
+            awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
+            val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
+            checkRemoteLaunch(intent, endpoint.kind, if (p2p) P2pLinkMode.DIRECT else P2pLinkMode.UNKNOWN, FramePacingMode.BALANCED)
+            assertEquals(if (p2p) 22 else 18, targets.single().bitrateMbps)
+            assertEquals(FramePacingMode.MIN_LATENCY, model.profile(games.first()).performance.framePacing)
+            assertEquals(p2p, "host/telemetry" in requests)
+        }
     }
 
     @Test fun p2pPlaySamplesMissingLinkBeforeResolvingRelayCap() {
@@ -324,7 +363,9 @@ class HomeTest {
         assertNull(model.ui.value.telemetry)
         model.play(games.first())
         awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
-        assertEquals(15, targets.single().bitrateMbps)
+        assertEquals(12, targets.single().bitrateMbps)
+        val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
+        checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.RELAY, FramePacingMode.SMOOTH)
         assertEquals(1, requests.count { it == "host/telemetry" })
         assertTrue(requests.indexOf("host/telemetry") < requests.indexOf("stream/prepare"))
     }
@@ -368,7 +409,7 @@ class HomeTest {
         val warning = dialog()
         val labels = warning.window!!.decorView.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
         assertTrue(labels.containsAll(listOf("当前网络过差，可能无法正常游玩", "按最低兼容设置尝试", "仍按当前设置进入", "取消")))
-        assertTrue(labels.toString(), labels.any { it.contains("丢包 5%") && it.contains("900p @ 60Hz · 10 Mbps · 丝滑防抖") })
+        assertTrue(labels.toString(), labels.any { it.contains("丢包 5%") && it.contains("900p @ 60Hz · 10 Mbps · 极致顺滑") })
         listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE).forEach {
             assertTrue(warning.getButton(it).isFocusable)
         }
@@ -392,14 +433,15 @@ class HomeTest {
         val intent = shadowOf(activity).nextStartedActivity
         assertTrue("Invalid stream target ${targets.single()}", StreamProfile.apply(intent, prefs))
         assertEquals(10_000, prefs.bitrate)
-        assertEquals(PreferenceConfiguration.FRAME_PACING_BALANCED, prefs.framePacing)
+        assertEquals(PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS, prefs.framePacing)
+        checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.RELAY, FramePacingMode.SMOOTH)
         assertEquals(PreferenceConfiguration.FormatOption.FORCE_HEVC, prefs.videoFormat)
         assertTrue(prefs.playHostAudio)
         assertEquals(saved, model.profile(game))
         play.performClick()
         dialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
         awaitHome { targets.size == 2 && model.ui.value.progress.isEmpty() }
-        assertEquals(20, targets.last().bitrateMbps)
+        assertEquals(18, targets.last().bitrateMbps)
         assertEquals(saved, model.profile(game))
         controller.pause().stop().destroy()
     }

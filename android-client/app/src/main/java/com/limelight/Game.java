@@ -747,7 +747,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
 // --- latency profile selection ---
         try {
-            if (prefConfig != null && prefConfig.preferLowerDelays) {
+            if (connectorStream) {
+                decoderRenderer.setPreferLowerDelays(prefConfig.framePacing == PreferenceConfiguration.FRAME_PACING_MIN_LATENCY);
+                decoderRenderer.setPreferLowerDelaysTimeoutUs(StreamProfile.decoderDelayTimeoutUs(prefConfig.framePacing));
+            } else if (prefConfig != null && prefConfig.preferLowerDelays) {
                 // Intermediate: more responsive than Balanced but not 0 µs
                 decoderRenderer.setPreferLowerDelays(true);
                 decoderRenderer.setPreferLowerDelaysTimeoutUs(500);  // 0.5 ms
@@ -987,8 +990,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 .setBitrate(isMetered ? prefConfig.meteredBitrate: prefConfig.bitrate)
                 .setEnableSops(prefConfig.enableSops)
                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
-                .setMaxPacketSize(1392)
-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
+                .setMaxPacketSize(connectorStream ? StreamProfile.maxPacketSize(getIntent()) : 1392)
+                .setRemoteConfiguration(connectorStream ? StreamProfile.remoteConfiguration(getIntent()) : StreamConfiguration.STREAM_CFG_AUTO)
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))

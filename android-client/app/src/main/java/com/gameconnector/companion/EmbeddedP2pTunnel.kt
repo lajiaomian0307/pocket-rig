@@ -158,6 +158,7 @@ class EmbeddedP2pTunnel internal constructor(
                 "--network-secret", descriptor.networkSecret,
                 "--ipv4", "10.126.126.$octet/24",
                 "--no-tun", "--use-smoltcp", "--latency-first",
+                "--multi-thread", "--multi-thread-count", "4",
                 "--listeners", "udp://0.0.0.0:0",
                 "--relay-network-whitelist", descriptor.networkName,
                 "--rpc-portal", "0",

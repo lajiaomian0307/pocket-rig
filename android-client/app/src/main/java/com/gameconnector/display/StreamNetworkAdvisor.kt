@@ -24,10 +24,11 @@ data class StreamRecommendation(
     val isMinimumFallback: Boolean = false,
 ) {
     fun matches(current: StreamPerformanceConfig, device: DeviceCapabilities, endpointKind: EndpointKind,
-                p2pMode: P2pLinkMode): Boolean {
-        val spec = current.aspect.resolve(current.resolve(device, endpointKind, p2pMode))
+                p2pMode: P2pLinkMode, rttMs: Double? = null, jitterMs: Double? = null, lossPct: Double? = null): Boolean {
+        val spec = current.aspect.resolve(current.resolve(device, endpointKind, p2pMode, rttMs, jitterMs, lossPct))
+        val pacing = StreamProfile.effectiveFramePacing(current, endpointKind, p2pMode, rttMs, jitterMs, lossPct)
         return spec.width == targetWidth && spec.height == targetHeight && spec.fps == targetFps &&
-            current.framePacing == recommendedConfig.framePacing && current.codec == recommendedConfig.codec &&
+            pacing == recommendedConfig.framePacing && current.codec == recommendedConfig.codec &&
             current.hdr == recommendedConfig.hdr && ((current.autoBitrate && recommendedConfig.autoBitrate) ||
                 abs(spec.bitrateMbps - targetBitrateMbps) <= 5)
     }
@@ -52,28 +53,30 @@ object StreamNetworkAdvisor {
         val relay = link?.mode == P2pLinkMode.RELAY
         val tier = when {
             loss >= 5 || rtt >= 160 || jitter >= 60 || (relay && rtt >= 120) -> NetworkPlayability.UNPLAYABLE
-            relay || rtt >= 75 || jitter >= 25 || loss >= 1.5 -> NetworkPlayability.LIMITED
+            relay || StreamProfile.isLimited(rtt, jitter, loss) -> NetworkPlayability.LIMITED
             endpointKind != EndpointKind.LAN || rtt >= 25 || jitter >= 10 || loss >= 1 -> NetworkPlayability.GOOD
             else -> NetworkPlayability.OPTIMAL
         }
 
         val base = StreamPerformanceConfig(aspect = currentAspect, audioMode = currentAudio)
-        fun manual(height: Int, fps: Int, bitrate: Int, pacing: FramePacingMode = FramePacingMode.BALANCED) =
+        fun manual(height: Int, fps: Int, bitrate: Int, pacing: FramePacingMode = FramePacingMode.SMOOTH) =
             base.copy(autoMax = false, height = device.heightAtMost(height), fps = device.fpsAtMost(fps),
                 autoBitrate = false, bitrateMbps = bitrate, framePacing = pacing)
 
         val (headline, config) = when (tier) {
             NetworkPlayability.UNPLAYABLE ->
                 "当前网络过差，暂不支持正常游玩" to manual(900, 60, StreamProfile.MIN_BITRATE_MBPS)
-            NetworkPlayability.LIMITED -> if (rtt >= 110 || loss >= 3) {
-                "降低分辨率和码率，减少卡顿" to manual(900, 60, 12)
+            NetworkPlayability.LIMITED -> if (rtt >= 110 || loss >= 3 || (relay && rtt >= 90)) {
+                "降低分辨率和码率，减少卡顿" to manual(900, 60, StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS)
             } else {
-                "降低码率，优先保持流畅" to manual(1080, 60, 15)
+                "降低码率，优先保持流畅" to manual(1080, 60, StreamProfile.RELAY_BITRATE_MBPS)
             }
-            NetworkPlayability.GOOD -> if (rtt <= 45 && jitter <= 12) {
-                "优先高帧率和低延迟" to manual(1440, 120, 35, FramePacingMode.MIN_LATENCY)
+            NetworkPlayability.GOOD -> if (StreamProfile.isLowLatency(rtt, jitter)) {
+                "优先高帧率和低延迟" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_GOOD_MAX_FPS,
+                    StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS, FramePacingMode.BALANCED)
             } else {
-                "平衡画质与流畅度" to manual(1080, 90, 25)
+                "平衡画质与流畅度" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_STANDARD_MAX_FPS,
+                    StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS, FramePacingMode.BALANCED)
             }
             NetworkPlayability.OPTIMAL ->
                 "使用本机最高画质与帧率" to base.copy(hdr = if (device.hdr) HdrMode.AUTO else HdrMode.OFF)
@@ -91,7 +94,8 @@ object StreamNetworkAdvisor {
             if (p2pLink?.lossPct != null) append(" · 丢包 ${loss.metricText()}%")
             if (minimum) append("。建议切回 5GHz Wi-Fi、更换 5G 信号位置或配置专属中继")
         }
-        val target = currentAspect.resolve(config.resolve(device, endpointKind, link?.mode ?: P2pLinkMode.UNKNOWN))
+        val target = currentAspect.resolve(config.resolve(device, endpointKind, link?.mode ?: P2pLinkMode.UNKNOWN,
+            rtt, jitter, loss))
         return StreamRecommendation(tier, tier.label, headline, reason, config, target.width, target.height,
             target.fps, target.bitrateMbps, minimum)
     }

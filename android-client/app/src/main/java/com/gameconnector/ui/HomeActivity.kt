@@ -45,6 +45,7 @@ import com.gameconnector.companion.QrScannerActivity
 import com.gameconnector.display.NetworkPlayability
 import com.gameconnector.display.SafeAreaInsetsHelper
 import com.gameconnector.display.StreamNetworkAdvisor
+import com.gameconnector.display.StreamPerformanceConfig
 import com.gameconnector.display.StreamRecommendation
 import com.gameconnector.display.badgeLabel
 import com.gameconnector.display.metricText
@@ -315,7 +316,8 @@ class HomeActivity : AppCompatActivity() {
                 view.visibility = View.GONE
                 return
             }
-            val matched = recommendation.matches(config, model.device, kind, state.linkMode)
+            val matched = recommendation.matches(config, model.device, kind, state.linkMode,
+                state.rttMs, state.ping?.jitterMs, state.link?.lossPct)
             val accent = when (recommendation.playability) {
                 NetworkPlayability.OPTIMAL -> ConnectorDesign.EMERALD
                 NetworkPlayability.GOOD -> ConnectorDesign.ACCENT_BLUE
@@ -515,8 +517,7 @@ class HomeActivity : AppCompatActivity() {
             ControllerNavigation.prepare(bannerArea)
         }
 
-        val activePreset = state.performance.resolve(model.device, state.host?.activeEndpoint?.kind ?: EndpointKind.LAN,
-            state.linkMode)
+        val activePreset = state.resolvePreset(state.performance)
         modeBadge.text = if (state.performance.autoMax) "自动满血" else "自定义 · ${activePreset.height}p"
         aspectBadge.text = state.performance.aspect.shortTitle
         val target = state.performance.aspect.resolve(activePreset)
@@ -530,7 +531,7 @@ class HomeActivity : AppCompatActivity() {
             guardDialog?.dismiss()
             renderGamesGallery(state)
         } else if (old.performance != state.performance || old.profileRevision != state.profileRevision ||
-            old.linkMode != state.linkMode) {
+            old.link != state.link || old.ping != state.ping) {
             gallery?.updateProfile()
         }
         advice.render(state)
@@ -539,6 +540,10 @@ class HomeActivity : AppCompatActivity() {
     // A Hub may also report another client's tunnel while this phone is using its LAN endpoint.
     private val HomeState.link get() = telemetry?.p2pLink?.takeIf { host?.activeEndpoint?.kind == EndpointKind.P2P }
     private val HomeState.linkMode get() = link?.mode ?: P2pLinkMode.UNKNOWN
+    private val HomeState.rttMs get() = link?.latencyMs ?: ping?.medianMs
+    private fun HomeState.resolvePreset(config: StreamPerformanceConfig) =
+        config.resolve(model.device, host?.activeEndpoint?.kind ?: EndpointKind.LAN, linkMode,
+            rttMs, ping?.jitterMs, link?.lossPct)
 
     private fun renderHeaderStatus(state: HomeState, busy: Boolean) {
         val pc = state.host
@@ -569,7 +574,7 @@ class HomeActivity : AppCompatActivity() {
             else -> {
                 val gpu = state.telemetry?.gpuName?.removePrefix("NVIDIA GeForce ")?.removeSuffix(" Laptop GPU")
                 listOfNotNull(
-                    (link?.latencyMs ?: state.ping?.medianMs)?.let { String.format(java.util.Locale.US, "%.1f ms", it) },
+                    state.rttMs?.let { String.format(java.util.Locale.US, "%.1f ms", it) },
                     link?.lossPct?.takeIf { it > 0 }?.let { "丢包 ${it.metricText()}%" },
                     gpu?.let { state.telemetry.gpuTempC?.let { temp -> "$it $temp°C" } ?: it }
                 ).joinToString(" · ").ifEmpty { "主机在线" }
@@ -731,8 +736,7 @@ class HomeActivity : AppCompatActivity() {
             val settings = model.profile(game)
             controllerChip.text = if (settings.swapNintendoButtons) "手柄方案 · Nintendo" else "手柄方案 · Xbox"
             val profile = settings.performance
-            val spec = profile.aspect.resolve(profile.resolve(model.device, session.activeEndpoint.kind,
-                previous?.linkMode ?: P2pLinkMode.UNKNOWN))
+            val spec = profile.aspect.resolve(previous?.resolvePreset(profile) ?: return)
             quality.text = "${spec.height}p · ${spec.fps}Hz"
         }
 

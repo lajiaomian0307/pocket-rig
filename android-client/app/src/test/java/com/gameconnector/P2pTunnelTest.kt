@@ -121,7 +121,8 @@ class P2pTunnelTest {
         val expected = listOf(
             "--machine-id", uuid.toString(), "--network-name", descriptor.networkName,
             "--network-secret", descriptor.networkSecret, "--ipv4", "10.126.126.${Math.floorMod(uuid.hashCode(), 249) + 2}/24",
-            "--no-tun", "--use-smoltcp", "--latency-first", "--listeners", "udp://0.0.0.0:0",
+            "--no-tun", "--use-smoltcp", "--latency-first",
+            "--multi-thread", "--multi-thread-count", "4", "--listeners", "udp://0.0.0.0:0",
             "--relay-network-whitelist", descriptor.networkName, "--rpc-portal", "0", "--peers",
         ) + descriptor.peers + listOf(
             "--port-forward",
@@ -222,7 +223,7 @@ class P2pTunnelTest {
         assertEquals("5G 内置穿透", EndpointKind.P2P.badge)
         val device = DeviceCapabilities(3200, 1440, listOf(60, 144))
         val config = StreamPerformanceConfig()
-        assertEquals(35, config.resolve(device, EndpointKind.P2P).bitrateMbps)
+        assertEquals(18, config.resolve(device, EndpointKind.P2P).bitrateMbps)
         val manual = config.copy(autoBitrate = false)
         assertEquals(35, manual.resolve(device, EndpointKind.P2P).bitrateMbps)
         assertEquals(20, manual.copy(bitrateMbps = 20).resolve(device, EndpointKind.P2P).bitrateMbps)

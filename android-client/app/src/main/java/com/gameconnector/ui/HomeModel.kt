@@ -336,13 +336,19 @@ class HomeModel internal constructor(
         val current = api.games(host).find { it.id == game.id } ?: throw HubFailure(404, "游戏已移除，请刷新。")
         val tuning = overridePerformance ?: profile(current).performance
         val kind = host.activeEndpoint.kind
+        val samples = state.value
         val link = if (kind == EndpointKind.P2P) {
-            state.value.telemetry?.p2pLink ?: runCatching { api.hostTelemetry(host) }.getOrNull()?.p2pLink
+            samples.telemetry?.p2pLink ?: runCatching { api.hostTelemetry(host) }.getOrNull()?.p2pLink
         } else null
-        val quality = tuning.resolve(device, kind, link?.mode ?: P2pLinkMode.UNKNOWN)
+        val p2pMode = link?.mode ?: P2pLinkMode.UNKNOWN
+        val rttMs = link?.latencyMs ?: samples.ping?.medianMs
+        val jitterMs = samples.ping?.jitterMs
+        val quality = tuning.resolve(device, kind, p2pMode, rttMs, jitterMs, link?.lossPct)
+        val effectivePacing = StreamProfile.effectiveFramePacing(tuning, kind, p2pMode, rttMs, jitterMs, link?.lossPct)
+        val effectiveTuning = tuning.copy(framePacing = effectivePacing)
         val target = tuning.aspect.resolve(quality)
-        val intent = artemis.stream(host, current, target, tuning.aspect)
-        StreamProfile.attachTuning(intent, tuning)
+        val intent = artemis.stream(host, current, target, tuning.aspect, p2pMode)
+        StreamProfile.attachTuning(intent, effectiveTuning)
         // Older hubs and unavailable adapters must never prevent a stream.
         runCatching { api.prepareStream(host, current.id, target.width, target.height, target.fps) }
         launches.send(intent)

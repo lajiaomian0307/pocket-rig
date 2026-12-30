@@ -1,10 +1,13 @@
 package com.gameconnector
 
 import android.content.Intent
+import com.gameconnector.companion.EndpointKind
 import com.gameconnector.companion.HostEndpoint
+import com.gameconnector.companion.P2pLinkMode
 import com.gameconnector.display.*
 import com.gameconnector.gamepad.*
 import com.limelight.Game
+import com.limelight.nvstream.StreamConfiguration
 import com.limelight.preferences.PreferenceConfiguration
 import org.junit.Assert.*
 import org.junit.Test
@@ -30,11 +33,63 @@ class Wave2ProfileTest {
         assertEquals(47984, retry.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
         val config = PreferenceConfiguration()
         assertTrue(StreamProfile.apply(retry, config))
-        assertEquals(35000, config.bitrate)
-        assertEquals(35000, config.meteredBitrate)
+        assertEquals(18000, config.bitrate)
+        assertEquals(18000, config.meteredBitrate)
+        assertTrue(StreamProfile.isRemoteEndpoint(retry))
         StreamProfile.attachEndpoint(retry, session().activeEndpoint, 48984)
         assertFalse(StreamProfile.usesP2p(retry))
+        assertFalse(StreamProfile.isRemoteEndpoint(retry))
         assertEquals(48984, retry.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+    }
+
+    @Test fun packetNegotiationUsesTheEndpointEvenForWifiLoopbackAndLegacyIntents() {
+        fun check(intent: Intent, remote: Boolean) {
+            assertEquals(remote, StreamProfile.isRemoteEndpoint(intent))
+            assertEquals(if (remote) 1024 else 1392, StreamProfile.maxPacketSize(intent))
+            assertEquals(if (remote) StreamConfiguration.STREAM_CFG_REMOTE else StreamConfiguration.STREAM_CFG_AUTO,
+                StreamProfile.remoteConfiguration(intent))
+        }
+        check(Intent(), false)
+        check(Intent().putExtra("gc.p2p", true), true)
+        val intent = Intent()
+        for (kind in EndpointKind.entries) {
+            val endpoint = if (kind == EndpointKind.P2P) HostEndpoint.p2p()
+                else HostEndpoint(ip, 19527, 47989, "https", kind)
+            val mode = if (kind == EndpointKind.P2P) P2pLinkMode.DIRECT else P2pLinkMode.UNKNOWN
+            StreamProfile.attachEndpoint(intent, endpoint, 47984, mode)
+            assertEquals(kind.name, intent.getStringExtra("gc.endpointKind"))
+            assertEquals(mode.name, intent.getStringExtra("gc.p2pMode"))
+            check(intent, kind != EndpointKind.LAN)
+        }
+    }
+
+    @Test fun decoderTimeoutFollowsTheSelectedFramePacing() {
+        assertEquals(500, StreamProfile.decoderDelayTimeoutUs(PreferenceConfiguration.FRAME_PACING_MIN_LATENCY))
+        assertEquals(2000, StreamProfile.decoderDelayTimeoutUs(PreferenceConfiguration.FRAME_PACING_BALANCED))
+        assertEquals(4000, StreamProfile.decoderDelayTimeoutUs(PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS))
+        assertEquals(2000, StreamProfile.decoderDelayTimeoutUs(-1))
+    }
+
+    @Test fun autoPacingOnlyAdjustsMinimumLatencyOnNonLanStreams() {
+        val auto = StreamPerformanceConfig()
+        fun pacing(kind: EndpointKind, config: StreamPerformanceConfig = auto,
+                   mode: P2pLinkMode = P2pLinkMode.UNKNOWN, rtt: Double? = null,
+                   jitter: Double? = null, loss: Double? = null) =
+            StreamProfile.effectiveFramePacing(config, kind, mode, rtt, jitter, loss)
+        for (choice in FramePacingMode.entries) {
+            assertEquals(choice, pacing(EndpointKind.LAN, auto.copy(framePacing = choice), rtt = 120.0))
+        }
+        for (kind in EndpointKind.entries - EndpointKind.LAN) {
+            assertEquals(FramePacingMode.BALANCED, pacing(kind))
+            assertEquals(FramePacingMode.BALANCED, pacing(kind, rtt = 74.99, jitter = 24.99, loss = 1.49))
+            assertEquals(FramePacingMode.SMOOTH, pacing(kind, rtt = 75.0))
+            assertEquals(FramePacingMode.SMOOTH, pacing(kind, jitter = 25.0))
+            assertEquals(FramePacingMode.SMOOTH, pacing(kind, loss = 1.5))
+            assertEquals(FramePacingMode.MIN_LATENCY, pacing(kind, auto.copy(autoMax = false), loss = 5.0))
+            assertEquals(FramePacingMode.BALANCED, pacing(kind, auto.copy(framePacing = FramePacingMode.BALANCED), rtt = 90.0))
+            assertEquals(FramePacingMode.SMOOTH, pacing(kind, auto.copy(framePacing = FramePacingMode.SMOOTH)))
+        }
+        assertEquals(FramePacingMode.SMOOTH, pacing(EndpointKind.P2P, mode = P2pLinkMode.RELAY))
     }
 
     @Test fun streamIntentAppliesCodecPacingHdrAudioAndManualBitrate() {

@@ -110,10 +110,10 @@ class EndpointResolverTest {
         val device = DeviceCapabilities(3200, 1440, listOf(60, 144))
         val auto = StreamPerformanceConfig()
         assertTrue(auto.resolve(device, EndpointKind.LAN).bitrateMbps > 35)
-        assertEquals(35, auto.resolve(device, EndpointKind.VPN).bitrateMbps)
-        assertEquals(35, auto.resolve(device, EndpointKind.REMOTE).bitrateMbps)
+        assertEquals(18, auto.resolve(device, EndpointKind.VPN).bitrateMbps)
+        assertEquals(18, auto.resolve(device, EndpointKind.REMOTE).bitrateMbps)
         val scaled = DeviceCapabilities(1280, 720, listOf(60))
-        assertEquals(auto.resolve(scaled).bitrateMbps, auto.resolve(scaled, EndpointKind.REMOTE).bitrateMbps)
+        assertEquals(18, auto.resolve(scaled, EndpointKind.REMOTE).bitrateMbps)
         assertEquals(100, auto.copy(autoBitrate = false).resolve(device, EndpointKind.REMOTE).bitrateMbps)
     }
 }
