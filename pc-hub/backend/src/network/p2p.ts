@@ -10,7 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 import { connect as connectTls, type TLSSocket } from 'node:tls'
 import { promisify } from 'node:util'
 import { ajv, ApiError, atomicWrite, readJson, root } from '../core.js'
-import { externalIP, isVirtualAdapter, validRemoteHost, type Interfaces } from './remote.js'
+import { detectProxyTun, externalIP, isProxyBenchmarkIp, isVirtualAdapter, privateIP, validRemoteHost,
+  type Interfaces } from './remote.js'
 
 const hostIp = '10.126.127.1'
 const apolloPort = 47989
@@ -72,6 +73,8 @@ export interface P2pStatus {
   totalRelayCount: number
   relays: P2pRelayState[]
   ipv6Available: boolean
+  proxyTunDetected: boolean
+  proxyTunAdapter: string | null
   p2pLink: P2pLinkQuality | null
   natType: string | null
   peerCount: number
@@ -141,12 +144,25 @@ export function hasGlobalIpv6(interfaces: Interfaces) {
     entries?.some(row => !row.internal && row.family === 'IPv6' && globalIpv6(row.address)))
 }
 
+export function selectP2pListeners(ips: string[], interfaces: Interfaces, ipv6Available: boolean): string[] {
+  const adapters = Object.entries(interfaces).filter(([name]) => !isVirtualAdapter(name))
+  const lanIp = ips.find(ip => {
+    if (!isIPv4(ip)) return false
+    const [a = 0, b = 0] = ip.split('.').map(Number)
+    return privateIP(a, b) && adapters.some(([, rows]) =>
+      rows?.some(row => !row.internal && row.family === 'IPv4' && row.address === ip))
+  })
+  if (!lanIp) return ['udp://0.0.0.0:0', 'tcp://0.0.0.0:0']
+  return ['udp://' + lanIp + ':0', 'tcp://' + lanIp + ':0',
+    ...(ipv6Available ? ['udp://[::]:0', 'tcp://[::]:0'] : [])]
+}
+
 function relayProtocol(url: string) {
   return url.slice(0, url.indexOf(':')) as P2pRelayState['protocol']
 }
 
-interface ProbeResult { reachable: boolean; latencyMs: number | null }
-const unreachable: ProbeResult = { reachable: false, latencyMs: null }
+interface ProbeResult { reachable: boolean; proxied: boolean; latencyMs: number | null }
+const unreachable: ProbeResult = { reachable: false, proxied: false, latencyMs: null }
 async function probeRelay(url: string, signal: AbortSignal): Promise<ProbeResult> {
   const match = relayPattern.exec(url)!
   const hostname = match[2]!
@@ -165,8 +181,11 @@ async function probeRelay(url: string, signal: AbortSignal): Promise<ProbeResult
     ? connectTls({ host, port, rejectUnauthorized: true, ...(isIPv4(hostname) ? {} : { servername: hostname }) })
     : connect({ host, port })
   try {
-    await once(socket, tls ? 'secureConnect' : 'connect', { signal })
-    return { reachable: true, latencyMs: Math.round((performance.now() - start) * 10) / 10 }
+    const reachable = await once(socket, tls ? 'secureConnect' : 'connect', { signal }).then(() => true, () => false)
+    // A TUN may acknowledge the TCP handshake locally, even for a real destination IP.
+    const proxied = isProxyBenchmarkIp(host) ||
+      (typeof socket.localAddress === 'string' && isProxyBenchmarkIp(socket.localAddress))
+    return { reachable, proxied, latencyMs: reachable ? Math.round((performance.now() - start) * 10) / 10 : null }
   } finally { socket.destroy() }
 }
 
@@ -366,6 +385,10 @@ export class P2pNetwork {
     try { return (this.options.binary ?? discoverBinary)() } catch { return undefined }
   }
 
+  private interfaces(): Interfaces {
+    try { return (this.options.interfaces ?? networkInterfaces)() } catch { return {} }
+  }
+
   private enqueue<T>(task: () => Promise<T>) {
     const pending = this.queue.then(task)
     this.queue = pending.catch(() => undefined)
@@ -400,10 +423,11 @@ export class P2pNetwork {
       } catch (error) {
         if (error instanceof ApiError) throw error
       }
-      return { url, protocol: relayProtocol(url), reachable: result.reachable,
+      return { url, protocol: relayProtocol(url), reachable: result.reachable, proxied: result.proxied,
         latencyMs: result.reachable ? metric(result.latencyMs) : null }
     }))
     results.sort((a, b) => Number(b.reachable) - Number(a.reachable) ||
+      Number(a.proxied) - Number(b.proxied) ||
       (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))
     return { results, recommendedPeers: results.map(row => row.url) }
   }
@@ -455,8 +479,9 @@ export class P2pNetwork {
     try {
       const hostId = this.options.hostId()
       const probe = this.options.probe ?? probeHost
+      const ips = this.options.ips()
       let target: string | undefined
-      for (const ip of new Set(['127.0.0.1', ...this.options.ips().slice(0, 1)])) {
+      for (const ip of new Set(['127.0.0.1', ...ips.slice(0, 1)])) {
         if (isIPv4(ip) && await probe(ip, tlsPort, hostId, tlsCertSha256)) { target = ip; break }
       }
       if (!target) { this.error = 'p2p_target_unavailable'; return }
@@ -465,14 +490,17 @@ export class P2pNetwork {
       const { networkName, networkSecret, relayPeers } = this.config
       const tcpPorts = [String(tlsPort), ...streamTcp]
       const forwardingAcl = writeForwardingAcl(this.options.dataDir, tcpPorts)
+      const interfaces = this.interfaces()
+      const listeners = selectP2pListeners(ips, interfaces, hasGlobalIpv6(interfaces))
       const args = [
         '--config-file', forwardingAcl,
         '--machine-id', hostId, '--network-name', networkName, '--network-secret', networkSecret,
         '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
         '--multi-thread', '--multi-thread-count', '4',
+        '--default-protocol', 'udp', '--need-p2p',
         '--proxy-networks', target + '/32->' + hostIp + '/32',
         '--tcp-whitelist', ...tcpPorts, '--udp-whitelist', ...streamUdp,
-        '--relay-network-whitelist', networkName, '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0',
+        '--relay-network-whitelist', networkName, '--listeners', ...listeners,
         '--rpc-portal', '127.0.0.1:' + rpcPort, '--peers', ...relayPeers,
       ]
       const process = this.options.spawnCore?.(file, args) ?? spawn(file, args, { windowsHide: true, stdio: 'ignore' })
@@ -560,12 +588,14 @@ export class P2pNetwork {
     const core = this.core
     const live = await this.live()
     const running = !!this.core?.running && !this.core.stopping && !this.closed
-    let ipv6Available = false
-    try { ipv6Available = hasGlobalIpv6((this.options.interfaces ?? networkInterfaces)()) } catch { /* unavailable */ }
+    const interfaces = this.interfaces()
+    const ipv6Available = hasGlobalIpv6(interfaces)
+    const proxyTun = detectProxyTun(interfaces)
     return {
       enabled: this.config.enabled, running, binaryAvailable: !!this.binary(),
       relayConnected: false, natType: null, peerCount: 0,
       connectedRelayCount: 0, totalRelayCount: this.config.relayPeers.length, ipv6Available, p2pLink: null,
+      proxyTunDetected: proxyTun.detected, proxyTunAdapter: proxyTun.adapter,
       relays: this.config.relayPeers.map(url => ({ url, protocol: relayProtocol(url), connected: false, latencyMs: null })),
       ...(running && this.core === core && live),
       networkName: this.config.networkName, relayPeers: [...this.config.relayPeers],

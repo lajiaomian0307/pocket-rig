@@ -26,6 +26,7 @@ export interface ApolloResult {
 
 export type ApolloPath = '/api/login' | '/api/pin' | '/api/restart' | '/api/quit' | '/api/apps/close'
 export type Post = (path: ApolloPath, data: object, cookie?: string) => Promise<ApolloResult>
+type GetClients = (cookie: string) => Promise<{ statusCode: number; body: string }>
 export type Probe = () => Promise<boolean>
 export type Sleep = (ms: number) => Promise<void>
 
@@ -75,6 +76,31 @@ const postLocal: Post = (path, data, cookie) => new Promise((resolve, reject) =>
   })
   req.on('error', reject)
   req.end(body)
+})
+
+const getClientsLocal: GetClients = cookie => new Promise((resolve, reject) => {
+  const req = request({
+    hostname: '127.0.0.1', port: 47990, method: 'GET', path: '/api/clients/list',
+    agent: false, rejectUnauthorized: false, signal: AbortSignal.timeout(3000),
+    headers: { Cookie: cookie },
+  }, res => {
+    res.on('error', reject)
+    const chunks: Buffer[] = []
+    let size = 0
+    res.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > 65536) return res.destroy(new Error('Oversized response'))
+      chunks.push(chunk)
+    })
+    res.on('end', () => {
+      try {
+        const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+        resolve({ statusCode: res.statusCode ?? 0, body })
+      } catch (error) { reject(error) }
+    })
+  })
+  req.on('error', reject)
+  req.end()
 })
 
 export const probeLocal: Probe = () => new Promise(resolve => {
@@ -163,12 +189,16 @@ export function apolloClient(
   },
   probe: Probe = probeLocal,
   sleep: Sleep = defaultSleep,
+  getClients: GetClients = getClientsLocal,
 ): Required<ApolloClient> {
   let session: string | undefined
 
   async function login(credentials?: ApolloCredentials): Promise<boolean> {
     session = undefined
-    const res = await post('/api/login', credentials ?? await load())
+    const auth = credentials ?? await load()
+    if (typeof auth?.username !== 'string' || !auth.username || typeof auth.password !== 'string' || !auth.password)
+      return false
+    const res = await post('/api/login', auth)
     if (!res.status || !res.cookie) return false
     session = res.cookie
     return true
@@ -184,6 +214,18 @@ export function apolloClient(
     return (await post(path, payload, session)).status
   }
 
+  async function getAuthenticatedClients() {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!session && !await login()) return null
+      if (!session) return null
+      const cookie = session
+      const { statusCode, body } = await getClients(cookie)
+      if (statusCode !== 401 && statusCode !== 403) return statusCode === 200 ? body : null
+      if (session === cookie) session = undefined
+    }
+    return null
+  }
+
   async function triggerRestartOnce(cookie: string): Promise<{ triggered: boolean; expired: boolean }> {
     try {
       const res = await post('/api/restart', {}, cookie)
@@ -195,7 +237,19 @@ export function apolloClient(
   }
 
   return {
-    isStreamBusy: () => probeStreamBusy(),
+    async isStreamBusy() {
+      try {
+        const body = await getAuthenticatedClients()
+        if (!body) return null
+        const data = JSON.parse(body) as { status?: unknown; named_certs?: unknown }
+        if (!data || typeof data !== 'object' || (data.status !== true && data.status !== 'true') ||
+          !Array.isArray(data.named_certs)) return null
+        if (data.named_certs.some(client => client?.connected === true)) return true
+        if (data.named_certs.some(client => !client || typeof client !== 'object' || Array.isArray(client))) return null
+        // Apollo 0.4.6 can report FREE to anonymous callers during an authenticated stream.
+        return await probeStreamBusy() === true
+      } catch { return null }
+    },
     async verify(credentials) {
       return login(credentials)
     },

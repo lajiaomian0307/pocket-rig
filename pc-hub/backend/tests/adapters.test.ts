@@ -159,6 +159,9 @@ it('waits for both Apollo and the game to exit before restoring a disconnected s
     await vi.advanceTimersByTimeAsync(4000)
     busy = false
     await vi.advanceTimersByTimeAsync(16_000)
+    // The first idle sample arrives after 4 s. Only the next poll clears the 15 s grace.
+    expect(attached).toBe(true)
+    await vi.advanceTimersByTimeAsync(4000)
     expect(attached).toBe(false)
     expect((await app.inject(mode)).json().autoReclaimedAt).toBe(Date.now())
     expect((await app.inject(base + '/host/telemetry')).json().activeGame).toBeNull()

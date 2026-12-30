@@ -54,8 +54,11 @@ export interface RemoteStatus {
 export interface P2pRelayState {
   url: string; protocol: 'udp' | 'tcp' | 'ws' | 'wss'; connected: boolean; latencyMs: number | null
 }
+export interface RelayProbeResult extends Omit<P2pRelayState, 'connected'> {
+  reachable: boolean; proxied?: boolean
+}
 export interface RelayProbe {
-  results: Array<Omit<P2pRelayState, 'connected'> & { reachable: boolean }>
+  results: RelayProbeResult[]
   recommendedPeers: string[]
 }
 export interface P2pLinkQuality {
@@ -66,6 +69,7 @@ export interface P2pStatus {
   enabled: boolean; running: boolean; binaryAvailable: boolean; relayConnected: boolean
   connectedRelayCount: number; totalRelayCount: number; relays: P2pRelayState[]
   ipv6Available: boolean; p2pLink: P2pLinkQuality | null
+  proxyTunDetected?: boolean; proxyTunAdapter?: string | null
   natType: string | null; peerCount: number; networkName: string; relayPeers: string[]
   hostIp: string; error: string | null
 }

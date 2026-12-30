@@ -8,7 +8,7 @@ import { validHttpsFeed } from '../network/remote.js'
 const maxApkSize = 300 * 1024 * 1024
 const downloadPath = '/api/v1/app/update/apk'
 export const DEFAULT_EXTERNAL_FEED_URL = 'https://github.com/lajiaomian0307/pocket-rig/releases/latest/download/manifest.json'
-export const DESKTOP_VERSION = '20.7.0'
+export const DESKTOP_VERSION = '20.8.0'
 const releases = 'https://github.com/lajiaomian0307/pocket-rig/releases'
 const latestReleaseApi = 'https://api.github.com/repos/lajiaomian0307/pocket-rig/releases/latest'
 

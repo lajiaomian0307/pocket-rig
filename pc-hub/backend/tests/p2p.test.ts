@@ -11,7 +11,8 @@ import { connect as connectTls, type TLSSocket } from 'node:tls'
 import { expect, it, vi } from 'vitest'
 import { config } from '../src/config/index.js'
 import { ajv, root, schema } from '../src/core.js'
-import { hasGlobalIpv6, normalizeRelay, P2pNetwork } from '../src/network/p2p.js'
+import { hasGlobalIpv6, normalizeRelay, P2pNetwork, selectP2pListeners } from '../src/network/p2p.js'
+import { detectProxyTun, isProxyBenchmarkIp, type Interfaces } from '../src/network/remote.js'
 import { loadOrCreateTlsIdentity } from '../src/network/tls.js'
 import { base, device, fixture, pair, remoteAddress, session, temp } from './fixture.js'
 
@@ -170,7 +171,9 @@ it('rejects malformed payloads, invalid port ranges, unsafe characters and priva
 })
 
 it('verifies host identity on loopback and LAN, confines forwarding and serializes restart and rotation', async () => {
-  const { p2p, probe, spawnCore, hostId, options } = setup()
+  const { p2p, probe, spawnCore, hostId, options } = setup({
+    interfaces: () => ({ Ethernet: [v4('192.168.1.101'), v6('240e::1')], ChatGPTSplit: [v4('198.18.0.1')] }),
+  })
   expect(p2p.descriptor()).toBeUndefined()
   await p2p.start()
   try {
@@ -183,13 +186,16 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
       '--machine-id', hostId, '--network-name', descriptor.networkName, '--network-secret', descriptor.networkSecret,
       '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
       '--multi-thread', '--multi-thread-count', '4',
+      '--default-protocol', 'udp', '--need-p2p',
       '--proxy-networks', '192.168.1.101/32->10.126.127.1/32', '--tcp-whitelist', '19528', '47984', '47989', '48010',
       '--udp-whitelist', '47998-48000', '48010', '--relay-network-whitelist', descriptor.networkName,
-      '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0', '--rpc-portal', '127.0.0.1:19999',
+      '--listeners', 'udp://192.168.1.101:0', 'tcp://192.168.1.101:0', 'udp://[::]:0', 'tcp://[::]:0',
+      '--rpc-portal', '127.0.0.1:19999',
       '--peers', ...defaultPeers,
     ])
     expect(args).not.toContain('19527')
     expect(args).not.toContain('47990')
+    expect(args).not.toContain('--enable-udp-fec')
     const forwarding = readFileSync(join(options.dataDir, 'p2p-forwarding.toml'), 'utf8')
     expect(forwarding).toContain('default_action = 2')
     expect(forwarding).toContain('ports = ["19528","47984","47989","48010"]')
@@ -209,7 +215,43 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
 const connector = { url: { url: 'udp://161.33.207.13:51010' } }
 const relay = { ipv4: '0.0.0.0', tunnel_proto: 'udp' }
 const own = { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'FullCone' }
+const v4 = (address: string, internal = false) => ({ address, family: 'IPv4', internal })
 const v6 = (address: string, internal = false) => ({ address, family: 'IPv6', internal })
+
+it('binds the first matching private physical IPv4 and only adds dual-stack listeners when available', () => {
+  const interfaces = {
+    Ethernet: [v4('169.254.1.2'), v4('8.8.8.8'), v4('100.64.0.1'), v4('10.0.0.1', true), v4('192.168.1.2')],
+    WiFi: [v4('172.31.4.5')], 'vEthernet (WSL)': [v4('172.24.0.1')], EasyTier: [v4('10.126.126.1')],
+    ChatGPTSplit: [v4('198.18.0.1')], mismatched: [v6('192.168.1.9')], inactive: undefined,
+  }
+  const invalid = ['172.24.0.1', '10.126.126.1', '10.0.0.1', '10.1.2.3', '198.18.0.1',
+    '169.254.1.2', '8.8.8.8', '100.64.0.1', '192.168.1.9']
+  const ips = [...invalid, '172.31.4.5', '192.168.1.2']
+  const lan = ['udp://172.31.4.5:0', 'tcp://172.31.4.5:0']
+  expect(selectP2pListeners(ips, interfaces, false)).toEqual(lan)
+  expect(selectP2pListeners(ips, interfaces, true)).toEqual([...lan, 'udp://[::]:0', 'tcp://[::]:0'])
+  const fallback = ['udp://0.0.0.0:0', 'tcp://0.0.0.0:0']
+  expect(selectP2pListeners(invalid, interfaces, true)).toEqual(fallback)
+  expect(selectP2pListeners(ips, {}, false)).toEqual(fallback)
+  expect(selectP2pListeners([], interfaces, true)).toEqual(fallback)
+})
+
+it('reports the first non-internal proxy TUN adapter and refreshes status when it disappears', async () => {
+  for (const address of ['198.18.0.0', '198.19.255.255']) expect(isProxyBenchmarkIp(address)).toBe(true)
+  for (const address of ['198.17.255.255', '198.20.0.0', '198.18.0.256', '198.18.example', '::1'])
+    expect(isProxyBenchmarkIp(address)).toBe(false)
+  const interfaces: Interfaces = {
+    inactive: undefined, internal: [v4('198.18.0.1', true)], mismatched: [v6('198.19.0.1')],
+    Ethernet: [v4('192.168.1.101')], ChatGPTSplit: [v4('198.19.0.2')], Clash: [v4('198.18.0.1')],
+  }
+  expect(detectProxyTun(interfaces)).toEqual({ detected: true, adapter: 'ChatGPTSplit' })
+  const { p2p } = setup({ interfaces: () => interfaces })
+  expect(await p2p.status()).toMatchObject({ proxyTunDetected: true, proxyTunAdapter: 'ChatGPTSplit' })
+  delete interfaces.ChatGPTSplit
+  delete interfaces.Clash
+  expect(detectProxyTun(interfaces)).toEqual({ detected: false, adapter: null })
+  expect(await p2p.status()).toMatchObject({ proxyTunDetected: false, proxyTunAdapter: null })
+})
 
 it('detects only global unicast IPv6 on non-virtual, non-internal adapters', async () => {
   expect(hasGlobalIpv6({
@@ -354,7 +396,7 @@ it('probes a validated local draft in parallel, sorts it stably and never saves 
   const probeRelay = vi.fn(async (url: string, signal: AbortSignal) => {
     expect(signal.aborted).toBe(false)
     if (url.startsWith('udp:')) throw Error('refused')
-    return { reachable: true, latencyMs: url.startsWith('wss:') ? 8.2 : 19 }
+    return { reachable: true, proxied: false, latencyMs: url.startsWith('wss:') ? 8.2 : 19 }
   })
   const { p2p, file, spawnCore } = setup({ probeRelay })
   const { app } = fixture({ p2p })
@@ -365,10 +407,10 @@ it('probes a validated local draft in parallel, sorts it stably and never saves 
   expect(response.statusCode).toBe(200)
   expect(response.json()).toEqual({
     results: [
-      { url: 'wss://relay.net:443/et', protocol: 'wss', reachable: true, latencyMs: 8.2 },
-      { url: 'tcp://relay.net:90', protocol: 'tcp', reachable: true, latencyMs: 19 },
-      { url: 'ws://relay.net:80/et', protocol: 'ws', reachable: true, latencyMs: 19 },
-      { url: 'udp://relay.net:90', protocol: 'udp', reachable: false, latencyMs: null },
+      { url: 'wss://relay.net:443/et', protocol: 'wss', reachable: true, proxied: false, latencyMs: 8.2 },
+      { url: 'tcp://relay.net:90', protocol: 'tcp', reachable: true, proxied: false, latencyMs: 19 },
+      { url: 'ws://relay.net:80/et', protocol: 'ws', reachable: true, proxied: false, latencyMs: 19 },
+      { url: 'udp://relay.net:90', protocol: 'udp', reachable: false, proxied: false, latencyMs: null },
     ],
     recommendedPeers: ['wss://relay.net:443/et', 'tcp://relay.net:90', 'ws://relay.net:80/et', 'udp://relay.net:90'],
   })
@@ -382,7 +424,7 @@ it('probes a validated local draft in parallel, sorts it stably and never saves 
 })
 
 it('blocks remote probes and rejects the entire unsafe pool before any connections', async () => {
-  const probeRelay = vi.fn(async () => ({ reachable: true, latencyMs: 1 }))
+  const probeRelay = vi.fn(async () => ({ reachable: true, proxied: false, latencyMs: 1 }))
   const { p2p } = setup({ probeRelay })
   const { app } = fixture({ p2p })
   const url = p2pUrl + '/probe'
@@ -421,13 +463,41 @@ it('rejects mixed private DNS answers and pins the checked address with TLS SNI 
   expect(connectTls).toHaveBeenCalledExactlyOnceWith({
     host: proxy.address, port: 443, rejectUnauthorized: true, servername: 'relay.example',
   })
-  expect(result.results).toMatchObject([{ protocol: 'wss', reachable: true, latencyMs: expect.any(Number) }])
+  expect(result.results).toMatchObject([{ protocol: 'wss', reachable: true, proxied: true, latencyMs: expect.any(Number) }])
   expect(socket.destroy).toHaveBeenCalledOnce()
+})
+
+it('ranks direct connections ahead of 0 ms FakeIP and TUN sockets, then unreachable relays', async () => {
+  const { p2p } = setup()
+  const lookupAll = vi.mocked<(host: string, options: { all: true }) => Promise<LookupAddress[]>>(lookup)
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+  const peers = ['wss://fake.example:443', 'wss://tun.example:443', 'wss://down.example:443', 'wss://lan.example:443']
+  try {
+    for (const [i, address] of ['198.18.0.5', '8.8.8.8', '1.1.1.1', '9.9.9.9'].entries()) {
+      lookupAll.mockResolvedValueOnce([{ family: 4, address }])
+      vi.mocked(connectTls).mockImplementationOnce(() => {
+        const socket = Object.assign(new EventEmitter(), {
+          localAddress: i === 1 ? '198.19.0.1' : '192.168.1.101', destroy: vi.fn(),
+        })
+        if (i === 3) setImmediate(() => { clock.mockReturnValue(45); socket.emit('secureConnect') })
+        else queueMicrotask(() => i === 2 ? socket.emit('error', Error('offline')) : socket.emit('secureConnect'))
+        return socket as unknown as TLSSocket
+      })
+    }
+    const { results, recommendedPeers } = await p2p.probeRelays(peers)
+    expect(recommendedPeers).toEqual([peers[3], peers[0], peers[1], peers[2]])
+    expect(results).toMatchObject([
+      { reachable: true, proxied: false, latencyMs: 45 },
+      { reachable: true, proxied: true, latencyMs: 0 },
+      { reachable: true, proxied: true, latencyMs: 0 },
+      { reachable: false, proxied: false, latencyMs: null },
+    ])
+  } finally { clock.mockRestore() }
 })
 
 it('bounds even a stuck relay probe and preserves completed results', async () => {
   const { p2p } = setup({ probeRelay: async url => url.startsWith('udp:') ? new Promise(() => {}) :
-    { reachable: true, latencyMs: 0 } })
+    { reachable: true, proxied: false, latencyMs: 0 } })
   const result = await p2p.probeRelays(oldPeers)
   expect(result.results).toMatchObject([{ reachable: true, latencyMs: 0 }, { reachable: false, latencyMs: null }])
 }, 4500)

@@ -1,19 +1,67 @@
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, get, type ClientRequest, type IncomingMessage } from 'node:http'
+import { createServer as createHttpsServer, request, type RequestOptions } from 'node:https'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { apolloClient, probeStreamBusy } from '../src/apollo/client.js'
 import { syncApps } from '../src/apollo/apps.js'
 import { sanitizeApolloDeviceName, sanitizeApolloStateDevices } from '../src/apollo/isolation.js'
 import { Games } from '../src/games/index.js'
+import { loadOrCreateTlsIdentity } from '../src/network/tls.js'
 import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
+
+vi.mock('node:http', { spy: true })
+vi.mock('node:https', { spy: true })
 
 describe('read-only Apollo stream probe', () => {
   const free = '<state>SUNSHINE_SERVER_FREE</state>'
   const busy = '<state>SUNSHINE_SERVER_BUSY</state>'
   const zero = '<currentgame>0</currentgame>'
   const xml = (fields: string) => '<?xml version="1.0"?><root status_code="200">' + fields + '</root>'
+
+  it('trusts connected clients over anonymous FREE and still honors explicit BUSY after disconnect', async () => {
+    const { keyPem, certPem } = loadOrCreateTlsIdentity(temp())
+    let connected = true
+    let state = free
+    let name = 'phone'
+    const admin = createHttpsServer({ key: keyPem, cert: certPem }, (req, res) => {
+      if (req.method !== 'GET' || req.url !== '/api/clients/list' || req.headers.cookie !== 'auth=test')
+        return res.writeHead(403).end()
+      res.end(JSON.stringify({ status: true, named_certs: [{ connected: false }, { name, connected }] }))
+    })
+    const info = createServer((_req, res) => res.end(xml('<PairStatus>0</PairStatus>' + zero + state)))
+    // Route both production requests to isolated, ephemeral loopback ports.
+    type Send = (options: RequestOptions, callback: (res: IncomingMessage) => void) => ClientRequest
+    const https = await vi.importActual<typeof import('node:https')>('node:https')
+    const http = await vi.importActual<typeof import('node:http')>('node:http')
+    await once(admin.listen(0, '127.0.0.1'), 'listening')
+    await once(info.listen(0, '127.0.0.1'), 'listening')
+    try {
+      const a = admin.address(), b = info.address()
+      if (!a || !b || typeof a === 'string' || typeof b === 'string') throw Error('Missing ports')
+      vi.mocked<Send>(request).mockImplementation((opts, cb) => https.request({ ...opts, port: a.port }, cb))
+      vi.mocked<Send>(get).mockImplementation((opts, cb) => http.get({ ...opts, port: b.port }, cb))
+      const client = apolloClient(temp(), async () => ({ status: true, cookie: 'auth=test' }),
+        async () => ({ username: 'test', password: 'test' }))
+      expect(await client.isStreamBusy()).toBe(true)
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        hostname: '127.0.0.1', port: 47990, agent: false, rejectUnauthorized: false, signal: expect.any(AbortSignal),
+      }), expect.any(Function))
+      connected = false
+      expect(await client.isStreamBusy()).toBe(false)
+      state = ''
+      expect(await client.isStreamBusy()).toBe(false)
+      state = busy
+      expect(await client.isStreamBusy()).toBe(true)
+      name = '中'.repeat(22000)
+      expect(await client.isStreamBusy()).toBeNull()
+    } finally {
+      vi.mocked(request).mockReset()
+      vi.mocked(get).mockReset()
+      await Promise.all([once(admin.close(), 'close'), once(info.close(), 'close')])
+    }
+  })
 
   it('requires explicit idle and gives either busy indicator priority', async () => {
     let body = ''
@@ -55,6 +103,57 @@ describe('read-only Apollo stream probe', () => {
       for (mode of ['error', 'abort', 'timeout']) expect(await probeStreamBusy(address.port)).toBeNull()
     } finally { await once(server.close(), 'close') }
     expect(await probeStreamBusy(address.port)).toBeNull()
+  })
+})
+
+describe('authenticated Apollo stream state', () => {
+  const credentials = async () => ({ username: 'test', password: 'test' })
+  const active = { statusCode: 200, body: JSON.stringify({ status: 'true', named_certs: [{ connected: true }] }) }
+
+  it.each([401, 403])('renews an expired cookie once on HTTP %i and reuses the new session', async statusCode => {
+    const post = vi.fn().mockResolvedValueOnce({ status: true, cookie: 'auth=old' })
+      .mockResolvedValueOnce({ status: true, cookie: 'auth=new' })
+    const getClients = vi.fn().mockResolvedValueOnce({ statusCode, body: '' }).mockResolvedValue(active)
+    const client = apolloClient(temp(), post, credentials, undefined, undefined, getClients)
+    expect(await client.verify()).toBe(true)
+    expect(await client.isStreamBusy()).toBe(true)
+    expect(await client.isStreamBusy()).toBe(true)
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(getClients.mock.calls).toEqual([['auth=old'], ['auth=new'], ['auth=new']])
+  })
+
+  it('returns unknown after a repeated authentication challenge without looping', async () => {
+    const post = vi.fn().mockResolvedValue({ status: true, cookie: 'auth=test' })
+    const getClients = vi.fn().mockResolvedValue({ statusCode: 403, body: active.body })
+    const client = apolloClient(temp(), post, credentials, undefined, undefined, getClients)
+    expect(await client.isStreamBusy()).toBeNull()
+    expect(getClients).toHaveBeenCalledTimes(2)
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('never infers idle on missing credentials, login failure or an untrusted client list', async () => {
+    const post = vi.fn().mockResolvedValue({ status: false })
+    const getClients = vi.fn()
+    const missing = async () => { throw Error('missing credentials') }
+    for (const load of [missing, credentials]) {
+      const client = apolloClient(temp(), post, load, undefined, undefined, getClients)
+      expect(await client.isStreamBusy()).toBeNull()
+    }
+    expect(getClients).not.toHaveBeenCalled()
+    post.mockResolvedValue({ status: true, cookie: 'auth=test' })
+    const empty = apolloClient(temp(), post, async () => ({ username: 'test', password: '' }),
+      undefined, undefined, async () => active)
+    expect(await empty.isStreamBusy()).toBeNull()
+    const client = apolloClient(temp(), post, credentials, undefined, undefined, getClients)
+    getClients.mockRejectedValueOnce(Error('timeout')).mockResolvedValueOnce({ ...active, statusCode: 503 })
+    expect(await client.isStreamBusy()).toBeNull()
+    expect(await client.isStreamBusy()).toBeNull()
+    for (const body of ['{bad', 'null', '[]', '{"status":true}', '{"status":true,"named_certs":{}}',
+      '{"status":false,"named_certs":[]}', '{"status":1,"named_certs":[]}', '{"named_certs":[]}',
+      '{"status":true,"named_certs":[null]}', '{"status":true,"named_certs":[[]]}']) {
+      getClients.mockResolvedValueOnce({ statusCode: 200, body })
+      expect(await client.isStreamBusy(), body).toBeNull()
+    }
   })
 })
 

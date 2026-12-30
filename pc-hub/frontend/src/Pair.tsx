@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { RefreshCw, Smartphone, Unlink2, Check, QrCode, Copy, Network, Download, ZoomIn, RadioTower, Gauge, Timer } from 'lucide-react'
 import {
   api, secondsLeft, timeText, type Device, type Endpoint, type Page, type P2pStatus, type RemoteConfig, type RemoteStatus,
-  type RelayProbe, type Session, type UpdateConfig, type UpdateManifest,
+  type P2pRelayState, type RelayProbe, type RelayProbeResult, type Session, type UpdateConfig, type UpdateManifest,
 } from './api'
 import { Heading, Modal } from './ui'
 
@@ -21,6 +21,19 @@ const p2pErrors: Record<string, string> = {
 interface P2pSettingsProps {
   status?: P2pStatus; busy: boolean; unavailable?: boolean
   save: (change: { enabled?: boolean; relayPeers?: string[] }) => void; rotate: () => void
+}
+
+export function RelayChip({ row }: { row: P2pRelayState | RelayProbeResult }) {
+  const up = 'reachable' in row ? row.reachable : row.connected
+  const state = 'reachable' in row ? (up ? '可达' : '未响应') : (up ? '已连' : '未连')
+  return <li title={row.url}>
+    <i className={'dot' + (up ? ' ok' : '')}/><b>{row.protocol.toUpperCase()}</b>
+    <span>{row.url.slice(row.protocol.length + 3)}</span>
+    <small className={up ? 'ok' : ''}>
+      {state}{up && row.latencyMs !== null && ' · ' + row.latencyMs + ' ms'}
+      {'reachable' in row && row.proxied && <span className="block warn">（经代理，延迟仅供参考）</span>}
+    </small>
+  </li>
 }
 
 function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status: P2pStatus }) {
@@ -55,15 +68,7 @@ function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status
     }
   }}>
     <ul className="relay-chips" aria-label={probe ? '测速结果' : '当前中继状态'}>
-      {(probe?.results ?? status.relays).map(row => {
-        const up = 'reachable' in row ? row.reachable : row.connected
-        const state = 'reachable' in row ? (up ? '可达' : '未响应') : (up ? '已连' : '未连')
-        return <li key={row.url} title={row.url}>
-          <i className={'dot' + (up ? ' ok' : '')}/><b>{row.protocol.toUpperCase()}</b>
-          <span>{row.url.slice(row.protocol.length + 3)}</span>
-          <small className={up ? 'ok' : ''}>{state}{up && row.latencyMs !== null && ' · ' + row.latencyMs + ' ms'}</small>
-        </li>
-      })}
+      {(probe?.results ?? status.relays).map(row => <RelayChip key={row.url} row={row}/>)}
     </ul>
     <label>中继节点（每行一个，最多 8 个节点）
       <textarea name="relayPeers" value={draft} onChange={e => edit(e.target.value)} readOnly={disabled}
@@ -74,7 +79,7 @@ function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status
         <small className="warn">Android v20.5.1 仅支持最多 4 个无路径节点。</small>}
     </label>
     {probe && <div className="setting-row" role="status">
-      <small>测速结果已按延迟排序，保存后生效。</small>
+      <small>优先推荐可直连的中继节点，同类节点按延迟排序。保存后生效。</small>
       <button type="button" className="compact" disabled={disabled}
         onClick={() => edit(status.relayPeers.join('\n'))}>恢复已保存顺序</button>
     </div>}
@@ -117,6 +122,9 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: P2pSett
         </label>
       </div>
       {status.error && <p className="warn">{p2pErrors[status.error] ?? '内置 P2P 状态暂不可用。'}</p>}
+      {status.proxyTunDetected && <p className="warn">
+        检测到 TUN 代理{status.proxyTunAdapter && '（' + status.proxyTunAdapter + '）'}。远程游戏卡顿时，请在代理软件中将 easytier-core.exe 设为直连，或关闭 TUN 模式。
+      </p>}
       {status.enabled && status.running && !status.relayConnected &&
         <p className="warn">当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。</p>}
       <details className="remote-checklist">

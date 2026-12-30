@@ -55,7 +55,8 @@ async function watched() {
   const exit = vi.fn(async () => undefined)
   const orphan = vi.fn(async () => undefined)
   const guard = new ExtendedDisplayGuard(run, async () => status, exit, {
-    isStreamBusy: busy, onOrphanReclaim: orphan, watchIntervalMs: 40, disconnectGraceMs: 120, orphanIntervalMs: 100,
+    isStreamBusy: busy, onOrphanReclaim: orphan, watchIntervalMs: 40, disconnectGraceMs: 120,
+    orphanIntervalMs: 100, orphanConfirmCount: 2,
   })
   const original = run.getMockImplementation()!
   run.mockImplementation(async (...args) => {
@@ -64,6 +65,46 @@ async function watched() {
   })
   return { game, state, guard, busy, status, exit, orphan, calls, run }
 }
+
+it('defaults to 15 seconds of confirmed idle after a stream and resets grace on unknown state', async () => {
+  const { game, run, calls, state, status } = await setup()
+  vi.useFakeTimers()
+  state.screen = extended
+  const busy = vi.fn<() => Promise<boolean | null>>().mockResolvedValue(true)
+  const guard = new ExtendedDisplayGuard(run, async () => status, undefined, {
+    isStreamBusy: busy, watchIntervalMs: 1000,
+  })
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(40_000)
+  busy.mockResolvedValue(false)
+  await vi.advanceTimersByTimeAsync(15_000)
+  busy.mockResolvedValueOnce(null)
+  await vi.advanceTimersByTimeAsync(16_999)
+  expect(calls).toEqual([probe, move])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(calls).toContain(single)
+  await guard.close()
+})
+
+it('defaults to three consecutive orphan checks plus an idle recheck under the display lock', async () => {
+  const { run, calls, state } = await setup()
+  vi.useFakeTimers()
+  state.screen = extended
+  const busy = vi.fn<() => Promise<boolean | null>>().mockResolvedValue(null)
+  const guard = new ExtendedDisplayGuard(run, undefined, undefined, { isStreamBusy: busy })
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(40_000)
+  expect(calls).toEqual([])
+  busy.mockResolvedValue(false)
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(calls).toEqual([probe, probe])
+  busy.mockResolvedValueOnce(false).mockResolvedValueOnce(null)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(calls).toEqual(Array(5).fill(probe))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(calls).toContain(single)
+  await guard.close()
+})
 
 it('reclaims an already-primary SudoVDA after sustained disconnect even while the game runs', async () => {
   const { game, guard, busy, exit, calls } = await watched()
@@ -116,7 +157,7 @@ it('waits for the launch deadline before starting grace when Apollo has never be
   await guard.close()
 })
 
-it('requires two consecutive orphan observations and confirms idle again under the display lock', async () => {
+it('honors a custom two-observation threshold and confirms idle again under the display lock', async () => {
   const { guard, busy, orphan, calls } = await watched()
   busy.mockResolvedValue(false)
   guard.startWatchdog()

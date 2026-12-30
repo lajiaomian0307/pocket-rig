@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { About, Diagnostics } from '../src/Diagnostics'
 import { ControllerPreview } from '../src/Layouts'
 import { Library } from '../src/Library'
-import { Pair, PairQr, P2pSettings, RemoteSettings, UpdateSettings } from '../src/Pair'
+import { Pair, PairQr, P2pSettings, RelayChip, RemoteSettings, UpdateSettings } from '../src/Pair'
 import { Onboarding } from '../src/Onboarding'
 import { TelemetryStrip } from '../src/ui'
 import { api, hasLongshot, longshot, secondsLeft, syncApolloMessage, templateKey, type Game, type HostTelemetry,
@@ -44,6 +44,28 @@ it('renders P2P readiness, NAT, peers and the local management controls', () => 
     [{ running: false, relayConnected: false, binaryAvailable: false }, '未安装内置内核'],
     [{ running: false, relayConnected: false, enabled: false }, '已关闭'],
   ] as const) expect(renderToStaticMarkup(<P2pSettings {...props} status={{ ...status, ...change }}/>)).toContain(label)
+})
+
+it('warns about TUN interference only when detected, with or without an adapter name', () => {
+  const render = (change: Partial<P2pStatus>) => renderToStaticMarkup(
+    <P2pSettings status={{ ...status, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
+  const markup = render({ proxyTunDetected: true, proxyTunAdapter: 'ChatGPTSplit' })
+  expect(markup).toContain('<p class="warn">检测到 TUN 代理（ChatGPTSplit）')
+  expect(markup).toContain('easytier-core.exe')
+  expect(markup).toContain('关闭 TUN 模式')
+  expect(render({ proxyTunDetected: true, proxyTunAdapter: null })).toContain('检测到 TUN 代理。')
+  expect(render({})).not.toContain('TUN 代理')
+  expect(render({ proxyTunDetected: false })).not.toContain('TUN 代理')
+})
+
+it('labels only proxied probe results, including zero millisecond responses', () => {
+  const row = { url: 'tcp://relay.net:90', protocol: 'tcp' as const, reachable: true, latencyMs: 0 }
+  const label = '（经代理，延迟仅供参考）'
+  const markup = renderToStaticMarkup(<RelayChip row={{ ...row, proxied: true }}/>)
+  expect(markup).toContain('可达 · 0 ms')
+  expect(markup).toContain(label)
+  expect(renderToStaticMarkup(<RelayChip row={{ ...row, proxied: false }}/>)).not.toContain(label)
+  expect(renderToStaticMarkup(<RelayChip row={row}/>)).not.toContain(label)
 })
 
 it('distinguishes the actual IPv6 direct link from a relay or no client', () => {
@@ -196,7 +218,7 @@ it('renders scaled sticks, DPAD, macros, touch area and buttons and separates cu
 })
 
 it('renders unified managed engine status, one-click bootstrap, desktop shortcut action and sync feedback', () => {
-  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '20.7.0', hostName: 'PC' } }
+  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '20.8.0', hostName: 'PC' } }
   const makePage = (apollo: Hub['apollo']): Page => ({
     hub: { ...baseHub, apollo },
     reload: async () => {},
@@ -247,7 +269,7 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
   expect(aboutHtml).toContain('生成桌面快捷方式')
-  expect(aboutHtml).toContain('v20.7.0')
+  expect(aboutHtml).toContain('v20.8.0')
   expect(aboutHtml).toContain('检查桌面端更新')
 
   expect(syncApolloMessage({ changed: true, managed: 1, reloaded: true })).toContain('自动重载引擎，手机端立即可玩')

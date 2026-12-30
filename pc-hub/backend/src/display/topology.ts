@@ -241,7 +241,7 @@ export class ExtendedDisplayGuard {
       })
       return
     }
-    if (++this.orphanStrikes < (this.options.orphanConfirmCount ?? 2)) return
+    if (++this.orphanStrikes < (this.options.orphanConfirmCount ?? 3)) return
     this.orphanStrikes = 0
     await this.serial(async () => {
       const idle = async () => current() && await this.busy() === false && current()
@@ -335,7 +335,7 @@ export class ExtendedDisplayGuard {
       if (busy === true) s.streamSeenBusy = true
       if (busy === false && (s.streamSeenBusy || now >= s.deadline)) s.disconnectedSince ??= now
       else s.disconnectedSince = null
-      const disconnected = s.disconnectedSince !== null && now - s.disconnectedSince >= (this.options.disconnectGraceMs ?? 12_000)
+      const disconnected = s.disconnectedSince !== null && now - s.disconnectedSince >= (this.options.disconnectGraceMs ?? 15_000)
       const exited = state && !state.probeFailed && !state.running && (s.seen || now >= s.deadline)
       if (disconnected || (exited && (busy === false || !this.options.isStreamBusy))) await this.gameExited(s.game.id)
       if (this.session === s) this.watchExit(s)

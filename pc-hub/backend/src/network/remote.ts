@@ -36,10 +36,24 @@ const isConfig = ajv.compile<Partial<RemoteConfig>>({
   },
 })
 
-const privateIP = (a: number, b: number) => a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+export const privateIP = (a: number, b: number) => a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 const cgnat = (a: number, b: number) => a === 100 && b >= 64 && b <= 127
 const usableIP = (a: number, b: number) => a > 0 && a !== 127 && !(a === 169 && b === 254) && a < 224
 export const externalIP = (a: number, b: number) => usableIP(a, b) && !privateIP(a, b) && !cgnat(a, b)
+
+export function isProxyBenchmarkIp(ip: string): boolean {
+  if (!isIPv4(ip)) return false
+  const [a, b] = ip.split('.').map(Number)
+  return a === 198 && (b === 18 || b === 19)
+}
+
+export function detectProxyTun(interfaces: Interfaces): { detected: boolean; adapter: string | null } {
+  for (const [name, entries] of Object.entries(interfaces)) {
+    if (entries?.some(row => !row.internal && row.family === 'IPv4' && isProxyBenchmarkIp(row.address)))
+      return { detected: true, adapter: name }
+  }
+  return { detected: false, adapter: null }
+}
 
 export function validRemoteHost(host: string) {
   if (host === '') return true
