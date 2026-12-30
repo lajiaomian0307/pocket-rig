@@ -245,12 +245,12 @@ class HomeTest {
         val direct = P2pLinkQuality(P2pLinkMode.DIRECT, 38.9, 0.0)
         sample(direct)
         assertTrue(labels().containsAll(listOf("5G 直连", "网络良好", "38.9 ms · RTX 3060 38°C")))
-        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("18 Mbps · HEVC · 丝滑防抖") })
+        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("12 Mbps · HEVC · 极致顺滑") })
         sample(direct.copy(ipv6 = true, lossPct = 0.5))
         assertTrue(labels().containsAll(listOf("IPv6 直连", "38.9 ms · 丢包 0.5% · RTX 3060 38°C")))
         sample(direct.copy(mode = P2pLinkMode.RELAY))
         assertTrue(labels().containsAll(listOf("5G 中继", "网络受限")))
-        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("15 Mbps · HEVC · 极致顺滑") })
+        assertTrue(labels().any { it.startsWith("推荐 ") && it.contains("10 Mbps · HEVC · 极致顺滑") })
         sample(direct.copy(lossPct = 5.0))
         assertTrue(labels().containsAll(listOf("网络过差", "当前网络过差，暂不支持正常游玩")))
         activity.render(state.copy(connected = false))
@@ -278,7 +278,7 @@ class HomeTest {
         assertTrue(saved.swapNintendoButtons)
         assertEquals(DisplayAspectMode.NATIVE_WIDE, saved.performance.aspect)
         assertEquals(StreamAudioMode.BOTH, saved.performance.audioMode)
-        assertEquals(12, saved.performance.bitrateMbps)
+        assertEquals(8, saved.performance.bitrateMbps)
         assertEquals(FramePacingMode.SMOOTH, saved.performance.framePacing)
         assertEquals(StreamCodecMode.HEVC, saved.performance.codec)
         assertEquals(global, store.read(null))
@@ -289,7 +289,7 @@ class HomeTest {
         assertTrue(action("一键应用推荐").isEnabled)
         activity.render(state.copy(games = emptyList()))
         action("一键应用推荐").performClick()
-        assertEquals(12, store.read(null).performance.bitrateMbps)
+        assertEquals(8, store.read(null).performance.bitrateMbps)
         controller.pause().stop().destroy()
     }
 
@@ -318,7 +318,8 @@ class HomeTest {
             val target = call.getArgument<ResolvedStreamSpec>(2)
             targets.add(target)
             Intent(app, Activity::class.java).also {
-                StreamProfile.attachEndpoint(it, call.getArgument<HostSession>(0).activeEndpoint, 47984, call.getArgument(4))
+                StreamProfile.attachEndpoint(it, call.getArgument<HostSession>(0).activeEndpoint, 47984,
+                    call.getArgument(4), call.getArgument(5))
                 StreamProfile.attach(it, target, call.getArgument(3))
             }
         }
@@ -343,13 +344,16 @@ class HomeTest {
             val host = if (p2p) p2pHost() else HostSession(hostId, "PC", listOf(endpoint), endpoint, secret, "bound")
             val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
             val requests = CopyOnWriteArrayList<String>()
-            val model = launchModel(targets, requests, host = host, link = """{"mode":"direct","latencyMs":35}""")
+            val model = launchModel(targets, requests, host = host, link = """{"mode":"direct","latencyMs":35,"ipv6":true}""")
             awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
             model.play(games.first())
             awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
             val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
-            checkRemoteLaunch(intent, endpoint.kind, if (p2p) P2pLinkMode.DIRECT else P2pLinkMode.UNKNOWN, FramePacingMode.BALANCED)
-            assertEquals(if (p2p) 22 else 18, targets.single().bitrateMbps)
+            checkRemoteLaunch(intent, endpoint.kind, if (p2p) P2pLinkMode.DIRECT else P2pLinkMode.UNKNOWN,
+                if (p2p) FramePacingMode.BALANCED else FramePacingMode.SMOOTH)
+            assertEquals(p2p, intent.getBooleanExtra("gc.p2pIpv6", false))
+            if (p2p) assertEquals("IPv6 直连", StreamProfile.routeBadge(intent))
+            assertEquals(if (p2p) 16 else 12, targets.single().bitrateMbps)
             assertEquals(FramePacingMode.MIN_LATENCY, model.profile(games.first()).performance.framePacing)
             assertEquals(p2p, "host/telemetry" in requests)
         }
@@ -363,7 +367,7 @@ class HomeTest {
         assertNull(model.ui.value.telemetry)
         model.play(games.first())
         awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
-        assertEquals(12, targets.single().bitrateMbps)
+        assertEquals(8, targets.single().bitrateMbps)
         val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
         checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.RELAY, FramePacingMode.SMOOTH)
         assertEquals(1, requests.count { it == "host/telemetry" })
@@ -379,7 +383,7 @@ class HomeTest {
         awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
         model.play(games.first())
         awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
-        assertEquals(35, targets.single().bitrateMbps)
+        assertEquals(30, targets.single().bitrateMbps)
         assertEquals(1, requests.count { it == "host/telemetry" })
     }
 
@@ -409,7 +413,7 @@ class HomeTest {
         val warning = dialog()
         val labels = warning.window!!.decorView.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
         assertTrue(labels.containsAll(listOf("当前网络过差，可能无法正常游玩", "按最低兼容设置尝试", "仍按当前设置进入", "取消")))
-        assertTrue(labels.toString(), labels.any { it.contains("丢包 5%") && it.contains("900p @ 60Hz · 10 Mbps · 极致顺滑") })
+        assertTrue(labels.toString(), labels.any { it.contains("丢包 5%") && it.contains("720p @ 60Hz · 8 Mbps · 极致顺滑") })
         listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE).forEach {
             assertTrue(warning.getButton(it).isFocusable)
         }
@@ -426,13 +430,13 @@ class HomeTest {
         })
         awaitHome { targets.size == 1 && model.ui.value.progress.isEmpty() }
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(10, targets.single().bitrateMbps)
-        assertEquals(900, targets.single().height)
+        assertEquals(8, targets.single().bitrateMbps)
+        assertEquals(720, targets.single().height)
         assertEquals(60, targets.single().fps)
         val prefs = PreferenceConfiguration()
         val intent = shadowOf(activity).nextStartedActivity
         assertTrue("Invalid stream target ${targets.single()}", StreamProfile.apply(intent, prefs))
-        assertEquals(10_000, prefs.bitrate)
+        assertEquals(8_000, prefs.bitrate)
         assertEquals(PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS, prefs.framePacing)
         checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.RELAY, FramePacingMode.SMOOTH)
         assertEquals(PreferenceConfiguration.FormatOption.FORCE_HEVC, prefs.videoFormat)
@@ -441,7 +445,7 @@ class HomeTest {
         play.performClick()
         dialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
         awaitHome { targets.size == 2 && model.ui.value.progress.isEmpty() }
-        assertEquals(18, targets.last().bitrateMbps)
+        assertEquals(14, targets.last().bitrateMbps)
         assertEquals(saved, model.profile(game))
         controller.pause().stop().destroy()
     }

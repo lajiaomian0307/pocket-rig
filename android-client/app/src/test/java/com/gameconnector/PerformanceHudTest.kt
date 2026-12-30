@@ -28,6 +28,35 @@ class PerformanceHudTest {
         }
     }
 
+    @Test fun routeIsVisibleOnlyInExpandedModeAndFeedsTheDrawerEvenWhenHidden() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        activity.setContentView(View(activity))
+        val hud = PerformanceHud(activity, persistPreference = false, showActions = false)
+        var latest: HudTelemetry? = null
+        hud.onTelemetryUpdated = { latest = it }
+        hud.routeLabel = "IPv6 直连"
+        hud.sample(60f, 1f, 23, (100L shl 32) or 1L, 16f, 0)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, hud.visibility)
+        assertEquals("IPv6 直连", latest?.routeText)
+        hud.toggleHidden()
+        assertEquals("60 FPS", hud.text.toString())
+        hud.performClick()
+        assertTrue(hud.text.contains("RTT 23 ms"))
+        assertTrue(hud.text.endsWith("IPv6 直连"))
+        hud.routeLabel = "5G 中继"
+        assertFalse(hud.text.contains("IPv6 直连"))
+        assertTrue(hud.text.endsWith("5G 中继"))
+        hud.sample(60f, 2f, 90, 0, 8f, 0)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("5G 中继", latest?.routeText)
+        assertTrue(hud.text.endsWith("5G 中继"))
+        hud.performClick()
+        assertEquals("60 FPS", hud.text.toString())
+        controller.pause().stop().destroy()
+    }
+
     @Test fun transitionsAcrossBriefExpandedAndZeroResidualHiddenAndPersistsChoice() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()

@@ -32,7 +32,9 @@ import com.gameconnector.companion.CompanionClient;
 import com.gameconnector.companion.DeviceCredentialStore;
 import com.gameconnector.companion.GameWindowStatus;
 import com.gameconnector.companion.HostSession;
+import com.gameconnector.display.DeviceCapabilities;
 import com.gameconnector.display.DisplayRefreshLocker;
+import com.gameconnector.display.StabilityStep;
 import com.gameconnector.display.StreamProfile;
 import com.gameconnector.hud.GameLaunchSplashOverlay;
 import com.gameconnector.hud.GameOcclusionBanner;
@@ -823,6 +825,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             streamContainer.addOnLayoutChangeListener(viewportListener);
             ((View)streamContainer.getParent()).addOnLayoutChangeListener(viewportListener);
             connectorHud = new PerformanceHud(this, true, false);
+            connectorHud.setRouteLabel(StreamProfile.routeBadge(getIntent()));
             decoderRenderer.setPerformanceHud(connectorHud);
             if (gcHostId != null && gcGameId != null) {
                 exitMonitor = new com.gameconnector.hud.ExitMonitor(this, gcHostId, gcGameId);
@@ -864,6 +867,22 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     sendConnectorGameMenuKey();
                 }
                 @Override public String getGameTitle() { return gcTitle; }
+                @Override public String routeLabel() { return connectorHud.getRouteLabel(); }
+                @Override public String stabilityStepLabel() {
+                    StabilityStep step = StreamProfile.nextStabilityStep(getIntent());
+                    return step != null ? step.getLabel() : null;
+                }
+                @Override public void onStabilityStepDown() {
+                    if (exiting || reconnectPending || isFinishing() || isDestroyed()) return;
+                    Intent retry = StreamProfile.buildSteppedDownIntent(getIntent(), DeviceCapabilities.detect(Game.this));
+                    if (retry == null) return;
+                    exiting = true;
+                    quitOnStop = false;
+                    stopConnection();
+                    startActivity(retry.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                    finish();
+                    overridePendingTransition(0, 0);
+                }
                 @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
                     return prefConfig.videoScaleMode;
                 }
@@ -3958,7 +3977,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 }
 
                 if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (prefConfig.bitrate > 5000) {
+                    if (connectorStream && StreamProfile.isRemoteEndpoint(getIntent())) {
+                        notificationOverlayView.setText(StreamProfile.isRelayEndpoint(getIntent())
+                                ? "当前为中继通道，网络波动较大，按返回键在总控抽屉可一键稳连降档"
+                                : "当前跨网网络波动较大，按返回键在总控抽屉可一键稳连降档");
+                    }
+                    else if (prefConfig.bitrate > 5000) {
                         notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
                     }
                     else {

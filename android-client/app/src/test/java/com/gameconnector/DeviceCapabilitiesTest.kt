@@ -18,7 +18,7 @@ class DeviceCapabilitiesTest {
         assertEquals(listOf(720), slow.heights)
         val gt = DeviceCapabilities(3136, 1440, DeviceCapabilities.rates(listOf(144f, 90f, 60f, 120f)))
         assertEquals(listOf(60, 90, 120, 144), gt.supportedRefreshRates)
-        assertEquals(listOf(900, 1080, 1440), gt.heights)
+        assertEquals(listOf(720, 900, 1080, 1440), gt.heights)
         val auto = StreamPerformanceConfig().resolve(gt)
         assertEquals(144, auto.fps)
         assertEquals(1440, auto.height)

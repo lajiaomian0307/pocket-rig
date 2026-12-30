@@ -67,28 +67,29 @@ class StreamNetworkAdvisorTest {
         }
     }
 
-    @Test fun goodSelectsHighRefreshOrBalancedAtExactThresholds() {
-        checkPreset(recommend(35.0, 10.0), NetworkPlayability.GOOD, 1080, 90, 22, FramePacingMode.BALANCED)
-        checkPreset(recommend(35.01), NetworkPlayability.GOOD, 1080, 60, 18, FramePacingMode.BALANCED)
-        checkPreset(recommend(30.0, 10.01), NetworkPlayability.GOOD, 1080, 60, 18, FramePacingMode.BALANCED)
-        checkPreset(recommend(74.99, 24.99, 1.49), NetworkPlayability.GOOD, 1080, 60, 18, FramePacingMode.BALANCED)
+    @Test fun goodRequiresLowLatencyJitterAndLossForBalancedPacing() {
+        checkPreset(recommend(35.0, 8.0, 0.49), NetworkPlayability.GOOD, 1080, 60, 16, FramePacingMode.BALANCED)
+        checkPreset(recommend(35.01), NetworkPlayability.GOOD, 1080, 60, 12)
+        checkPreset(recommend(30.0, 8.01), NetworkPlayability.GOOD, 1080, 60, 12)
+        checkPreset(recommend(30.0, loss = 0.5), NetworkPlayability.GOOD, 1080, 60, 12)
+        checkPreset(recommend(74.99, 24.99, 1.49), NetworkPlayability.GOOD, 1080, 60, 12)
     }
 
     @Test fun limitedIncludesEveryRelayAndStepsDownAtHighLatencyOrLoss() {
         for (r in listOf(recommend(89.99, mode = P2pLinkMode.RELAY), recommend(75.0),
             recommend(10.0, 25.0), recommend(10.0, loss = 1.5))) {
-            checkPreset(r, NetworkPlayability.LIMITED, 1080, 60, 15)
+            checkPreset(r, NetworkPlayability.LIMITED, 900, 60, 10)
         }
         for (r in listOf(recommend(110.0), recommend(159.99), recommend(20.0, loss = 3.0),
             recommend(90.0, mode = P2pLinkMode.RELAY), recommend(119.99, mode = P2pLinkMode.RELAY))) {
-            checkPreset(r, NetworkPlayability.LIMITED, 900, 60, 12)
+            checkPreset(r, NetworkPlayability.LIMITED, 720, 60, 8)
         }
     }
 
     @Test fun eachUnplayableThresholdProducesTheMinimumAndActionableWarning() {
         for (r in listOf(recommend(20.0, loss = 5.0), recommend(160.0), recommend(10.0, 60.0),
             recommend(120.0, mode = P2pLinkMode.RELAY))) {
-            checkPreset(r, NetworkPlayability.UNPLAYABLE, 900, 60, 10)
+            checkPreset(r, NetworkPlayability.UNPLAYABLE, 720, 60, 8)
             assertEquals("当前网络过差，暂不支持正常游玩", r.headline)
             assertTrue(r.reason.contains("建议切回 5GHz Wi-Fi、更换 5G 信号位置或配置专属中继"))
         }
@@ -97,10 +98,12 @@ class StreamNetworkAdvisorTest {
 
     @Test fun snapsToSupportedModesAndReportsActualAspectWidth() {
         val small = DeviceCapabilities(1280, 720, listOf(30, 50))
-        checkPreset(recommend(160.0, hardware = small), NetworkPlayability.UNPLAYABLE, 720, 50, 10)
+        checkPreset(recommend(160.0, hardware = small), NetworkPlayability.UNPLAYABLE, 720, 50, 8)
         val panel = DeviceCapabilities(2400, 1080, listOf(90, 144))
-        checkPreset(recommend(15.0, hardware = panel), NetworkPlayability.GOOD, 1080, 90, 22, FramePacingMode.BALANCED)
-        checkPreset(recommend(80.0, hardware = panel), NetworkPlayability.LIMITED, 1080, 90, 15)
+        checkPreset(recommend(15.0, hardware = panel), NetworkPlayability.GOOD, 1080, 60, 16, FramePacingMode.BALANCED)
+        checkPreset(recommend(80.0, hardware = panel), NetworkPlayability.LIMITED, 900, 60, 10)
+        assertEquals(60, StreamPerformanceConfig().resolve(panel, EndpointKind.P2P, rttMs = 15.0).fps)
+        assertEquals(144, StreamPerformanceConfig().resolve(panel, EndpointKind.LAN).fps)
         val standard = StreamNetworkAdvisor.evaluate(device, EndpointKind.LAN, LanPing(2.0, 0.2),
             null, DisplayAspectMode.RATIO_16_9, audio)
         assertEquals(2560, standard?.targetWidth)
@@ -112,13 +115,13 @@ class StreamNetworkAdvisorTest {
         fun matches(current: StreamPerformanceConfig) =
             r.matches(current, device, EndpointKind.P2P, P2pLinkMode.DIRECT)
         assertTrue(matches(c))
-        assertTrue(matches(c.copy(bitrateMbps = 13)))
-        assertTrue(matches(c.copy(bitrateMbps = 23)))
-        assertFalse(matches(c.copy(bitrateMbps = 24)))
+        assertTrue(matches(c.copy(bitrateMbps = 8)))
+        assertTrue(matches(c.copy(bitrateMbps = 17)))
+        assertFalse(matches(c.copy(bitrateMbps = 18)))
         assertFalse(matches(c.copy(height = 900)))
         assertFalse(matches(c.copy(aspect = DisplayAspectMode.RATIO_16_9)))
         assertFalse(matches(c.copy(fps = 120)))
-        assertFalse(matches(c.copy(framePacing = FramePacingMode.SMOOTH)))
+        assertFalse(matches(c.copy(framePacing = FramePacingMode.BALANCED)))
         assertFalse(matches(c.copy(codec = StreamCodecMode.AV1)))
         assertFalse(matches(c.copy(hdr = HdrMode.AUTO)))
         val auto = requireNotNull(StreamNetworkAdvisor.evaluate(device, EndpointKind.LAN,
@@ -147,17 +150,17 @@ class StreamNetworkAdvisorTest {
                 assertEquals(listOf(height, fps, bitrate), listOf(q.height, q.fps, q.bitrateMbps))
                 assertFalse(q.hdr)
             }
-            check(null, 18)
-            check(35.0, 22, fps = 90, jitter = 10.0, loss = .99)
-            check(35.01, 18)
-            check(10.0, 18, jitter = 10.01)
-            check(25.0, 18, loss = 1.0)
-            check(74.99, 18, jitter = 24.99, loss = 1.49)
-            check(75.0, 15)
-            check(10.0, 15, jitter = 25.0)
-            check(null, 15, loss = 1.5)
-            check(110.0, 12, height = 900)
-            check(30.0, 12, height = 900, loss = 3.0)
+            check(null, 12)
+            check(35.0, 16, jitter = 8.0, loss = .49)
+            check(35.01, 12)
+            check(10.0, 12, jitter = 8.01)
+            check(25.0, 12, loss = 0.5)
+            check(74.99, 12, jitter = 24.99, loss = 1.49)
+            check(75.0, 10, height = 900)
+            check(10.0, 10, height = 900, jitter = 25.0)
+            check(null, 10, height = 900, loss = 1.5)
+            check(110.0, 8, height = 720)
+            check(30.0, 8, height = 720, loss = 3.0)
             assertTrue(auto.copy(hdr = HdrMode.ON).resolve(device, kind).hdr)
         }
     }
@@ -166,10 +169,10 @@ class StreamNetworkAdvisorTest {
         val manual = StreamPerformanceConfig(autoMax = false, height = 1440, fps = 120, hdr = HdrMode.AUTO)
         for (kind in EndpointKind.entries - EndpointKind.LAN) {
             val q = manual.resolve(device, kind, rttMs = 160.0)
-            assertEquals(listOf(1440, 120, 22), listOf(q.height, q.fps, q.bitrateMbps))
+            assertEquals(listOf(1440, 120, 16), listOf(q.height, q.fps, q.bitrateMbps))
             assertTrue(q.hdr)
             val capped = manual.copy(autoBitrate = false, bitrateMbps = 200).resolve(device, kind)
-            assertEquals(if (kind == EndpointKind.P2P) 35 else 150, capped.bitrateMbps)
+            assertEquals(if (kind == EndpointKind.P2P) 30 else 150, capped.bitrateMbps)
             assertEquals(12, manual.copy(autoBitrate = false, bitrateMbps = 12).resolve(device, kind).bitrateMbps)
         }
     }
@@ -178,16 +181,18 @@ class StreamNetworkAdvisorTest {
         val auto = StreamPerformanceConfig()
         val manual = auto.copy(autoMax = false, height = 1440, fps = 120, autoBitrate = false, bitrateMbps = 80)
         fun relay(c: StreamPerformanceConfig) = c.resolve(device, EndpointKind.P2P, P2pLinkMode.RELAY)
-        assertEquals(listOf(1080, 60, 12), relay(auto).run { listOf(height, fps, bitrateMbps) })
-        fun relayHeight(rtt: Double, loss: Double) =
-            auto.resolve(device, EndpointKind.P2P, P2pLinkMode.RELAY, rtt, lossPct = loss).height
-        assertEquals(1080, relayHeight(99.99, 2.99))
-        assertEquals(900, relayHeight(100.0, 0.0))
-        assertEquals(900, relayHeight(5.0, 3.0))
+        assertEquals(listOf(900, 60, 10), relay(auto).run { listOf(height, fps, bitrateMbps) })
+        fun relayQuality(rtt: Double, loss: Double) =
+            auto.resolve(device, EndpointKind.P2P, P2pLinkMode.RELAY, rtt, lossPct = loss).run { height to bitrateMbps }
+        assertEquals(900 to 10, relayQuality(89.99, 2.99))
+        assertEquals(720 to 8, relayQuality(90.0, 0.0))
+        assertEquals(720 to 8, relayQuality(5.0, 3.0))
         assertFalse(relay(auto.copy(hdr = HdrMode.AUTO)).hdr)
         assertTrue(relay(auto.copy(hdr = HdrMode.ON)).hdr)
-        assertEquals(listOf(1440, 120, 18), relay(manual).run { listOf(height, fps, bitrateMbps) })
-        assertEquals(15, relay(manual.copy(autoBitrate = true)).bitrateMbps)
+        assertEquals(listOf(1440, 120, 14), relay(manual).run { listOf(height, fps, bitrateMbps) })
+        assertEquals(10, relay(manual.copy(autoBitrate = true)).bitrateMbps)
+        assertEquals(14, relay(manual.copy(bitrateMbps = 0)).bitrateMbps)
+        assertEquals(8, relay(manual.copy(bitrateMbps = 8)).bitrateMbps)
         assertEquals(12, relay(manual.copy(bitrateMbps = 12)).bitrateMbps)
         assertEquals(10, relay(manual.copy(bitrateMbps = 10)).bitrateMbps)
         for (kind in EndpointKind.entries) for (config in listOf(auto, manual)) {

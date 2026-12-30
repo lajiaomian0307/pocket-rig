@@ -34,7 +34,9 @@ data class StreamRecommendation(
     }
 }
 
-internal fun P2pLinkQuality?.badgeLabel() = when (this?.mode) {
+internal fun P2pLinkQuality?.badgeLabel() = this?.mode.badgeLabel(this?.ipv6 == true)
+
+internal fun P2pLinkMode?.badgeLabel(ipv6: Boolean) = when (this) {
     P2pLinkMode.DIRECT -> if (ipv6) "IPv6 直连" else "5G 直连"
     P2pLinkMode.RELAY -> "5G 中继"
     else -> "5G P2P"
@@ -65,18 +67,18 @@ object StreamNetworkAdvisor {
 
         val (headline, config) = when (tier) {
             NetworkPlayability.UNPLAYABLE ->
-                "当前网络过差，暂不支持正常游玩" to manual(900, 60, StreamProfile.MIN_BITRATE_MBPS)
-            NetworkPlayability.LIMITED -> if (rtt >= 110 || loss >= 3 || (relay && rtt >= 90)) {
-                "降低分辨率和码率，减少卡顿" to manual(900, 60, StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS)
+                "当前网络过差，暂不支持正常游玩" to manual(720, 60, StreamProfile.MIN_BITRATE_MBPS)
+            NetworkPlayability.LIMITED -> if (StreamProfile.isSevere(relay, rtt, loss)) {
+                "降低分辨率和码率，减少卡顿" to manual(720, 60, StreamProfile.MIN_BITRATE_MBPS)
             } else {
-                "降低码率，优先保持流畅" to manual(1080, 60, StreamProfile.RELAY_BITRATE_MBPS)
+                "降低码率，优先保持流畅" to manual(900, 60, StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS)
             }
-            NetworkPlayability.GOOD -> if (StreamProfile.isLowLatency(rtt, jitter)) {
-                "优先高帧率和低延迟" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_GOOD_MAX_FPS,
+            NetworkPlayability.GOOD -> if (StreamProfile.isLowLatency(rtt, jitter, loss)) {
+                "优先画质和低延迟" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_GOOD_MAX_FPS,
                     StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS, FramePacingMode.BALANCED)
             } else {
                 "平衡画质与流畅度" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_STANDARD_MAX_FPS,
-                    StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS, FramePacingMode.BALANCED)
+                    StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS)
             }
             NetworkPlayability.OPTIMAL ->
                 "使用本机最高画质与帧率" to base.copy(hdr = if (device.hdr) HdrMode.AUTO else HdrMode.OFF)

@@ -3,6 +3,7 @@ package com.gameconnector
 import com.gameconnector.display.StreamViewScope
 import android.app.Activity
 import android.content.DialogInterface
+import android.content.Intent
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -10,8 +11,12 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.gameconnector.companion.CompanionClient
+import com.gameconnector.companion.HostEndpoint
+import com.gameconnector.companion.P2pLinkMode
+import com.gameconnector.display.StreamProfile
 import com.gameconnector.display.WindowRect
 import com.gameconnector.hud.GameOcclusionBanner
+import com.gameconnector.hud.HudTelemetry
 import com.gameconnector.hud.OcclusionTracker
 import com.gameconnector.hud.PerformanceHud
 import com.gameconnector.hud.StreamControlCallbacks
@@ -41,6 +46,60 @@ class StreamControlDrawerTest {
         if (this@descendants is ViewGroup) {
             for (i in 0 until childCount) yieldAll(getChildAt(i).descendants())
         }
+    }
+
+    @Test fun routeIsAlwaysInTelemetryAndOnlyRemoteStreamsAboveTheFloorOfferStepDown() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        activity.setTheme(R.style.ConnectorTheme)
+        activity.setContentView(View(activity))
+        for ((endpoint, height, bitrate) in listOf(Triple(HostEndpoint.p2p(), 900, 10),
+            Triple(HostEndpoint.p2p(), 720, 8), Triple(session().activeEndpoint, 1080, 16))) {
+            val intent = Intent().putExtra("com.gameconnector.quality", intArrayOf(1600, height, 60, bitrate, 0))
+            StreamProfile.attachEndpoint(intent, endpoint, 47984, P2pLinkMode.RELAY)
+            val remote = StreamProfile.isRemoteEndpoint(intent)
+            val route = if (remote) "5G 中继" else "局域网"
+            var taps = 0
+            lateinit var drawer: StreamControlDrawer
+            drawer = StreamControlDrawer(activity, object : StreamControlCallbacks {
+                override val gameTitle = "Rally"
+                override fun routeLabel() = StreamProfile.routeBadge(intent)
+                override fun stabilityStepLabel() = StreamProfile.nextStabilityStep(intent)?.label
+                override fun onStabilityStepDown() {
+                    assertFalse(drawer.isOpen)
+                    taps++
+                }
+                override fun currentScaleMode() = ScaleMode.FIT
+                override fun onSelectScaleMode(mode: ScaleMode) = Unit
+                override fun isHudVisible() = false
+                override fun onToggleHud() = true
+                override fun onEditVirtualGamepad() = Unit
+                override fun onSwitchGamepadTemplate() = Unit
+                override fun onToggleSoftKeyboard() = Unit
+                override fun onDisconnectOnly() = error("Unexpected disconnect")
+                override fun onQuitGameAndDisconnect() = error("Unexpected quit")
+            })
+            drawer.open()
+            val labels = drawer.descendants().filterIsInstance<TextView>()
+            assertTrue(labels.any { it.text.contains(route) })
+            drawer.updateTelemetry(HudTelemetry("60 FPS", "1 ms", "32 ms", "0.50%", "$bitrate Mbps", routeText = route))
+            assertTrue(labels.any { it.text.contains("60 FPS") && it.text.contains("RTT 32 ms") })
+            assertTrue(labels.any { it.text.contains(route) && it.text.contains("0.50%") && it.text.contains("$bitrate Mbps") })
+            val buttons = labels.filter { it.text.startsWith("一键稳连降档") }.toList()
+            if (remote && height > 720) {
+                val button = buttons.single()
+                assertEquals("一键稳连降档（720p 60Hz · 8M）", button.text.toString())
+                assertTrue(button.isFocusable && button.requestFocus())
+                drawer.activateFocused()
+                assertEquals(1, taps)
+                assertEquals(View.GONE, drawer.visibility)
+            } else {
+                assertTrue(buttons.isEmpty())
+                assertEquals(0, taps)
+                drawer.close(immediate = true)
+            }
+        }
+        controller.pause().stop().destroy()
     }
 
     @Test fun backButtonOpensAndClosesDrawerSwitchesScaleModeTogglesHudAndStopsRemoteStream() {

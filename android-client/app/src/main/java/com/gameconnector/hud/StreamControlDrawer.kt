@@ -39,6 +39,9 @@ import com.limelight.preferences.PreferenceConfiguration.ScaleMode
 
 interface StreamControlCallbacks {
     val gameTitle: String
+    fun routeLabel(): String = ""
+    fun stabilityStepLabel(): String? = null
+    fun onStabilityStepDown() {}
     fun scope(): StreamViewScope = StreamViewScope.GAME_ONLY
     fun selectScope(value: StreamViewScope) {}
     fun scopeHint(): String = "等待游戏窗口"
@@ -211,19 +214,18 @@ class StreamControlDrawer(
             setPadding(dp(12), dp(7), dp(12), dp(7))
         }
         telemetryPrimary = TextView(context).apply {
-            text = "— FPS   ·   解码 — ms   ·   RTT —"
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(ConnectorDesign.TEXT_PRIMARY)
             setTypeface(typeface, Typeface.BOLD)
         }
         telemetrySecondary = TextView(context).apply {
-            text = "丢包 —   ·   码率 — Mbps   ·   HEVC"
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(ConnectorDesign.TEXT_MUTED)
             setPadding(0, dp(2), 0, 0)
         }
+        updateTelemetry(HudTelemetry())
         telemetryBox.addView(telemetryPrimary)
         telemetryBox.addView(telemetrySecondary)
         headerWrap.addView(telemetryBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -241,7 +243,27 @@ class StreamControlDrawer(
             setPadding(dp(16), dp(2), dp(16), dp(10))
         }
 
-        // 2. Display Scope (Game Window Focus vs Full PC Screen) — visible immediately!
+        callbacks.stabilityStepLabel()?.let { label ->
+            drawerCard.addView(MaterialButton(context).apply {
+                text = "一键稳连降档（$label）"
+                isAllCaps = false
+                isFocusable = true
+                textSize = 13f
+                minHeight = dp(44)
+                cornerRadius = dp(999)
+                backgroundTintList = ColorStateList.valueOf(ConnectorDesign.BLUE_SOFT)
+                strokeColor = ColorStateList.valueOf(ConnectorDesign.ACCENT_BLUE)
+                strokeWidth = dp(1)
+                setTextColor(ConnectorDesign.TEXT_PRIMARY)
+                installPressScale()
+                setOnClickListener {
+                    close(immediate = true)
+                    callbacks.onStabilityStepDown()
+                }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        // 2. Display Scope (Game Window Focus vs Full PC Screen)
         drawerCard.addView(sectionLabel("显示范围"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         val scopes = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -657,7 +679,11 @@ class StreamControlDrawer(
 
     fun updateTelemetry(t: HudTelemetry) {
         telemetryPrimary.text = "${t.fpsText}   ·   解码 ${t.decodeText}   ·   RTT ${t.rttText}"
-        telemetrySecondary.text = "丢包 ${t.lossText}   ·   ${t.bitrateText}   ·   ${t.codecText}"
+        val route = t.routeText.ifBlank { callbacks.routeLabel() }
+        telemetrySecondary.text = buildString {
+            if (route.isNotBlank()) append("$route · ")
+            append("丢包 ${t.lossText} · ${t.bitrateText} · ${t.codecText}")
+        }
     }
 
     fun updateSafeArea(margins: SafeAreaInsetsHelper.Margins) {

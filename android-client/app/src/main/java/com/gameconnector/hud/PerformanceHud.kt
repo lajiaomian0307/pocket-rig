@@ -34,6 +34,7 @@ data class HudTelemetry(
     val bitrateText: String = "— Mbps",
     val codecText: String = "HEVC",
     val hasSample: Boolean = false,
+    val routeText: String = "",
 )
 
 /**
@@ -59,6 +60,14 @@ class PerformanceHud @JvmOverloads constructor(
 
     var latestTelemetry: HudTelemetry = HudTelemetry()
         private set
+
+    var routeLabel: String = ""
+        set(value) {
+            field = value.trim()
+            latestTelemetry = latestTelemetry.copy(routeText = field)
+            if (hudVisibility == HudVisibility.EXPANDED) text = expandedText()
+            onTelemetryUpdated?.invoke(latestTelemetry)
+        }
 
     var onTelemetryUpdated: ((HudTelemetry) -> Unit)? = null
     var onVisibilityChanged: ((HudVisibility) -> Unit)? = null
@@ -177,6 +186,8 @@ class PerformanceHud @JvmOverloads constructor(
         }
     }
 
+    private fun expandedText() = if (routeLabel.isBlank()) detail else "$detail  |  $routeLabel"
+
     private fun applyVisibilityState() {
         when (hudVisibility) {
             HudVisibility.HIDDEN -> {
@@ -189,7 +200,7 @@ class PerformanceHud @JvmOverloads constructor(
                 actionsBar?.visibility = GONE
             }
             HudVisibility.EXPANDED -> {
-                text = detail
+                text = expandedText()
                 visibility = VISIBLE
                 actionsBar?.visibility = VISIBLE
             }
@@ -250,10 +261,11 @@ class PerformanceHud @JvmOverloads constructor(
                 bitrateText = bitrateStr,
                 codecText = codec,
                 hasSample = true,
+                routeText = routeLabel,
             )
             onTelemetryUpdated?.invoke(latestTelemetry)
             if (isAttachedToWindow && hudVisibility != HudVisibility.HIDDEN) {
-                text = if (hudVisibility == HudVisibility.EXPANDED) detail else brief
+                text = if (hudVisibility == HudVisibility.EXPANDED) expandedText() else brief
             }
         }
     }

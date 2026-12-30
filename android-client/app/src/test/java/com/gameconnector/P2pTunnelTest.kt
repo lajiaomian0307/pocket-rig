@@ -122,6 +122,7 @@ class P2pTunnelTest {
             "--machine-id", uuid.toString(), "--network-name", descriptor.networkName,
             "--network-secret", descriptor.networkSecret, "--ipv4", "10.126.126.${Math.floorMod(uuid.hashCode(), 249) + 2}/24",
             "--no-tun", "--use-smoltcp", "--latency-first",
+            "--default-protocol", "udp", "--need-p2p",
             "--multi-thread", "--multi-thread-count", "4", "--listeners", "udp://0.0.0.0:0",
             "--relay-network-whitelist", descriptor.networkName, "--rpc-portal", "0", "--peers",
         ) + descriptor.peers + listOf(
@@ -136,6 +137,7 @@ class P2pTunnelTest {
             "udp://127.0.0.1:48010/10.126.127.1:48010",
         )
         assertTrue(expected == args)
+        assertFalse("--enable-udp-fec" in args)
         assertTrue(args.none { it in listOf("--no-listener", "--disable-ipv6", "--proxy-networks") })
         repeat(1000) {
             val identity = EmbeddedP2pTunnel.arguments(descriptor, "phone$it", 19528)
@@ -223,9 +225,9 @@ class P2pTunnelTest {
         assertEquals("5G 内置穿透", EndpointKind.P2P.badge)
         val device = DeviceCapabilities(3200, 1440, listOf(60, 144))
         val config = StreamPerformanceConfig()
-        assertEquals(18, config.resolve(device, EndpointKind.P2P).bitrateMbps)
+        assertEquals(12, config.resolve(device, EndpointKind.P2P).bitrateMbps)
         val manual = config.copy(autoBitrate = false)
-        assertEquals(35, manual.resolve(device, EndpointKind.P2P).bitrateMbps)
+        assertEquals(30, manual.resolve(device, EndpointKind.P2P).bitrateMbps)
         assertEquals(20, manual.copy(bitrateMbps = 20).resolve(device, EndpointKind.P2P).bitrateMbps)
     }
 }

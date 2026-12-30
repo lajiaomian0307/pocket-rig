@@ -347,7 +347,7 @@ class HomeModel internal constructor(
         val effectivePacing = StreamProfile.effectiveFramePacing(tuning, kind, p2pMode, rttMs, jitterMs, link?.lossPct)
         val effectiveTuning = tuning.copy(framePacing = effectivePacing)
         val target = tuning.aspect.resolve(quality)
-        val intent = artemis.stream(host, current, target, tuning.aspect, p2pMode)
+        val intent = artemis.stream(host, current, target, tuning.aspect, p2pMode, link?.ipv6 == true)
         StreamProfile.attachTuning(intent, effectiveTuning)
         // Older hubs and unavailable adapters must never prevent a stream.
         runCatching { api.prepareStream(host, current.id, target.width, target.height, target.fps) }

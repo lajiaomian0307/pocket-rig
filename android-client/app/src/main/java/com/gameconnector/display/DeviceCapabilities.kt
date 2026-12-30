@@ -9,13 +9,18 @@ import kotlin.math.roundToInt
 data class DeviceCapabilities(val nativeWidth: Int, val nativeHeight: Int,
                               val supportedRefreshRates: List<Int>, val hdr: Boolean = false) {
     val maxShortSide = nativeHeight
-    val heights = listOf(900, 1080, 1440, maxShortSide).filter { it <= maxShortSide }.distinct()
+    val heights = listOf(720, 900, 1080, 1440, maxShortSide).filter { it <= maxShortSide }.distinct()
 
     internal fun heightAtMost(limit: Int) = heights.lastOrNull { it <= limit } ?: heights.first()
+    // A 90/120 Hz-only display can still present a 60 FPS stream.
     internal fun fpsAtMost(limit: Int) =
-        supportedRefreshRates.filter { it <= limit }.maxOrNull() ?: supportedRefreshRates.first()
+        supportedRefreshRates.filter { it <= limit }.maxOrNull() ?: limit
+
+    internal fun widthForHeight(height: Int) =
+        ((height.toDouble() * nativeWidth / nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
 
     companion object {
+        @JvmStatic
         @Suppress("DEPRECATION")
         fun detect(context: Context): DeviceCapabilities {
             val display = context.getSystemService(WindowManager::class.java).defaultDisplay
@@ -62,43 +67,43 @@ data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int 
         val relay = endpointKind == EndpointKind.P2P && p2pMode == P2pLinkMode.RELAY
         val wanAuto = autoMax && endpointKind != EndpointKind.LAN
         val limited = relay || StreamProfile.isLimited(rttMs, jitterMs, lossPct)
-        val reduceHeight = (rttMs ?: 0.0) >= (if (relay) 100.0 else 110.0) || (lossPct ?: 0.0) >= 3.0
-        val great = !relay && StreamProfile.isLowLatency(rttMs, jitterMs) && (lossPct ?: 0.0) < 1.0
+        val reduceHeight = StreamProfile.isSevere(relay, rttMs, lossPct)
+        val great = !relay && StreamProfile.isLowLatency(rttMs, jitterMs, lossPct)
         val rate = when {
-            wanAuto && relay -> device.fpsAtMost(StreamProfile.RELAY_MAX_FPS)
             wanAuto && great -> device.fpsAtMost(StreamProfile.WAN_AUTO_GOOD_MAX_FPS)
             wanAuto -> device.fpsAtMost(StreamProfile.WAN_AUTO_STANDARD_MAX_FPS)
+            endpointKind != EndpointKind.LAN && fps == StreamProfile.WAN_AUTO_STANDARD_MAX_FPS -> device.fpsAtMost(fps)
             autoMax || fps !in device.supportedRefreshRates -> device.supportedRefreshRates.last()
             else -> fps
         }
         val h = when {
-            wanAuto && reduceHeight -> device.heightAtMost(900)
-            wanAuto && relay -> device.heightAtMost(StreamProfile.RELAY_MAX_HEIGHT)
+            wanAuto && reduceHeight -> device.heightAtMost(720)
+            wanAuto && limited -> device.heightAtMost(900)
             wanAuto -> device.heightAtMost(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT)
             autoMax || height !in device.heights -> device.maxShortSide
             else -> height
         }.coerceAtMost(2160) and -2
-        val w = ((h.toDouble() * device.nativeWidth / device.nativeHeight).roundToInt() and -2).coerceIn(640, 3840)
+        val w = device.widthForHeight(h)
         val bitrate = if (autoBitrate) {
             // Leave room for FEC on the host uplink, even with a fast mobile downlink.
             val limit = when {
                 endpointKind == EndpointKind.LAN -> 120
                 !autoMax -> if (relay) StreamProfile.RELAY_BITRATE_MBPS else StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS
-                relay || reduceHeight -> StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS
-                limited -> StreamProfile.RELAY_BITRATE_MBPS
+                reduceHeight -> StreamProfile.MIN_BITRATE_MBPS
+                limited -> StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS
                 great -> StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS
                 else -> StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS
             }
             (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144))
-                .roundToInt().coerceAtLeast(15).coerceAtMost(limit)
+                .roundToInt().coerceAtLeast(StreamProfile.MIN_BITRATE_MBPS).coerceAtMost(limit)
         } else {
             val limit = when {
                 relay -> StreamProfile.RELAY_MANUAL_MAX_BITRATE_MBPS
                 endpointKind == EndpointKind.P2P -> StreamProfile.WAN_BITRATE_MBPS
                 else -> 150
             }
-            // Honor the 10/12 Mbps profiles, retaining the old 15 Mbps fallback for invalid settings.
-            bitrateMbps.takeIf { it >= StreamProfile.MIN_BITRATE_MBPS }?.coerceAtMost(limit) ?: 15
+            // Keep the legacy fallback for invalid settings, within the route's manual cap.
+            (bitrateMbps.takeIf { it >= StreamProfile.MIN_BITRATE_MBPS } ?: 15).coerceAtMost(limit)
         }
         return QualityPreset("local", if (autoMax) "自动满血" else "自定义", w, h, rate, bitrate,
             hdr == HdrMode.ON || (hdr == HdrMode.AUTO && device.hdr && !wanAuto))

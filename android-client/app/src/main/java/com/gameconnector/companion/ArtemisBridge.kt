@@ -101,6 +101,7 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
         quality: ResolvedStreamSpec,
         aspect: DisplayAspectMode,
         p2pMode: P2pLinkMode = P2pLinkMode.UNKNOWN,
+        p2pIpv6: Boolean = false,
     ): Intent {
         val uuid = requireNotNull(host.apolloId)
         val cert = database { it.getComputerByUUID(uuid) }?.serverCert
@@ -117,7 +118,7 @@ class ArtemisBridge(private val context: Context) : ApolloPairing {
             putExtra("gc.gameName", game.name)
             putExtra("gc.hasIcon", game.hasIcon)
             putExtra("gc.defaultLayout", game.defaultLayoutId)
-            StreamProfile.attachEndpoint(this, host.activeEndpoint, pc.httpsPort, p2pMode)
+            StreamProfile.attachEndpoint(this, host.activeEndpoint, pc.httpsPort, p2pMode, p2pIpv6)
             putExtra(Game.EXTRA_UNIQUEID, identity)
             putExtra(Game.EXTRA_PC_UUID, pc.uuid)
             putExtra(Game.EXTRA_PC_NAME, pc.name)
