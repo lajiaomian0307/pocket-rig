@@ -469,6 +469,7 @@ export class P2pNetwork {
         '--config-file', forwardingAcl,
         '--machine-id', hostId, '--network-name', networkName, '--network-secret', networkSecret,
         '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
+        '--multi-thread', '--multi-thread-count', '4',
         '--proxy-networks', target + '/32->' + hostIp + '/32',
         '--tcp-whitelist', ...tcpPorts, '--udp-whitelist', ...streamUdp,
         '--relay-network-whitelist', networkName, '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0',

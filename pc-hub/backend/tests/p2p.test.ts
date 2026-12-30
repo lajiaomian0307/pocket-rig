@@ -182,6 +182,7 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
       '--config-file', join(options.dataDir, 'p2p-forwarding.toml'),
       '--machine-id', hostId, '--network-name', descriptor.networkName, '--network-secret', descriptor.networkSecret,
       '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
+      '--multi-thread', '--multi-thread-count', '4',
       '--proxy-networks', '192.168.1.101/32->10.126.127.1/32', '--tcp-whitelist', '19528', '47984', '47989', '48010',
       '--udp-whitelist', '47998-48000', '48010', '--relay-network-whitelist', descriptor.networkName,
       '--listeners', 'udp://0.0.0.0:0', 'tcp://0.0.0.0:0', '--rpc-portal', '127.0.0.1:19999',

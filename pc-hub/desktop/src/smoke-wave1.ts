@@ -72,9 +72,12 @@ export async function smokeWave1() {
       case '/api/v1/desktop/autostart':
         body = { installed: false }
         break
+      case '/api/v1/apollo/display-mode':
+        body = { mode: 'keep_physical', watchdogActive: true, autoReclaimedAt: Date.now() }
+        break
       case '/api/v1/desktop/update-check':
-        body = { currentVersion: '20.3.1', latestVersion: '20.3.2', hasUpdate: true,
-          releaseUrl: 'https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.2' }
+        body = { currentVersion: '20.7.0', latestVersion: '20.7.1', hasUpdate: true,
+          releaseUrl: 'https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.7.1' }
         break
       case '/api/v1/apollo/status':
         body = { binaryPath: apolloInstalled ? 'C:\\Fixture\\Apollo\\sunshine.exe' : null,
@@ -142,6 +145,8 @@ export async function smokeWave1() {
     await waitFor(() => !document.querySelector('.game'), 'library search did not filter')
     window.location.hash = 'doctor'
     const profile = () => document.querySelector<HTMLInputElement>('input[value="cinema_hq"]')
+    await waitFor(() => document.body.textContent?.includes('已开启虚拟屏自动回收') === true &&
+      document.body.textContent?.includes('上次自动回收于') === true, 'display watchdog status not rendered')
     await waitFor(() => Boolean(profile() && !profile()!.closest('fieldset')?.disabled), 'NVENC controls not ready')
     profile()?.click()
     await waitFor(() => calls.includes('profile:cinema_hq') && profile()?.checked === true &&
@@ -178,7 +183,7 @@ export async function smokeWave1() {
     window.location.hash = 'settings'
     await waitFor(() => Boolean(button('检查桌面端更新')), 'desktop update check action missing')
     button('检查桌面端更新')?.click()
-    await waitFor(() => Boolean(document.querySelector('a[href="https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.3.2"]')) &&
-      document.body.textContent?.includes('发现桌面端新版本 v20.3.2') === true, 'desktop update result not rendered')
+    await waitFor(() => Boolean(document.querySelector('a[href="https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.7.1"]')) &&
+      document.body.textContent?.includes('发现桌面端新版本 v20.7.1（当前 v20.7.0）') === true, 'desktop update result not rendered')
   } finally { window.fetch = fetchLocal }
 }

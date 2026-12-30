@@ -196,7 +196,7 @@ it('renders scaled sticks, DPAD, macros, touch area and buttons and separates cu
 })
 
 it('renders unified managed engine status, one-click bootstrap, desktop shortcut action and sync feedback', () => {
-  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '0.1.0', hostName: 'PC' } }
+  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '20.7.0', hostName: 'PC' } }
   const makePage = (apollo: Hub['apollo']): Page => ({
     hub: { ...baseHub, apollo },
     reload: async () => {},
@@ -247,6 +247,7 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
   expect(aboutHtml).toContain('生成桌面快捷方式')
+  expect(aboutHtml).toContain('v20.7.0')
   expect(aboutHtml).toContain('检查桌面端更新')
 
   expect(syncApolloMessage({ changed: true, managed: 1, reloaded: true })).toContain('自动重载引擎，手机端立即可玩')

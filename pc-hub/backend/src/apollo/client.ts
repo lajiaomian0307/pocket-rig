@@ -1,5 +1,7 @@
+import { get } from 'node:http'
 import { request } from 'node:https'
 import { join } from 'node:path'
+import sax from 'sax'
 import { powershell } from '../core.js'
 
 export interface ApolloCredentials {
@@ -9,6 +11,7 @@ export interface ApolloCredentials {
 
 export interface ApolloClient {
   pin(pin: string, deviceName: string): Promise<boolean>
+  isStreamBusy?(): Promise<boolean | null>
   verify?(credentials?: ApolloCredentials): Promise<boolean>
   quit?(): Promise<boolean>
   restart?(): Promise<boolean>
@@ -87,6 +90,68 @@ export const probeLocal: Probe = () => new Promise(resolve => {
   req.end()
 })
 
+function streamBusy(xml: string): boolean | null {
+  // Do not recover truncated, duplicate or nested fields as an absent currentgame.
+  const parser = sax.parser(true)
+  const fields = new Map<string, string>()
+  let depth = 0
+  let roots = 0
+  let key: string | undefined
+  function invalid(): never { throw Error('Invalid Apollo serverinfo') }
+  parser.onerror = parser.ondoctype = parser.onsgmldeclaration = invalid
+  parser.onopentag = ({ name, attributes }) => {
+    depth++
+    if (depth === 1 && (++roots !== 1 || name !== 'root' ||
+      (attributes.status_code !== undefined && attributes.status_code !== '200'))) invalid()
+    if (key) invalid()
+    if (name === 'state' || name === 'currentgame') {
+      if (depth !== 2 || fields.has(name)) invalid()
+      key = name
+      fields.set(key, '')
+    }
+  }
+  parser.ontext = parser.oncdata = text => {
+    if (depth <= 1 && text.trim()) invalid()
+    if (key) fields.set(key, fields.get(key)! + text)
+  }
+  parser.onclosetag = () => { key = undefined; depth-- }
+  parser.write(xml).close()
+  const state = fields.get('state')?.trim()
+  const game = fields.get('currentgame')?.trim()
+  if (state === 'SUNSHINE_SERVER_BUSY' || (game && /^\d+$/.test(game) && Number(game) > 0)) return true
+  if (state === 'SUNSHINE_SERVER_FREE' && (game === '0' || game === undefined)) return false
+  return null
+}
+
+export function probeStreamBusy(port = 47989): Promise<boolean | null> {
+  return new Promise<boolean | null>(resolve => {
+    const req = get({
+      hostname: '127.0.0.1', port, path: '/serverinfo', agent: false, signal: AbortSignal.timeout(1200),
+    }, res => {
+      res.on('error', () => resolve(null))
+      if (res.statusCode !== 200) {
+        res.destroy()
+        return resolve(null)
+      }
+      const chunks: Buffer[] = []
+      let size = 0
+      res.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > 65536) {
+          res.destroy()
+          return resolve(null)
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        try { resolve(streamBusy(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))) }
+        catch { resolve(null) }
+      })
+    })
+    req.on('error', () => resolve(null))
+  }).catch(() => null)
+}
+
 const defaultSleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export function apolloClient(
@@ -130,6 +195,7 @@ export function apolloClient(
   }
 
   return {
+    isStreamBusy: () => probeStreamBusy(),
     async verify(credentials) {
       return login(credentials)
     },

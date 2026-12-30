@@ -1,11 +1,62 @@
+import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { apolloClient } from '../src/apollo/client.js'
+import { apolloClient, probeStreamBusy } from '../src/apollo/client.js'
 import { syncApps } from '../src/apollo/apps.js'
 import { sanitizeApolloDeviceName, sanitizeApolloStateDevices } from '../src/apollo/isolation.js'
 import { Games } from '../src/games/index.js'
 import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
+
+describe('read-only Apollo stream probe', () => {
+  const free = '<state>SUNSHINE_SERVER_FREE</state>'
+  const busy = '<state>SUNSHINE_SERVER_BUSY</state>'
+  const zero = '<currentgame>0</currentgame>'
+  const xml = (fields: string) => '<?xml version="1.0"?><root status_code="200">' + fields + '</root>'
+
+  it('requires explicit idle and gives either busy indicator priority', async () => {
+    let body = ''
+    const server = createServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/serverinfo' || req.headers.cookie) res.statusCode = 400
+      res.end(body)
+    })
+    await once(server.listen(0, '127.0.0.1'), 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw Error('Missing port')
+      for (const [source, expected] of [
+        [xml(busy + zero), true], [xml('<currentgame>7</currentgame>'), true],
+        [xml(free + '<currentgame>42</currentgame>'), true], [xml(free + zero), false], [xml(free), false],
+        [xml(zero), null], [xml('<state>UNKNOWN</state>'), null], [xml(free + '<currentgame>-1</currentgame>'), null],
+        [xml(free + '<currentgame>0x0</currentgame>'), null], [xml(free + '<currentgame/>'), null],
+        [xml(free + busy), null], [xml(free + '<currentgame>0'), null], [xml('<!--' + free + '-->'), null],
+        ['<root>' + free, null], ['not xml', null], [xml('<name>' + '中'.repeat(22000) + '</name>' + free), null],
+        [xml(free + '</other>'), null], [xml(free) + 'bad trailer', null], [xml(free) + '<root/>', null],
+        ['<root status_code="503">' + free + '</root>', null], [xml('<data>' + free + '</data>'), null],
+      ] as const) {
+        body = source
+        expect(await probeStreamBusy(address.port), source.slice(0, 140)).toBe(expected)
+      }
+    } finally { await once(server.close(), 'close') }
+  })
+
+  it('returns unknown on non-200, abort, timeout and connection refusal', async () => {
+    let mode = 'error'
+    const server = createServer((_req, res) => {
+      if (mode === 'error') res.writeHead(503).end(xml(free))
+      if (mode === 'abort') res.destroy()
+      if (mode === 'timeout') res.write(xml(free))
+    })
+    await once(server.listen(0, '127.0.0.1'), 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('Missing port')
+    try {
+      for (mode of ['error', 'abort', 'timeout']) expect(await probeStreamBusy(address.port)).toBeNull()
+    } finally { await once(server.close(), 'close') }
+    expect(await probeStreamBusy(address.port)).toBeNull()
+  })
+})
 
 describe('Apollo sync ownership and backups', () => {
   it('preserves Desktop, unknown keys, foreign markers and backup bytes, skips no-op resync', async () => {

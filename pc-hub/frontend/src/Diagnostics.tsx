@@ -78,12 +78,12 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
     })
   }
 
-  const [displayMode, setDisplayMode] = useState('')
+  const [displayMode, setDisplayMode] = useState<{ mode: string; watchdogActive?: boolean; autoReclaimedAt?: number }>()
   useEffect(() => {
     if (busy) return
     let active = true
-    api<{ mode: string; rawValue: string | null }>('/apollo/display-mode')
-      .then(res => { if (active) setDisplayMode(res.mode) })
+    api<typeof displayMode>('/apollo/display-mode')
+      .then(res => { if (active) setDisplayMode(res) })
       .catch(() => { if (active) setResult('无法读取显示配置') })
     return () => { active = false }
   }, [hub, busy])
@@ -215,17 +215,20 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
             ['virtual_only', '独享虚拟屏 · 串流时自动熄灭电脑屏'],
             ['keep_physical', '双屏独立扩展 · 电脑照常用，手机独享独立虚拟屏（推荐）'],
           ] as const).map(([mode, label]) => <label key={mode}>
-            <input type="radio" name="display-mode" value={mode} checked={displayMode === mode}
+            <input type="radio" name="display-mode" value={mode} checked={displayMode?.mode === mode}
               onChange={() => {
                 void run(async () => {
                   const res = await api<{ changed: boolean; reloaded: boolean }>('/apollo/display-mode', 'POST', { mode })
-                  setDisplayMode(mode)
+                  setDisplayMode(previous => ({ ...previous, mode }))
                   return res.reloaded ? '显示隔离模式已生效' : res.changed ? '已保存，请重载引擎生效' : '显示隔离模式未变更'
                 })
               }}/>
             {label}
           </label>)}
-          <small>切换时将尝试热重载引擎，请在串流空闲时操作。断开串流后自动恢复电脑物理屏幕。</small>
+          <small>切换时将尝试热重载引擎，请在串流空闲时操作。</small>
+          {displayMode?.watchdogActive && <small>已开启虚拟屏自动回收。手机断线后会预留 12 秒重连时间。
+            {displayMode.autoReclaimedAt !== undefined && '上次自动回收于 ' + timeText(displayMode.autoReclaimedAt)}
+          </small>}
         </fieldset>
         {managed ? <>
           <span className="badge ok"><ShieldCheck/>已保存串流凭据（DPAPI 加密）</span>

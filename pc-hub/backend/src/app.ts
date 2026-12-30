@@ -40,6 +40,7 @@ import { DESKTOP_VERSION, DesktopUpdates, Updates } from './updates/index.js'
 
 interface Dependencies {
   displayRunner?: typeof powershell
+  displayWatchdog?: boolean
   encodingRunner?: typeof powershell
   gameScanner?: ReturnType<typeof createGameScanner>
   gpuProbe?: (signal: AbortSignal) => Promise<string>
@@ -173,9 +174,19 @@ export function buildApp(deps: Dependencies = {}) {
       telemetry.invalidate()
     }
   }
+  const watchdogEnabled = deps.displayWatchdog ?? (process.platform === 'win32' && process.env.NODE_ENV !== 'test')
+  const isStreamBusy = watchdogEnabled || deps.apollo ? apollo.isStreamBusy?.bind(apollo) : undefined
   const display = new ExtendedDisplayGuard(deps.displayRunner, statusChecker, id => {
     clearActive(id)
-    return adapters.restoreForGame(id)
+    // A disconnected phone does not imply a stopped game. Recheck before writing any backup.
+    return adapters.restoreAllPending()
+  }, {
+    ...(isStreamBusy && { isStreamBusy }),
+    onOrphanReclaim: () => {
+      clearActive()
+      return adapters.restoreAllPending()
+    },
+    onIdle: () => adapters.restoreAllPending(),
   })
   const telemetry = new Telemetry({
     display: () => display.read(), profile: () => readEncodingProfile(cfg.apolloDir), now,
@@ -261,16 +272,20 @@ export function buildApp(deps: Dependencies = {}) {
     httpListening = true
     startP2p()
     publish()
-    recovery = adapters.restoreAllPending().catch(() => undefined)
+    if (watchdogEnabled) display.startWatchdog()
+    recovery = (async () => {
+      if (watchdogEnabled && isStreamBusy && await isStreamBusy() !== false) return
+      await adapters.restoreAllPending()
+    })().catch(() => undefined)
     startup = supervisor.start().catch(() => false)
     await startup
     void doctor.report().catch(() => undefined)
   })
   app.addHook('preClose', async () => {
+    await display.close()
     await p2p.close()
     if (https?.listening) await new Promise<void>(resolve => https.close(() => resolve()))
     if (doctor instanceof Doctor) doctor.stop()
-    await display.close()
     await supervisor.close()
   })
   app.addHook('onClose', async () => mdns.close())
@@ -437,7 +452,7 @@ export function buildApp(deps: Dependencies = {}) {
         throw new ApiError(502, 'apollo_unreachable')
       }
     })
-    api.get('/apollo/display-mode', local, async () => displayMode())
+    api.get('/apollo/display-mode', local, async () => ({ ...displayMode(), ...display.watchdogStatus }))
     api.get('/apollo/encoding-profile', local, async () => ({ profile: readEncodingProfile(cfg.apolloDir) }))
     api.post('/apollo/encoding-profile', local, async req => {
       assertNoParams(undefined, req.query)
@@ -630,9 +645,7 @@ export function buildApp(deps: Dependencies = {}) {
       ])
       // The launch overlay probes before Apollo has even spawned the game.
       if (!status.running && !status.probeFailed && query.launching !== '1') {
-        clearActive(game.id)
-        await display.stop(game.id)
-        await adapters.restoreForGame(game.id).catch(() => undefined)
+        await display.gameExited(game.id)
       }
       if (status.running && (!active || active.id === game.id || active.expires < now())) {
         if (active?.id !== game.id) telemetry.invalidate()

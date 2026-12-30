@@ -22,7 +22,8 @@ async function smoke() {
   const [port, tlsPort] = sockets.map(socket => socket.address().port)
   await Promise.all(sockets.map(socket => once(socket.close(), 'close')))
   const dir = mkdtempSync(join(tmpdir(), 'gc-electron-'))
-  const env = { ...process.env, GC_DATA_DIR: dir, GC_HOST: '127.0.0.1', GC_MDNS: '0', GC_MANAGED_ENGINE: '0',
+  // A long smoke run must never start the real display watchdog on the host desktop.
+  const env = { ...process.env, NODE_ENV: 'test', GC_DATA_DIR: dir, GC_HOST: '127.0.0.1', GC_MDNS: '0', GC_MANAGED_ENGINE: '0',
     GC_APOLLO_CONFIG_DIR: join(dir, 'apollo'), GC_PORT: String(port), GC_TLS_PORT: String(tlsPort) }
   delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(packagedExe || require('electron'), packagedExe ? ['--gc-smoke'] : ['.', '--gc-smoke'], {

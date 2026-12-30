@@ -15,6 +15,7 @@ const clone = { ...extended, topology: 'cloned', virtualIsPrimary: false, cloned
 const laptop = { topology: 'single_physical', physicalActive: true, virtualActive: false }
 const ensure = 'ensure-extended-display'
 const restore = 'restore-physical-primary'
+const single = 'restore-single-physical'
 const move = 'relocate-game-to-virtual'
 const probe = 'display-topology'
 const repair = base + '/display/ensure-isolated'
@@ -45,6 +46,217 @@ async function setup() {
 }
 
 afterEach(() => { vi.useRealTimers() })
+
+async function watched() {
+  const { game, state, run, calls, status } = await setup()
+  vi.useFakeTimers()
+  state.screen = extended
+  const busy = vi.fn<() => Promise<boolean | null>>().mockResolvedValue(true)
+  const exit = vi.fn(async () => undefined)
+  const orphan = vi.fn(async () => undefined)
+  const guard = new ExtendedDisplayGuard(run, async () => status, exit, {
+    isStreamBusy: busy, onOrphanReclaim: orphan, watchIntervalMs: 40, disconnectGraceMs: 120, orphanIntervalMs: 100,
+  })
+  const original = run.getMockImplementation()!
+  run.mockImplementation(async (...args) => {
+    if (args[2]?.[0] === single) state.screen = laptop
+    return original(...args)
+  })
+  return { game, state, guard, busy, status, exit, orphan, calls, run }
+}
+
+it('reclaims an already-primary SudoVDA after sustained disconnect even while the game runs', async () => {
+  const { game, guard, busy, exit, calls } = await watched()
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(40)
+  expect(calls).toEqual([probe, move])
+  busy.mockResolvedValue(false)
+  await vi.advanceTimersByTimeAsync(159)
+  expect(calls).toEqual([probe, move])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(calls.at(-1)).toBe(single)
+  expect(await guard.read()).toMatchObject({ ...laptop, autoReclaimedAt: Date.now() })
+  expect(exit).toHaveBeenCalledWith(game.id)
+  await vi.advanceTimersByTimeAsync(400)
+  expect(exit).toHaveBeenCalledTimes(1)
+  await guard.close()
+})
+
+it('cancels disconnect grace on reconnect or uncertainty and defers game exit while Apollo is busy or unknown', async () => {
+  const { game, guard, busy, status, exit, calls } = await watched()
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(40)
+  for (const value of [true, null]) {
+    busy.mockResolvedValue(false)
+    await vi.advanceTimersByTimeAsync(150)
+    busy.mockResolvedValue(value)
+    await vi.advanceTimersByTimeAsync(50)
+  }
+  status.running = false
+  await vi.advanceTimersByTimeAsync(120)
+  busy.mockResolvedValue(true)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(calls).toEqual([probe, move])
+  expect(exit).not.toHaveBeenCalled()
+  busy.mockResolvedValue(false)
+  await vi.advanceTimersByTimeAsync(40)
+  expect(calls.at(-1)).toBe(single)
+  expect(exit).toHaveBeenCalledWith(game.id)
+  await guard.close()
+})
+
+it('waits for the launch deadline before starting grace when Apollo has never been busy', async () => {
+  const { game, guard, busy, exit, calls } = await watched()
+  busy.mockResolvedValue(false)
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(20_119)
+  expect(calls).toEqual([probe, move])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(exit).toHaveBeenCalledWith(game.id)
+  await guard.close()
+})
+
+it('requires two consecutive orphan observations and confirms idle again under the display lock', async () => {
+  const { guard, busy, orphan, calls } = await watched()
+  busy.mockResolvedValue(false)
+  guard.startWatchdog()
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(199)
+  expect(calls).toEqual([probe])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(busy).toHaveBeenCalledTimes(3)
+  expect(calls).toEqual([probe, probe, single])
+  expect(orphan).toHaveBeenCalledTimes(1)
+  expect(await guard.read()).toMatchObject({ ...laptop, autoReclaimedAt: Date.now() })
+  await guard.close()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(busy).toHaveBeenCalledTimes(3)
+})
+
+it('resets orphan confirmation on busy, unknown, failed probes or a missing physical or virtual display', async () => {
+  const { guard, busy, orphan, state, calls } = await watched()
+  guard.startWatchdog()
+  busy.mockResolvedValue(false)
+  for (const value of [true, null]) {
+    await vi.advanceTimersByTimeAsync(100)
+    busy.mockResolvedValueOnce(value)
+    await vi.advanceTimersByTimeAsync(100)
+  }
+  await vi.advanceTimersByTimeAsync(100)
+  busy.mockRejectedValueOnce(Error('offline'))
+  await vi.advanceTimersByTimeAsync(100)
+  for (const screen of [laptop, { ...extended, physicalActive: false, topology: 'virtual_only' }, {}]) {
+    state.screen = extended
+    await vi.advanceTimersByTimeAsync(100)
+    state.screen = screen
+    await vi.advanceTimersByTimeAsync(100)
+  }
+  expect(calls.every(op => op === probe)).toBe(true)
+  expect(orphan).not.toHaveBeenCalled()
+  await guard.close()
+})
+
+it('aborts orphan reclaim when Apollo reconnects at the serial recheck', async () => {
+  const { guard, busy, calls, orphan } = await watched()
+  busy.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toEqual([probe, probe])
+  expect(orphan).not.toHaveBeenCalled()
+  await guard.close()
+})
+
+it('reserves the new session while an orphan recheck still holds the display lock', async () => {
+  const { guard, game, busy, calls, orphan } = await watched()
+  let resume!: (value: boolean) => void
+  busy.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    .mockImplementationOnce(() => new Promise(resolve => { resume = resolve }))
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(200)
+  const starting = guard.start(game, target, true)
+  resume(false)
+  await starting
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toEqual([probe, probe, probe, move])
+  expect(orphan).not.toHaveBeenCalled()
+  await guard.close()
+})
+
+it('cancels in-flight orphan checks at shutdown and never overlaps slow probes', async () => {
+  const { guard, busy, calls, orphan } = await watched()
+  let resume!: (value: boolean) => void
+  busy.mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise(resolve => { resume = resolve }))
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(400)
+  expect(busy).toHaveBeenCalledTimes(2)
+  const closing = guard.close()
+  resume(false)
+  await closing
+  await vi.advanceTimersByTimeAsync(500)
+  expect(calls).toEqual([probe])
+  expect(orphan).not.toHaveBeenCalled()
+})
+
+it('tries full single-screen stop and falls back to physical primary with one retry', async () => {
+  const { game, guard, run, calls } = await watched()
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(1)
+  const original = run.getMockImplementation()!
+  let failed = false
+  run.mockImplementation(async (...args) => {
+    const op = args[2]?.[0]
+    if (op === single || (op === restore && !failed)) {
+      failed ||= op === restore
+      throw Error('CCD rebuilding paths')
+    }
+    return original(...args)
+  })
+  await guard.stop()
+  expect(run.mock.calls.map(call => call[2]![0]).slice(-3)).toEqual([single, restore, restore])
+  expect(calls.at(-1)).toBe(restore)
+  expect((await guard.read()).autoReclaimedAt).toBeUndefined()
+  await guard.close()
+})
+
+it('stops a stranded display without a session and leaves a physical-only desktop alone', async () => {
+  const { guard, calls } = await watched()
+  await guard.stop()
+  await guard.stop()
+  expect(calls).toEqual([probe, single, probe])
+  await guard.close()
+})
+
+it('keeps the current primary on re-prepare and shutdown if Apollo is not known idle', async () => {
+  const { guard, game, busy, state, calls } = await watched()
+  state.screen = clone
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(40)
+  await guard.start(game, target, true)
+  await vi.advanceTimersByTimeAsync(40)
+  busy.mockResolvedValue(null)
+  await guard.close()
+  expect(calls).toEqual([probe, ensure, move, probe, move])
+})
+
+it('does not fall back or report success if a stream starts during a failed orphan detach', async () => {
+  const { guard, busy, run, calls, orphan } = await watched()
+  busy.mockResolvedValue(false)
+  const original = run.getMockImplementation()!
+  run.mockImplementation(async (...args) => {
+    if (args[2]?.[0] === single) {
+      busy.mockResolvedValue(true)
+      throw Error('CCD changed')
+    }
+    return original(...args)
+  })
+  guard.startWatchdog()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(run.mock.calls.map(call => call[2]![0])).toEqual([probe, probe, single])
+  expect(calls).not.toContain(restore)
+  expect(orphan).not.toHaveBeenCalled()
+  expect((await guard.read()).autoReclaimedAt).toBeUndefined()
+  await guard.close()
+})
 
 it('polls for attachment, repairs Clone, relocates by registered paths and restores once', async () => {
   const { game, state, calls, run } = await setup()

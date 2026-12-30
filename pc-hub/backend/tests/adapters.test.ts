@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Games } from '../src/games/index.js'
 import { GameConfigAdapterRegistry, LongshotTomlAdapter, patchGraphics } from '../src/games/adapters/index.js'
 import { createGameStatusChecker, parseWindowRect } from '../src/games/status.js'
@@ -128,6 +128,55 @@ it('requires pairing and strict inputs, restores on idle, stop and local fallbac
   }
   games.edit(game.id, { adaptGameConfig: false })
   expect((await prepare()).json().reason).toBe('disabled')
+})
+
+it('waits for both Apollo and the game to exit before restoring a disconnected stream backup', async () => {
+  const { game, games, status, file, state } = await setup()
+  let busy: boolean | null = true
+  let attached = true
+  const { app } = fixture({
+    games, gameStatus: status, displayWatchdog: true, gpuProbe: async () => '',
+    apollo: { pin: async () => true, isStreamBusy: async () => busy },
+    displayRunner: async (_script, _env, args) => {
+      if (args?.[0] === 'restore-single-physical') attached = false
+      if (args?.[0] === 'relocate-game-to-virtual') return '{"running":true,"gameOnVirtualDisplay":true}'
+      return JSON.stringify(attached ? {
+        topology: 'extended', physicalActive: true, virtualActive: true, virtualIsPrimary: true, clonedWithPhysical: false,
+        virtualDisplayWidth: target.width, virtualDisplayHeight: target.height, virtualDisplayHz: target.fps,
+      } : { topology: 'single_physical', physicalActive: true, virtualActive: false })
+    },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  try {
+    await app.listen({ host: '127.0.0.1', port: 0 })
+    const mode = base + '/apollo/display-mode'
+    expect((await app.inject(mode)).json().watchdogActive).toBe(true)
+    const payload = { ...target, gameId: game.id }
+    expect((await app.inject({ method: 'POST', url: base + '/stream/prepare', payload })).json().applied).toBe(true)
+    await app.inject(base + '/games/' + game.id + '/status')
+    expect(attached).toBe(true)
+    state.running = true
+    await vi.advanceTimersByTimeAsync(4000)
+    busy = false
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(attached).toBe(false)
+    expect((await app.inject(mode)).json().autoReclaimedAt).toBe(Date.now())
+    expect((await app.inject(base + '/host/telemetry')).json().activeGame).toBeNull()
+    state.running = false
+    busy = null
+    await vi.advanceTimersByTimeAsync(10_000)
+    busy = false
+    state.probeFailed = true
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(readFileSync(file, 'utf8')).toBe(patchGraphics(original, target))
+    state.probeFailed = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(readFileSync(file, 'utf8')).toBe(original)
+    expect((await app.inject(base + '/games')).json()[0].configAdapter.backupPending).toBe(false)
+  } finally {
+    vi.useRealTimers()
+    await app.close()
+  }
 })
 
 it('clamps client rectangles and rejects invalid geometry', async () => {
