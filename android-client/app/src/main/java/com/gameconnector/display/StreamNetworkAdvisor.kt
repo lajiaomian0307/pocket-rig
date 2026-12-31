@@ -74,8 +74,10 @@ object StreamNetworkAdvisor {
                 "降低码率，优先保持流畅" to manual(900, 60, StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS)
             }
             NetworkPlayability.GOOD -> if (StreamProfile.isLowLatency(rtt, jitter, loss)) {
-                "优先画质和低延迟" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_GOOD_MAX_FPS,
-                    StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS, FramePacingMode.BALANCED)
+                val height = device.heightAtMost(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT)
+                val fps = device.fpsAtMost(StreamProfile.WAN_AUTO_GOOD_MAX_FPS)
+                "优先画质和低延迟" to manual(height, fps,
+                    StreamProfile.goodWanBitrate(endpointKind, height, fps), FramePacingMode.BALANCED)
             } else {
                 "平衡画质与流畅度" to manual(StreamProfile.WAN_AUTO_GOOD_MAX_HEIGHT, StreamProfile.WAN_AUTO_STANDARD_MAX_FPS,
                     StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS)
@@ -85,6 +87,7 @@ object StreamNetworkAdvisor {
         }
         val route = when (endpointKind) {
             EndpointKind.LAN -> "局域网"
+            EndpointKind.IPV6 -> "原生 IPv6 直连"
             EndpointKind.P2P -> link.badgeLabel()
             EndpointKind.REMOTE -> "远程"
             EndpointKind.VPN -> "VPN"

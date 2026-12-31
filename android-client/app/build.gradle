@@ -18,8 +18,8 @@ android {
         resValue 'string', 'obtainium_app_url', 'https://github.com/ClassicOldSong/moonlight-android'
         targetSdk 34
 
-        versionName "20.8.0"
-        versionCode = 66
+        versionName "20.9.0"
+        versionCode = 67
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'

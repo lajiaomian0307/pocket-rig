@@ -32,17 +32,19 @@ internal data class ProbeFailure(val endpoint: HostEndpoint?, val reason: String
         val route = endpoint ?: return "内置 P2P 未连通"
         val label = when (route.kind) {
             EndpointKind.LAN -> "局域网"
+            EndpointKind.IPV6 -> "原生 IPv6"
             EndpointKind.VPN -> "VPN"
             EndpointKind.REMOTE -> "远程"
             EndpointKind.P2P -> return "内置 P2P 未连通（$reason）"
         }
-        return "$label ${route.address}:${route.companionPort} $reason"
+        return "$label ${route.origin.substringAfter("://")} $reason"
     }
 }
 
 class EndpointResolver(private val probe: (HostEndpoint, Long) -> String) {
     private fun timeoutMs(kind: EndpointKind) = when (kind) {
         EndpointKind.LAN -> 2000L
+        EndpointKind.IPV6 -> 1800L
         EndpointKind.VPN -> 4500L
         EndpointKind.P2P -> 3500L
         EndpointKind.REMOTE -> 5000L

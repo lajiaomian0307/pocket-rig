@@ -122,7 +122,7 @@ class P2pTunnelTest {
             "--machine-id", uuid.toString(), "--network-name", descriptor.networkName,
             "--network-secret", descriptor.networkSecret, "--ipv4", "10.126.126.${Math.floorMod(uuid.hashCode(), 249) + 2}/24",
             "--no-tun", "--use-smoltcp", "--latency-first",
-            "--default-protocol", "udp", "--need-p2p",
+            "--default-protocol", "udp", "--need-p2p", "--enable-kcp-proxy",
             "--multi-thread", "--multi-thread-count", "4", "--listeners", "udp://0.0.0.0:0",
             "--relay-network-whitelist", descriptor.networkName, "--rpc-portal", "0", "--peers",
         ) + descriptor.peers + listOf(
@@ -163,6 +163,23 @@ class P2pTunnelTest {
         override fun getInputStream() = ByteArrayInputStream(ByteArray(8192))
         override fun getErrorStream() = ByteArrayInputStream(ByteArray(0))
         override fun getOutputStream() = ByteArrayOutputStream()
+    }
+
+    @Test fun handoffStopsTheMatchingProcessBeforeOpeningNewSockets() {
+        val children = mutableListOf<Child>()
+        val tunnel = EmbeddedP2pTunnel(executable, {
+            assertTrue(children.none { it.alive })
+            Child().also { children.add(it) }
+        }, { 25000 + children.size }, 2000, 1)
+        val original = tunnel.ensureStarted(descriptor, "device") { true }
+        assertEquals(original, tunnel.ensureStarted(descriptor, "device") { true })
+        assertEquals(1, children.size)
+        val fresh = tunnel.ensureStarted(descriptor, "device", forceRestart = true) { true }
+        assertEquals(HostEndpoint.p2p(25001), fresh)
+        assertEquals(2, children.size)
+        assertFalse(children.first().alive)
+        assertTrue(children.last().alive)
+        tunnel.stop()
     }
 
     @Test fun reusesOnlyLiveMatchingProcessAndCleansUpOnRotationOrStop() {

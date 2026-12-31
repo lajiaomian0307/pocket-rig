@@ -23,6 +23,7 @@ object StreamProfile {
     internal const val REMOTE_PACKET_SIZE = 1024
     internal const val WAN_BITRATE_MBPS = 30
     internal const val WAN_AUTO_GOOD_BITRATE_MBPS = 16
+    internal const val WAN_IPV6_GOOD_BITRATE_MBPS = 20
     internal const val WAN_AUTO_STANDARD_BITRATE_MBPS = 12
     internal const val WAN_AUTO_LIMITED_BITRATE_MBPS = 10
     internal const val WAN_AUTO_GOOD_MAX_HEIGHT = 1080
@@ -31,6 +32,13 @@ object StreamProfile {
     internal const val RELAY_BITRATE_MBPS = 10
     internal const val RELAY_MANUAL_MAX_BITRATE_MBPS = 14
     internal const val MIN_BITRATE_MBPS = 8
+    const val MAX_RECONNECT_ATTEMPTS = 3
+
+    @JvmStatic fun reconnectDelayMs(attempt: Int): Long = when (attempt) {
+        1 -> 1500L
+        2 -> 3000L
+        else -> 5000L
+    }
 
     internal fun attachEndpoint(intent: Intent, endpoint: HostEndpoint, httpsPort: Int,
                                 p2pMode: P2pLinkMode = P2pLinkMode.UNKNOWN, p2pIpv6: Boolean = false) {
@@ -40,6 +48,10 @@ object StreamProfile {
         intent.putExtra(Game.EXTRA_HTTPS_PORT, if (p2p) 47984 else httpsPort)
         intent.putExtra(KEY_P2P, p2p)
         intent.putExtra(KEY_ENDPOINT_KIND, endpoint.kind.name)
+        attachP2pLink(intent, p2pMode, p2pIpv6)
+    }
+
+    internal fun attachP2pLink(intent: Intent, p2pMode: P2pLinkMode, p2pIpv6: Boolean) {
         intent.putExtra(KEY_P2P_MODE, p2pMode.name)
         intent.putExtra(KEY_P2P_IPV6, p2pIpv6)
     }
@@ -58,6 +70,7 @@ object StreamProfile {
         usesP2p(intent) -> preferenceEnum(intent.getStringExtra(KEY_P2P_MODE), P2pLinkMode.UNKNOWN)
             .badgeLabel(intent.getBooleanExtra(KEY_P2P_IPV6, false))
         !isRemoteEndpoint(intent) -> "局域网"
+        intent.getStringExtra(KEY_ENDPOINT_KIND) == EndpointKind.IPV6.name -> "原生 IPv6 直连"
         intent.getStringExtra(KEY_ENDPOINT_KIND) == EndpointKind.VPN.name -> "VPN"
         else -> "远程"
     }
@@ -82,6 +95,10 @@ object StreamProfile {
 
     internal fun isLowLatency(rttMs: Double?, jitterMs: Double?, lossPct: Double?): Boolean =
         rttMs != null && rttMs <= 35.0 && (jitterMs ?: 0.0) <= 8.0 && (lossPct ?: 0.0) < 0.5
+
+    internal fun goodWanBitrate(kind: EndpointKind, height: Int, fps: Int): Int =
+        if (kind == EndpointKind.IPV6 && height == WAN_AUTO_GOOD_MAX_HEIGHT && fps == WAN_AUTO_GOOD_MAX_FPS)
+            WAN_IPV6_GOOD_BITRATE_MBPS else WAN_AUTO_GOOD_BITRATE_MBPS
 
     fun effectiveFramePacing(tuning: StreamPerformanceConfig, endpointKind: EndpointKind,
                              p2pMode: P2pLinkMode, rttMs: Double?, jitterMs: Double?, lossPct: Double?): FramePacingMode {
@@ -113,9 +130,33 @@ object StreamProfile {
         intent.putExtra("gc.forceHdr", tuning.hdr == HdrMode.ON)
     }
 
-    private fun quality(intent: Intent) = intent.getIntArrayExtra(KEY)?.takeIf { q ->
+    internal fun quality(intent: Intent) = intent.getIntArrayExtra(KEY)?.takeIf { q ->
         q.size == 5 && q[0] in 640..3840 && q[1] in 360..2160 && q[2] in 30..240 &&
             q[3] in 5..150 && q[4] in 0..1
+    }
+
+    @JvmStatic fun applyReconnectedEndpoint(
+        intent: Intent, endpoint: HostEndpoint, httpsPort: Int, device: DeviceCapabilities,
+        p2pMode: P2pLinkMode = P2pLinkMode.UNKNOWN, p2pIpv6: Boolean = false,
+        rttMs: Double? = null, jitterMs: Double? = null, lossPct: Double? = null,
+    ): Intent = Intent(intent).apply {
+        attachEndpoint(this, endpoint, httpsPort, p2pMode, p2pIpv6)
+        if (!isRemoteEndpoint(intent) && endpoint.kind != EndpointKind.LAN) {
+            val aspect = DisplayAspectMode.fromId(intent.getStringExtra(KEY_ASPECT))
+            val tuning = StreamPerformanceConfig(autoMax = true, aspect = aspect)
+            val wan = aspect.resolve(tuning.resolve(device, endpoint.kind, p2pMode, rttMs, jitterMs, lossPct))
+            // A handoff may lower quality, but must never raise a player's existing limits.
+            val q = quality(intent)
+            val smaller = q?.takeIf { it[0] <= wan.width && it[1] <= wan.height }
+            attach(this, wan.copy(
+                width = smaller?.get(0) ?: wan.width,
+                height = smaller?.get(1) ?: wan.height,
+                fps = minOf(q?.get(2) ?: wan.fps, wan.fps),
+                bitrateMbps = minOf(q?.get(3) ?: wan.bitrateMbps, wan.bitrateMbps),
+            ), aspect)
+            putExtra("gc.framePacing", effectiveFramePacing(tuning, endpoint.kind, p2pMode, rttMs, jitterMs, lossPct).name)
+            putExtra("gc.forceHdr", false)
+        }
     }
 
     @JvmStatic fun nextStabilityStep(intent: Intent): StabilityStep? {
@@ -147,7 +188,8 @@ object StreamProfile {
             putExtra(KEY, intArrayOf(width, step.height, step.fps, step.bitrateMbps, 0))
             putExtra("gc.forceHdr", false)
             putExtra("gc.framePacing", FramePacingMode.SMOOTH.name)
-            putExtra("gc.reconnectAttempt", true)
+            putExtra("gc.reconnectCount", 0)
+            removeExtra("gc.reconnectAttempt")
         }
     }
 

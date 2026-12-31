@@ -49,6 +49,7 @@ class HostSession(
         require(knownEndpoints.size <= 32 && activeEndpoint in this.endpoints)
         require(knownEndpoints.isNotEmpty() || p2p != null)
         require(activeEndpoint.kind != EndpointKind.P2P || (p2p != null && tlsCertSha256 != null))
+        require(activeEndpoint.kind != EndpointKind.IPV6 || tlsCertSha256 != null)
         require(customEndpoint == null || customEndpoint.kind in listOf(EndpointKind.VPN, EndpointKind.REMOTE))
         require(QrPairParser.token.matches(deviceToken))
         require(tlsCertSha256 == null || QrPairParser.token.matches(tlsCertSha256))
@@ -56,13 +57,16 @@ class HostSession(
     fun bound(id: String) = HostSession(hostId, name, knownEndpoints, activeEndpoint, deviceToken, id, customEndpoint, tlsCertSha256, p2p)
 
     internal fun connected(endpoint: HostEndpoint, synced: List<HostEndpoint> = emptyList(),
-                           advertisedPin: String? = null, advertisedP2p: P2pDescriptor? = null): HostSession {
+                           advertisedPin: String? = null, advertisedP2p: P2pDescriptor? = null,
+                           refreshIpv6: Boolean = false): HostSession {
         val pin = tlsCertSha256 ?: advertisedPin
         val active = customEndpoint?.takeIf { it.origin == endpoint.origin }
             ?: synced.firstOrNull { it.origin == endpoint.origin }
             ?: endpoint
         val verified = listOf(active).filter { it != customEndpoint && it.kind != EndpointKind.P2P }
-        val known = (verified + synced + knownEndpoints).distinctBy { it.origin }.take(32)
+        // An explicit list replaces stale delegated prefixes. Older Hubs omit it.
+        val cached = if (refreshIpv6) knownEndpoints.filterNot { it.kind == EndpointKind.IPV6 } else knownEndpoints
+        val known = (verified + synced + cached).distinctBy { it.origin }.take(32)
         val descriptor = advertisedP2p ?: p2p
         if (active == activeEndpoint && known.toSet() == knownEndpoints.toSet() &&
             pin == tlsCertSha256 && descriptor == p2p) return this
@@ -134,7 +138,8 @@ class CompanionClient internal constructor(
     private var pinnedTransport: Pair<Pair<String, Boolean>, OkHttpClient>? = null
 
     private fun transport(endpoint: HostEndpoint, pin: String?): OkHttpClient = when {
-        endpoint.kind == EndpointKind.P2P -> pinnedTransport(requireNotNull(pin), strict = true)
+        endpoint.kind == EndpointKind.P2P || endpoint.kind == EndpointKind.IPV6 ->
+            pinnedTransport(requireNotNull(pin), strict = true)
         endpoint.scheme == "https" && pin != null -> pinnedTransport(pin, strict = false)
         else -> http
     }
@@ -265,18 +270,26 @@ class CompanionClient internal constructor(
 
     fun connect(session: HostSession): HostSession = connect(session, session.hostId)
 
-    fun connect(session: HostSession, deviceId: String): HostSession {
+    @JvmOverloads fun connect(session: HostSession, deviceId: String, forceP2pRestart: Boolean = false): HostSession {
         val endpoint = resolve(session.hostId, listOf(session.activeEndpoint) + session.endpoints,
-            session.tlsCertSha256, session.p2p, deviceId)
+            session.tlsCertSha256, session.p2p, deviceId, forceP2pRestart = forceP2pRestart)
             ?: throw IOException("无法连接已配对的 PC Hub")
         return runCatching {
             val response = JsonParser.parseString(request(endpoint, "network/endpoints", session.deviceToken,
                 pin = session.tlsCertSha256).decodeToString()).asJsonObject
             require(response.string("hostId") == session.hostId)
-            session.connected(endpoint,
-                synced = HostEndpoint.fromArray(response.getAsJsonArray("endpoints"), dropLegacyRemote = true),
-                advertisedPin = response.readTlsFingerprint(),
-                advertisedP2p = response.getAsJsonObject("p2p")?.let(P2pDescriptor::fromJson))
+            val advertisedPin = response.readTlsFingerprint()
+            val pin = session.tlsCertSha256 ?: advertisedPin
+            val routes = HostEndpoint.fromArray(response.getAsJsonArray("endpoints"), dropLegacyRemote = true)
+                .filter { it.kind != EndpointKind.IPV6 || pin != null }
+            val ipv6 = response.get("ipv6Endpoints")?.takeIf { pin != null && it.isJsonArray }?.asJsonArray
+            val direct = ipv6?.take(32)?.mapNotNull { row ->
+                runCatching { HostEndpoint.fromJson(row.asJsonObject) }.getOrNull()
+                    ?.takeIf { it.kind == EndpointKind.IPV6 }
+            }.orEmpty()
+            session.connected(endpoint, synced = routes + direct, advertisedPin = advertisedPin,
+                advertisedP2p = response.getAsJsonObject("p2p")?.let(P2pDescriptor::fromJson),
+                refreshIpv6 = ipv6 != null)
         }.getOrElse {
             forget(endpoint)
             session.connected(endpoint)
@@ -285,7 +298,7 @@ class CompanionClient internal constructor(
 
     private fun resolve(hostId: String, endpoints: List<HostEndpoint>, pin: String?, p2p: P2pDescriptor?,
                         deviceId: String, onFailure: (ProbeFailure) -> Unit = {},
-                        beforeProbe: () -> Unit = {}): HostEndpoint? {
+                        beforeProbe: () -> Unit = {}, forceP2pRestart: Boolean = false): HostEndpoint? {
         val resolver = resolver(hostId, pin)
         val local = endpoints.filter { it.kind < EndpointKind.P2P }.sortedBy { it.kind }
         resolver.find(hostId, local, onFailure, beforeProbe)?.let {
@@ -294,7 +307,7 @@ class CompanionClient internal constructor(
         }
         if (p2p != null) {
             beforeProbe()
-            ensureP2p(hostId, p2p, pin, deviceId, onFailure)?.let { return it }
+            ensureP2p(hostId, p2p, pin, deviceId, onFailure, forceP2pRestart)?.let { return it }
         }
         return resolver.find(hostId, endpoints.filter { it.kind == EndpointKind.REMOTE }, onFailure, beforeProbe)
     }
@@ -303,12 +316,12 @@ class CompanionClient internal constructor(
         ensureP2p(session.hostId, session.p2p, session.tlsCertSha256, deviceId)
 
     private fun ensureP2p(hostId: String, descriptor: P2pDescriptor?, pin: String?, deviceId: String,
-                          onFailure: (ProbeFailure) -> Unit = {}): HostEndpoint? {
+                          onFailure: (ProbeFailure) -> Unit = {}, forceP2pRestart: Boolean = false): HostEndpoint? {
         if (descriptor == null) return null
         var lastFailure = ProbeFailure(null, "未连通")
         if (pin != null) {
             val resolver = resolver(hostId, pin)
-            p2pTunnel?.ensureStarted(descriptor, deviceId) { endpoint ->
+            p2pTunnel?.ensureStarted(descriptor, deviceId, forceRestart = forceP2pRestart) { endpoint ->
                 resolver.find(hostId, listOf(endpoint), { lastFailure = it }) != null
             }?.let { return it }
         }

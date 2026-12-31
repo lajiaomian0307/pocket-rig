@@ -115,17 +115,40 @@ class CompanionTlsTest {
         }
     }
 
+    private fun trustedServer(): X509TrustManager {
+        val anchor = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null)
+            setCertificateEntry("test-ca", keys.getCertificate("hub-test"))
+        }
+        return TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+            init(anchor)
+            trustManagers.filterIsInstance<X509TrustManager>().single()
+        }
+    }
+
+    @Test fun nativeIpv6EvenRejectsATrustedMatchingHostnameWhenThePinDiffers() {
+        server().use { server ->
+            val native = HostEndpoint("240e::1", server.port, 47989, "https", EndpointKind.IPV6)
+            // Route only this test's socket to loopback, preserving the selected TLS policy.
+            val redirected = transport.newBuilder().addInterceptor { chain ->
+                val req = chain.request()
+                assertEquals(native.address, req.url.host)
+                chain.proceed(req.newBuilder().url(req.url.newBuilder().host("hub-test.example").build()).build())
+            }.build()
+            val client = CompanionClient(redirected, trustedServer())
+            server.health()
+            server.enqueue(MockResponse().setBody("""{"hostId":"$hostId","endpoints":[]}"""))
+            assertThrows(IOException::class.java) { client.connect(host(native, "0".repeat(64))) }
+            assertEquals(0, server.requestCount)
+            assertEquals(native, client.connect(host(native, pin)).activeEndpoint)
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer $secret", server.takeRequest().getHeader("Authorization"))
+        }
+    }
+
     @Test fun systemTrustKeepsStandardHostnameVerificationWithAnExistingHubPin() {
         server().use { server ->
-            val anchor = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-                load(null)
-                setCertificateEntry("test-ca", keys.getCertificate("hub-test"))
-            }
-            val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
-                init(anchor)
-                trustManagers.filterIsInstance<X509TrustManager>().single()
-            }
-            val client = CompanionClient(transport, trust)
+            val client = CompanionClient(transport, trustedServer())
             server.health()
             server.enqueue(MockResponse().setBody("[]"))
             assertTrue(client.games(host(endpoint(server, "hub-test.example"), "0".repeat(64))).isEmpty())

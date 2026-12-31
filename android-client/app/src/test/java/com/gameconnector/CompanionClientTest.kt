@@ -23,7 +23,10 @@ internal class TestTunnel(private val local: HostEndpoint = HostEndpoint.p2p()) 
     val starts = mutableListOf<Pair<P2pDescriptor, String>>()
     var stops = 0
     private var active: HostEndpoint? = null
-    override fun ensureStarted(descriptor: P2pDescriptor, deviceId: String, verifyReady: (HostEndpoint) -> Boolean): HostEndpoint? {
+    val restarts = mutableListOf<Boolean>()
+    override fun ensureStarted(descriptor: P2pDescriptor, deviceId: String, forceRestart: Boolean,
+                               verifyReady: (HostEndpoint) -> Boolean): HostEndpoint? {
+        restarts.add(forceRestart)
         starts.add(descriptor to deviceId)
         active = local.takeIf(verifyReady)
         return active

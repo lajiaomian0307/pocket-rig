@@ -138,6 +138,18 @@ class StreamNetworkAdvisorTest {
         assertFalse(recommend(50.0, 25.0).matches(auto, device, EndpointKind.P2P, direct, 50.0, 0.0))
     }
 
+    @Test fun nativeIpv6BoostsOnlyTheLowLatencyTierAndKeepsTheWanFallbacks() {
+        fun native(rtt: Double, jitter: Double = 8.0) = requireNotNull(StreamNetworkAdvisor.evaluate(
+            device, EndpointKind.IPV6, LanPing(rtt, jitter), null, aspect, audio))
+        val fast = native(35.0)
+        checkPreset(fast, NetworkPlayability.GOOD, 1080, 60, 20, FramePacingMode.BALANCED)
+        assertTrue(fast.reason.startsWith("原生 IPv6 直连"))
+        checkPreset(native(35.1), NetworkPlayability.GOOD, 1080, 60, 12)
+        checkPreset(native(20.0, 8.1), NetworkPlayability.GOOD, 1080, 60, 12)
+        checkPreset(native(75.0), NetworkPlayability.LIMITED, 900, 60, 10)
+        checkPreset(native(110.0), NetworkPlayability.LIMITED, 720, 60, 8)
+    }
+
     @Test fun automaticWanProfilesFollowRttJitterLossAndHdrWithoutChangingLan() {
         val auto = StreamPerformanceConfig(hdr = HdrMode.AUTO)
         val lan = auto.aspect.resolve(auto.resolve(device, rttMs = 200.0, jitterMs = 80.0, lossPct = 5.0))
@@ -151,7 +163,7 @@ class StreamNetworkAdvisorTest {
                 assertFalse(q.hdr)
             }
             check(null, 12)
-            check(35.0, 16, jitter = 8.0, loss = .49)
+            check(35.0, if (kind == EndpointKind.IPV6) 20 else 16, jitter = 8.0, loss = .49)
             check(35.01, 12)
             check(10.0, 12, jitter = 8.01)
             check(25.0, 12, loss = 0.5)

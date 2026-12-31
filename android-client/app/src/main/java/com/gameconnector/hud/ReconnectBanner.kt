@@ -7,9 +7,17 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.gameconnector.display.StreamProfile
 import com.gameconnector.ui.ConnectorDesign
 
 class ReconnectBanner(activity: Activity, retry: Runnable, cancel: Runnable) : LinearLayout(activity) {
+    private val message = TextView(activity)
+
+    fun showAttempt(attempt: Int) {
+        message.text = "连接中断，正在尝试第 $attempt/${StreamProfile.MAX_RECONNECT_ATTEMPTS} 次重连…"
+        visibility = View.VISIBLE
+    }
+
     init {
         val density = resources.displayMetrics.density
         val padding = (12 * density).toInt()
@@ -19,10 +27,8 @@ class ReconnectBanner(activity: Activity, retry: Runnable, cancel: Runnable) : L
         elevation = 40 * density
         background = ConnectorDesign.cardDrawable(context, ConnectorDesign.BG_SURFACE,
             ConnectorDesign.BORDER_ELEVATED, 14)
-        addView(TextView(activity).apply {
-            text = "正在无感重连…"
-            setTextColor(ConnectorDesign.TEXT_PRIMARY)
-        })
+        message.setTextColor(ConnectorDesign.TEXT_PRIMARY)
+        addView(message)
         addView(Button(activity).apply {
             text = "重试"
             setOnClickListener { retry.run() }

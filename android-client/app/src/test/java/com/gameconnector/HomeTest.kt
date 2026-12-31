@@ -295,7 +295,8 @@ class HomeTest {
 
     private fun launchModel(targets: MutableList<ResolvedStreamSpec>, requests: MutableList<String>,
                             legacyHub: Boolean = false, host: HostSession = p2pHost(),
-                            link: String = """{"mode":"relay","latencyMs":130,"lossPct":5}"""): HomeModel {
+                            link: String = """{"mode":"relay","latencyMs":130,"lossPct":5}""",
+                            nextLink: () -> String = { link }): HomeModel {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("gc.updates", 0).edit().putLong("checkedAt", System.currentTimeMillis()).commit()
         val client = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
@@ -309,7 +310,7 @@ class HomeTest {
                 "games" -> """[{"id":"a","name":"Rally","apolloAppName":"Rally","useVirtualDisplay":true}]"""
                 "doctor" -> """{"checks":[]}"""
                 "network/ping" -> """{"ok":true,"serverTimeMs":42}"""
-                "host/telemetry" -> """{"p2pLink":$link}"""
+                "host/telemetry" -> """{"p2pLink":${nextLink()}}"""
                 "stream/prepare" -> """{"applied":true}"""
                 else -> error("Unexpected request")
             })
@@ -323,7 +324,7 @@ class HomeTest {
                 StreamProfile.attach(it, target, call.getArgument(3))
             }
         }
-        return HomeModel(app, client, TestSessions(host), artemis = bridge)
+        return HomeModel(app, client, TestSessions(host), artemis = bridge, p2pWarmupDelayMs = 0)
     }
 
     private fun checkRemoteLaunch(intent: Intent, kind: EndpointKind, mode: P2pLinkMode, pacing: FramePacingMode) {
@@ -359,6 +360,42 @@ class HomeTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w400dp-h800dp-port-xxhdpi")
+    fun warmupUpgradesRelayAndStopsPollingOnTheFirstDirectSample() {
+        val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+        val requests = CopyOnWriteArrayList<String>()
+        var samples = 0
+        val model = launchModel(targets, requests) {
+            if (++samples < 3) """{"mode":"relay","latencyMs":90}"""
+            else """{"mode":"direct","latencyMs":25,"ipv6":true}"""
+        }
+        awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+        model.play(games.first())
+        awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
+        assertEquals(3, samples)
+        assertEquals(1080, targets.single().height)
+        assertEquals(16, targets.single().bitrateMbps)
+        val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
+        checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.DIRECT, FramePacingMode.BALANCED)
+        assertEquals("IPv6 直连", StreamProfile.routeBadge(intent))
+    }
+
+    @Test fun warmupSkipsLanAndNativeIpv6AndNeverWaitsOnAlreadyDirectP2p() {
+        val native = HostEndpoint("240e::1", 19528, 47989, "https", EndpointKind.IPV6)
+        val pinned = HostSession(hostId, "PC", listOf(native), native, secret, "bound", tlsCertSha256 = token)
+        for (host in listOf(pinned, session().bound("bound"), p2pHost())) {
+            val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
+            val requests = CopyOnWriteArrayList<String>()
+            val model = launchModel(targets, requests, host = host, link = """{"mode":"direct","latencyMs":18}""")
+            awaitHome { model.ui.value.connected && model.ui.value.progress.isEmpty() }
+            model.play(games.first())
+            awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
+            assertEquals(if (host.activeEndpoint.kind == EndpointKind.P2P) 1 else 0,
+                requests.count { it == "host/telemetry" })
+        }
+    }
+
     @Test fun p2pPlaySamplesMissingLinkBeforeResolvingRelayCap() {
         val targets = CopyOnWriteArrayList<ResolvedStreamSpec>()
         val requests = CopyOnWriteArrayList<String>()
@@ -370,7 +407,7 @@ class HomeTest {
         assertEquals(8, targets.single().bitrateMbps)
         val intent = runBlocking { withTimeout(5000) { model.intents.first() } }
         checkRemoteLaunch(intent, EndpointKind.P2P, P2pLinkMode.RELAY, FramePacingMode.SMOOTH)
-        assertEquals(1, requests.count { it == "host/telemetry" })
+        assertEquals(4, requests.count { it == "host/telemetry" })
         assertTrue(requests.indexOf("host/telemetry") < requests.indexOf("stream/prepare"))
     }
 
@@ -384,7 +421,7 @@ class HomeTest {
         model.play(games.first())
         awaitHome { targets.isNotEmpty() && model.ui.value.progress.isEmpty() }
         assertEquals(30, targets.single().bitrateMbps)
-        assertEquals(1, requests.count { it == "host/telemetry" })
+        assertEquals(4, requests.count { it == "host/telemetry" })
     }
 
     @Test

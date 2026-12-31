@@ -3,12 +3,16 @@ package com.gameconnector
 import android.content.Intent
 import com.gameconnector.companion.EndpointKind
 import com.gameconnector.companion.HostEndpoint
+import com.gameconnector.companion.HostSession
+import com.gameconnector.companion.CompanionClient
 import com.gameconnector.companion.P2pLinkMode
 import com.gameconnector.display.*
 import com.gameconnector.gamepad.*
+import com.gameconnector.ui.rerouteStream
 import com.limelight.Game
 import com.limelight.nvstream.StreamConfiguration
 import com.limelight.preferences.PreferenceConfiguration
+import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +24,93 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class Wave2ProfileTest {
     private val device = DeviceCapabilities(3136, 1440, listOf(60, 90, 120, 144), true)
+
+    @Test fun backoffAndHandoffKeepTheGameAndRetryBudgetButClampOnlyLanToWan() {
+        assertEquals(3, StreamProfile.MAX_RECONNECT_ATTEMPTS)
+        assertEquals(listOf(1500L, 3000L, 5000L, 5000L), (1..4).map(StreamProfile::reconnectDelayMs))
+        val lan = session().activeEndpoint
+        val native = HostEndpoint("240e::1", 19528, 48989, "https", EndpointKind.IPV6)
+        val initial = Intent().putExtra("gc.gameId", "rally").putExtra("gc.reconnectCount", 2)
+            .putExtra(Game.EXTRA_APP_ID, 99).putExtra(Game.EXTRA_SERVER_CERT, byteArrayOf(1, 2))
+        StreamProfile.attachEndpoint(initial, lan, 47984)
+        val tuning = StreamPerformanceConfig(aspect = DisplayAspectMode.FULL_STRETCH, hdr = HdrMode.ON,
+            codec = StreamCodecMode.AV1, audioMode = StreamAudioMode.BOTH)
+        StreamProfile.attach(initial, tuning.resolve(device), tuning.aspect)
+        StreamProfile.attachTuning(initial, tuning)
+        val wan = StreamProfile.applyReconnectedEndpoint(initial, native, 48984, device,
+            rttMs = 35.0, jitterMs = 8.0, lossPct = 0.49)
+        assertNotSame(initial, wan)
+        assertArrayEquals(intArrayOf(2560, 1440, 144, 120, 1), StreamProfile.quality(initial))
+        assertArrayEquals(intArrayOf(1920, 1080, 60, 20, 0), StreamProfile.quality(wan))
+        assertEquals("原生 IPv6 直连", StreamProfile.routeBadge(wan))
+        assertEquals(native.address, wan.getStringExtra(Game.EXTRA_HOST))
+        assertEquals(48989, wan.getIntExtra(Game.EXTRA_PORT, 0))
+        assertEquals(48984, wan.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+        assertEquals("BALANCED", wan.getStringExtra("gc.framePacing"))
+        assertFalse(wan.getBooleanExtra("gc.forceHdr", true))
+        assertTrue(wan.getBooleanExtra("gc.hostAudio", false))
+        assertEquals("AV1", wan.getStringExtra("gc.codec"))
+        assertEquals(2, wan.getIntExtra("gc.reconnectCount", 0))
+        assertEquals("rally", wan.getStringExtra("gc.gameId"))
+        assertEquals(99, wan.getIntExtra(Game.EXTRA_APP_ID, 0))
+        assertArrayEquals(byteArrayOf(1, 2), wan.getByteArrayExtra(Game.EXTRA_SERVER_CERT))
+        val relay = StreamProfile.applyReconnectedEndpoint(initial, HostEndpoint.p2p(), 48984, device, P2pLinkMode.RELAY)
+        assertArrayEquals(intArrayOf(1600, 900, 60, 10, 0), StreamProfile.quality(relay))
+        assertEquals("SMOOTH", relay.getStringExtra("gc.framePacing"))
+        assertEquals(47984, relay.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+        val again = StreamProfile.applyReconnectedEndpoint(relay, native, 48984, device, rttMs = 5.0)
+        assertArrayEquals(StreamProfile.quality(relay), StreamProfile.quality(again))
+        assertFalse(StreamProfile.usesP2p(again))
+        assertArrayEquals(StreamProfile.quality(initial), StreamProfile.quality(
+            StreamProfile.applyReconnectedEndpoint(initial, lan, 47984, device)))
+        val low = intArrayOf(1280, 720, 30, 6, 0)
+        initial.putExtra("com.gameconnector.quality", low)
+        assertArrayEquals(low, StreamProfile.quality(StreamProfile.applyReconnectedEndpoint(initial, native, 48984, device)))
+    }
+
+    @Test fun rerouteSavesTheWinnerAndPreparesOnlyChangedDisplayEvenIfHubDeclines() {
+        val lan = session().activeEndpoint
+        val store = TestSessions(HostSession(hostId, "PC", listOf(lan), lan, secret, "bound",
+            tlsCertSha256 = token, p2p = descriptor))
+        val tunnel = TestTunnel()
+        var onWifi = false
+        val prepared = mutableListOf<String>()
+        val api = CompanionClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when (req.url.encodedPath.substringAfter("/api/v1/")) {
+                "health" -> {
+                    val id = if (onWifi == (req.url.host == lan.address)) hostId else "wrong"
+                    reply(req, """{"status":"ok","hostId":"$id"}""")
+                }
+                "network/endpoints" -> reply(req, """{"hostId":"$hostId","endpoints":[]}""")
+                "host/telemetry" -> reply(req, """{"p2pLink":{"mode":"relay","latencyMs":100}}""")
+                "stream/prepare" -> {
+                    prepared.add(okio.Buffer().apply { req.body!!.writeTo(this) }.readUtf8())
+                    reply(req, "{}", 404)
+                }
+                else -> error("Unexpected path")
+            }
+        }.build(), tunnel)
+        val original = Intent().putExtra("gc.hostId", hostId).putExtra("gc.gameId", "rally")
+            .putExtra(Game.EXTRA_PC_UUID, "bound")
+        StreamProfile.attachEndpoint(original, lan, 48984)
+        StreamProfile.attach(original, StreamPerformanceConfig().resolve(device), DisplayAspectMode.RATIO_16_9)
+        val mobile = rerouteStream(original, store, api, "phone", device, true) { throw AssertionError() }
+        assertEquals(EndpointKind.P2P, store.read()?.activeEndpoint?.kind)
+        assertTrue(StreamProfile.isRelayEndpoint(mobile))
+        assertEquals(listOf(true), tunnel.restarts)
+        assertEquals(listOf("""{"gameId":"rally","width":1280,"height":720,"fps":60}"""), prepared)
+        onWifi = true
+        val home = rerouteStream(mobile, store, api, "phone", device, true) { 48984 }
+        assertEquals(lan, store.read()?.activeEndpoint)
+        assertEquals("局域网", StreamProfile.routeBadge(home))
+        assertEquals(48984, home.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))
+        assertEquals(1, prepared.size)
+        assertNull(tunnel.activeEndpoint())
+        assertThrows(IllegalArgumentException::class.java) {
+            rerouteStream(home.putExtra("gc.hostId", "another"), store, api, "phone", device, false) { 0 }
+        }
+    }
 
     @Test fun p2pLaunchKeepsLocalApolloPortsAndWanRateAcrossRetryIntent() {
         val endpoint = HostEndpoint.p2p(53000)
@@ -54,7 +145,7 @@ class Wave2ProfileTest {
         val intent = Intent()
         for (kind in EndpointKind.entries) {
             val endpoint = if (kind == EndpointKind.P2P) HostEndpoint.p2p()
-                else HostEndpoint(ip, 19527, 47989, "https", kind)
+                else HostEndpoint(if (kind == EndpointKind.IPV6) "240e::1" else ip, 19527, 47989, "https", kind)
             val mode = if (kind == EndpointKind.P2P) P2pLinkMode.DIRECT else P2pLinkMode.UNKNOWN
             StreamProfile.attachEndpoint(intent, endpoint, 47984, mode)
             assertEquals(kind.name, intent.getStringExtra("gc.endpointKind"))
@@ -86,6 +177,7 @@ class Wave2ProfileTest {
         check(HostEndpoint.p2p(), "5G 直连", P2pLinkMode.DIRECT)
         check(HostEndpoint.p2p(), "5G 中继", P2pLinkMode.RELAY, ipv6 = true)
         check(HostEndpoint.p2p(), "5G P2P")
+        check(HostEndpoint("240e::1", 19528, 47989, "https", EndpointKind.IPV6), "原生 IPv6 直连")
         check(HostEndpoint(ip, 19527, 47989, "https", EndpointKind.VPN), "VPN")
         check(HostEndpoint(ip, 19527, 47989, "https", EndpointKind.REMOTE), "远程")
         check(session().activeEndpoint, "局域网")
@@ -110,7 +202,8 @@ class Wave2ProfileTest {
             assertEquals(step, StreamProfile.nextStabilityStep(current))
             assertArrayEquals(intArrayOf(width, step.height, 60, step.bitrateMbps, 0),
                 retry.getIntArrayExtra("com.gameconnector.quality"))
-            assertTrue(retry.getBooleanExtra("gc.reconnectAttempt", false))
+            assertEquals(0, retry.getIntExtra("gc.reconnectCount", -1))
+            assertFalse(retry.hasExtra("gc.reconnectAttempt"))
             assertFalse(retry.getBooleanExtra("gc.forceHdr", true))
             assertEquals("IPv6 直连", StreamProfile.routeBadge(retry))
             assertEquals(47984, retry.getIntExtra(Game.EXTRA_HTTPS_PORT, 0))

@@ -557,9 +557,9 @@ class HomeActivity : AppCompatActivity() {
         val kind = pc?.activeEndpoint?.kind
         val link = state.link
         endpointBadge.text = if (kind == EndpointKind.P2P) link.badgeLabel() else kind?.shortBadge.orEmpty()
-        val accent = when (link?.mode) {
-            P2pLinkMode.RELAY -> ConnectorDesign.WARNING_AMBER
-            P2pLinkMode.DIRECT -> ConnectorDesign.EMERALD
+        val accent = when {
+            link?.mode == P2pLinkMode.RELAY -> ConnectorDesign.WARNING_AMBER
+            kind == EndpointKind.IPV6 || link?.mode == P2pLinkMode.DIRECT -> ConnectorDesign.EMERALD
             else -> null
         }
         endpointBadge.setTextColor(accent ?: ConnectorDesign.TEXT_PRIMARY)

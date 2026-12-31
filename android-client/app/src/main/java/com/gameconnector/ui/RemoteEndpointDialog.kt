@@ -19,6 +19,7 @@ import com.gameconnector.gamepad.dialog
 internal val EndpointKind.shortBadge: String
     get() = when (this) {
         EndpointKind.LAN -> "局域网"
+        EndpointKind.IPV6 -> "原生 IPv6 直连"
         EndpointKind.VPN -> "VPN"
         EndpointKind.P2P -> "5G P2P"
         EndpointKind.REMOTE -> "远程"
@@ -27,6 +28,7 @@ internal val EndpointKind.shortBadge: String
 internal val EndpointKind.badge: String
     get() = when (this) {
         EndpointKind.LAN -> "局域网直连"
+        EndpointKind.IPV6 -> shortBadge
         EndpointKind.VPN -> "异地组网 (VPN)"
         EndpointKind.P2P -> "5G 内置穿透"
         EndpointKind.REMOTE -> "公网直连 (远程)"
@@ -49,7 +51,7 @@ internal fun Context.showRemoteEndpointDialog(host: HostSession, save: (HostEndp
             val kind = when (endpoint.kind) {
                 EndpointKind.LAN -> "LAN"
                 EndpointKind.VPN -> "VPN"
-                EndpointKind.P2P -> endpoint.kind.badge
+                EndpointKind.P2P, EndpointKind.IPV6 -> endpoint.kind.badge
                 EndpointKind.REMOTE -> "远程"
             }
             val tags = listOfNotNull(kind, "自定义".takeIf { endpoint == custom },

@@ -39,6 +39,20 @@ object QrPairParser {
 
     private val label = Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
     private val numeric = Regex("(?i)(?:[0-9]+|0x[0-9a-f]+)")
+    private val hextet = Regex("[0-9a-fA-F]{1,4}")
+
+    // Parse only literals in 2000::/3. Never resolve user-supplied text through DNS.
+    fun globalIpv6(host: String): Boolean {
+        if (host.length !in 6..45 || host[0] !in '2'..'3' || host.indexOf(':') != 4) return false
+        val literal = if ('.' in host) {
+            if (ipv4(host.substringAfterLast(':')) == null) return false
+            host.substringBeforeLast(':') + ":0:0"
+        } else host
+        val halves = literal.split("::")
+        if (halves.size > 2) return false
+        val groups = halves.filter { it.isNotEmpty() }.flatMap { it.split(':') }
+        return groups.all(hextet::matches) && (if (halves.size == 1) groups.size == 8 else groups.size < 8)
+    }
 
     internal fun ipv4(host: String): List<Int>? {
         val parts = host.split('.')

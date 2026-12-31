@@ -15,6 +15,25 @@ internal fun session() = HostSession(hostId, "客厅 PC", ip, 19527, 47989, secr
 
 class QrPairParserTest {
     private val json = payload(120_100)
+    @Test fun nativeIpv6RequiresBareGlobalUnicastAndHttps() {
+        listOf("2000::", "3FFF:abcd:1:2:3:4:5:ffff", "240e::a", "2001:db8::192.0.2.1",
+            "2a00:abcd:0:0::10").forEach { assertTrue(it, QrPairParser.globalIpv6(it)) }
+        listOf("", "::", "::1", "fe80::1", "fc00::1", "fd00::1", "::ffff:10.0.0.1",
+            "1fff::", "4000::", "ff02::1", "2001::1%wlan0", "[2001::1]", "[2001::1]:80",
+            "2001::1/64", "2001::1 ", "2001::1\n", "20:a::b", "2:ab::1", "02001::1", "2001::zz",
+            "2001::12345", "2001:1:2", "2001:::1", "2001:1::3::4", "2001:1:2:3:4:5:6:7:",
+            "2001:1:2:3:4:5:6::7", "2001::127.0.0.256", "2001::1.02.3.4", "2001.example.org")
+            .forEach { assertFalse(it, QrPairParser.globalIpv6(it)) }
+        val direct = HostEndpoint("240e::a", 19528, 47989, "https", EndpointKind.IPV6)
+        assertEquals("https://[240e::a]:19528", direct.origin)
+        assertEquals("ipv6", direct.toJson()["kind"].asString)
+        assertEquals(direct, HostEndpoint.fromJson(direct.toJson()))
+        assertThrows(IllegalArgumentException::class.java) { direct.copy(scheme = "http") }
+        assertThrows(IllegalArgumentException::class.java) { direct.copy(kind = EndpointKind.REMOTE) }
+        assertThrows(IllegalArgumentException::class.java) { direct.copy(address = "fc00::a") }
+        assertThrows(IllegalArgumentException::class.java) { HostSession(hostId, "PC", listOf(direct), direct, secret) }
+    }
+
     @Test fun acceptsLanAndPinnedP2pOnlyAndRejectsMalformedOrRepeatedDescriptorFields() {
         val pin = "cd".repeat(32)
         val extended = json.dropLast(1) + ""","endpoints":[],"p2p":${descriptor.toJson()},"tlsCertSha256":"$pin"}"""

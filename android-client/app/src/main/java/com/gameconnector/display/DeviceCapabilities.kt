@@ -91,7 +91,7 @@ data class StreamPerformanceConfig(val autoMax: Boolean = true, val height: Int 
                 !autoMax -> if (relay) StreamProfile.RELAY_BITRATE_MBPS else StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS
                 reduceHeight -> StreamProfile.MIN_BITRATE_MBPS
                 limited -> StreamProfile.WAN_AUTO_LIMITED_BITRATE_MBPS
-                great -> StreamProfile.WAN_AUTO_GOOD_BITRATE_MBPS
+                great -> StreamProfile.goodWanBitrate(endpointKind, h, rate)
                 else -> StreamProfile.WAN_AUTO_STANDARD_BITRATE_MBPS
             }
             (67.5 * (h / 1080.0) * (h / 1080.0) * (0.35 + 0.65 * rate / 144))

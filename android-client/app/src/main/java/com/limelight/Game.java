@@ -263,6 +263,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean connectorStream;
     private PerformanceHud connectorHud;
+    private boolean connectorRelay;
+    private boolean connectorPoor;
     private StreamControlDrawer connectorDrawer;
     private GameLaunchSplashOverlay connectorSplash;
     private GamepadSession connectorPad;
@@ -825,7 +827,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             streamContainer.addOnLayoutChangeListener(viewportListener);
             ((View)streamContainer.getParent()).addOnLayoutChangeListener(viewportListener);
             connectorHud = new PerformanceHud(this, true, false);
+            connectorRelay = StreamProfile.isRelayEndpoint(getIntent());
             connectorHud.setRouteLabel(StreamProfile.routeBadge(getIntent()));
+            // Keep the existing warning tappable above the full-screen virtual gamepad.
+            notificationOverlayView.setElevation(8 * getResources().getDisplayMetrics().density);
             decoderRenderer.setPerformanceHud(connectorHud);
             if (gcHostId != null && gcGameId != null) {
                 exitMonitor = new com.gameconnector.hud.ExitMonitor(this, gcHostId, gcGameId);
@@ -873,15 +878,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     return step != null ? step.getLabel() : null;
                 }
                 @Override public void onStabilityStepDown() {
-                    if (exiting || reconnectPending || isFinishing() || isDestroyed()) return;
-                    Intent retry = StreamProfile.buildSteppedDownIntent(getIntent(), DeviceCapabilities.detect(Game.this));
-                    if (retry == null) return;
-                    exiting = true;
-                    quitOnStop = false;
-                    stopConnection();
-                    startActivity(retry.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
-                    finish();
-                    overridePendingTransition(0, 0);
+                    Game.this.onStabilityStepDown();
                 }
                 @Override public PreferenceConfiguration.ScaleMode currentScaleMode() {
                     return prefConfig.videoScaleMode;
@@ -936,10 +933,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     refreshOcclusionBanner();
                 }
             });
-            connectorHud.setOnTelemetryUpdated(telemetry -> {
-                if (connectorDrawer != null) connectorDrawer.updateTelemetry(telemetry);
-                return kotlin.Unit.INSTANCE;
-            });
+            bindConnectorTelemetry();
             connectorControls = new StreamControllerControls(this, connectorDrawer);
             reconnectBanner = new ReconnectBanner(this, this::retryConnectorStream, this::cancelConnectorReconnect);
             connectorSplash = new GameLaunchSplashOverlay(
@@ -3751,6 +3745,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        if (connectorStream && notificationOverlayView != null && StreamProfile.isRemoteEndpoint(getIntent())) {
+            hideConnectorWarning();
+        }
         if (wifiLatencyLock != null) wifiLatencyLock.release();
         if (exitMonitor != null) exitMonitor.stop();
         if (connectorPad != null) connectorPad.connection(false);
@@ -3787,8 +3784,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
-        if (connectorStream && getIntent().getBooleanExtra("gc.reconnectAttempt", false)) {
-            runOnUiThread(this::cancelConnectorReconnect);
+        if (connectorStream && reconnectCount() > 0) {
+            runOnUiThread(() -> handleConnectorTermination(false));
             return false;
         }
         // Perform a connection test if the failure could be due to a blocked port
@@ -3873,14 +3870,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void connectionTerminated(final int errorCode) {
         if (connectorStream) {
-            runOnUiThread(() -> {
-                if (exiting || isFinishing() || isDestroyed() || reconnectPending) return;
-                boolean retry = errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION
-                        && !getIntent().getBooleanExtra("gc.reconnectAttempt", false);
-                reconnectPending = retry;
-                stopConnection();
-                if (retry) showConnectorReconnect(); else finish();
-            });
+            runOnUiThread(() -> handleConnectorTermination(errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION));
             return;
         }
         if (exiting) return;
@@ -3976,13 +3966,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     return;
                 }
 
+                if (connectorStream && StreamProfile.isRemoteEndpoint(getIntent())) {
+                    if (connectionStatus == MoonBridge.CONN_STATUS_POOR) connectorPoor = true;
+                    else if (connectionStatus == MoonBridge.CONN_STATUS_OKAY) connectorPoor = false;
+                    updateConnectorWarning();
+                    return;
+                }
                 if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (connectorStream && StreamProfile.isRemoteEndpoint(getIntent())) {
-                        notificationOverlayView.setText(StreamProfile.isRelayEndpoint(getIntent())
-                                ? "当前为中继通道，网络波动较大，按返回键在总控抽屉可一键稳连降档"
-                                : "当前跨网网络波动较大，按返回键在总控抽屉可一键稳连降档");
-                    }
-                    else if (prefConfig.bitrate > 5000) {
+                    if (prefConfig.bitrate > 5000) {
                         notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
                     }
                     else {
@@ -4014,11 +4005,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
                 if (connectorStream && (exiting || reconnectPending || isFinishing())) return;
                 connected = true;
-                if (connectorStream && getIntent().getBooleanExtra("gc.reconnectAttempt", false)) {
-                    timerHandler.postDelayed(() -> {
-                        if (connected && !exiting) getIntent().removeExtra("gc.reconnectAttempt");
-                    }, 5000L);
-                }
+                if (connectorStream) scheduleReconnectReset();
                 if (connectorForeground && wifiLatencyLock != null) wifiLatencyLock.acquire();
                 if (connectorPad != null) {
                     connectorPad.connection(true);
@@ -4523,8 +4510,80 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         return connector && event.getKeyCode() == KeyEvent.KEYCODE_BACK;
     }
 
+    protected boolean isConnectorPlaying() {
+        return connectorStream && connected && !exiting && !reconnectPending && !isFinishing() && !isDestroyed();
+    }
+
+    private void bindConnectorTelemetry() {
+        connectorHud.setOnTelemetryUpdated(telemetry -> {
+            if (connectorDrawer != null) connectorDrawer.updateTelemetry(telemetry);
+            updateConnectorWarning();
+            return kotlin.Unit.INSTANCE;
+        });
+    }
+
+    protected void updateConnectorRoute(String badge, boolean relay) {
+        if (!isConnectorPlaying() || connectorHud == null) return;
+        connectorRelay = relay;
+        connectorHud.setRouteLabel(badge); // Also publishes the current sample to the drawer.
+    }
+
+    private void hideConnectorWarning() {
+        requestedNotificationOverlayVisibility = View.GONE;
+        notificationOverlayView.setOnClickListener(null);
+        notificationOverlayView.setClickable(false);
+        notificationOverlayView.setVisibility(View.GONE);
+    }
+
+    private void updateConnectorWarning() {
+        if (!isConnectorPlaying() || !StreamProfile.isRemoteEndpoint(getIntent()) || prefConfig.disableWarnings) return;
+        boolean highLoss = connectorHud.getLatestTelemetry().getConsecutiveHighLossSamples() >= 3;
+        StabilityStep step = connectorPoor || highLoss ? StreamProfile.nextStabilityStep(getIntent()) : null;
+        if (step == null) {
+            if (requestedNotificationOverlayVisibility == View.VISIBLE) hideConnectorWarning();
+            return;
+        }
+        String reason = connectorRelay ? "当前为中继通道" : "当前跨网波动较大";
+        notificationOverlayView.setText(reason + " · 点此一键稳连降档（" + step.getLabel() + "）");
+        notificationOverlayView.setOnClickListener(v -> onStabilityStepDown());
+        requestedNotificationOverlayVisibility = View.VISIBLE;
+        if (!isHidingOverlays) notificationOverlayView.setVisibility(View.VISIBLE);
+    }
+
+    private void onStabilityStepDown() {
+        if (exiting || reconnectPending || isFinishing() || isDestroyed()) return;
+        Intent retry = StreamProfile.buildSteppedDownIntent(getIntent(), DeviceCapabilities.detect(this));
+        if (retry != null) launchConnectorStream(retry.putExtra("gc.reconnectCount", 0));
+    }
+
+    private int reconnectCount() {
+        return getIntent().getIntExtra("gc.reconnectCount", 0);
+    }
+
+    private void scheduleReconnectReset() {
+        if (reconnectCount() == 0 && !getIntent().hasExtra("gc.reconnectAttempt")) return;
+        timerHandler.postDelayed(() -> {
+            if (isConnectorPlaying()) {
+                getIntent().putExtra("gc.reconnectCount", 0);
+                getIntent().removeExtra("gc.reconnectAttempt");
+            }
+        }, 10_000L);
+    }
+
+    private void handleConnectorTermination(boolean graceful) {
+        if (exiting || isFinishing() || isDestroyed() || reconnectPending) return;
+        reconnectPending = !graceful && reconnectCount() < StreamProfile.MAX_RECONNECT_ATTEMPTS;
+        stopConnection();
+        if (reconnectPending) showConnectorReconnect(); else finish();
+    }
+
     private void showConnectorReconnect() {
         if (!connectorForeground || reconnectBanner == null || !reconnectPending || exiting) return;
+        int attempt = reconnectCount() + 1;
+        if (attempt > StreamProfile.MAX_RECONNECT_ATTEMPTS) {
+            cancelConnectorReconnect();
+            return;
+        }
         if (spinner != null) {
             spinner.dismiss();
             spinner = null;
@@ -4532,29 +4591,39 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         if (connectorSplash != null) connectorSplash.dismissImmediately();
         if (connectorDrawer != null) connectorDrawer.close(true);
         if (connectorControls != null) connectorControls.closeRadial();
-        reconnectBanner.setVisibility(View.VISIBLE);
+        reconnectBanner.showAttempt(attempt);
         reconnectBanner.removeCallbacks(reconnectTask);
-        reconnectBanner.postDelayed(reconnectTask, 1600L);
+        reconnectBanner.postDelayed(reconnectTask, StreamProfile.reconnectDelayMs(attempt));
     }
 
     private void retryConnectorStream() {
         if (!reconnectPending || !connectorForeground || isFinishing() || exiting) return;
         reconnectBanner.removeCallbacks(reconnectTask);
-        prepareConnectorRetry(this::restartConnectorStream, this::cancelConnectorReconnect);
+        prepareConnectorRetry(this::restartConnectorStream, () -> {
+            // A failed route probe consumes an attempt even when no new Activity was launched.
+            if (!reconnectPending || isFinishing() || exiting) return;
+            getIntent().putExtra("gc.reconnectCount", reconnectCount() + 1);
+            showConnectorReconnect();
+        });
     }
 
-    protected void prepareConnectorRetry(Runnable ready, Runnable failed) {
-        ready.run();
+    protected void prepareConnectorRetry(java.util.function.Consumer<Intent> ready, Runnable failed) {
+        ready.accept(new Intent(getIntent()));
     }
 
-    private void restartConnectorStream() {
+    private void restartConnectorStream(Intent retry) {
         if (!reconnectPending || !connectorForeground || isFinishing() || exiting) return;
+        launchConnectorStream(retry.putExtra("gc.reconnectCount", reconnectCount() + 1));
+    }
+
+    private void launchConnectorStream(Intent retry) {
         reconnectPending = false;
         exiting = true;
-        Intent retry = new Intent(getIntent()).putExtra("gc.reconnectAttempt", true);
+        quitOnStop = false;
         stopConnection();
-        startActivity(retry);
+        startActivity(retry.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
         finish();
+        overridePendingTransition(0, 0);
     }
 
     private void cancelConnectorReconnect() {

@@ -4,7 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import java.util.Locale
 
-enum class EndpointKind { LAN, VPN, P2P, REMOTE }
+enum class EndpointKind { LAN, IPV6, VPN, P2P, REMOTE }
 
 data class HostEndpoint(
     val address: String,
@@ -14,13 +14,20 @@ data class HostEndpoint(
     val kind: EndpointKind
 ) {
     init {
-        require(if (kind == EndpointKind.P2P) address == "127.0.0.1" && apolloPort == 47989 else QrPairParser.validHost(address))
+        require(when (kind) {
+            EndpointKind.P2P -> address == "127.0.0.1" && apolloPort == 47989
+            EndpointKind.IPV6 -> QrPairParser.globalIpv6(address)
+            else -> QrPairParser.validHost(address)
+        })
         require(companionPort in 1..65535 && apolloPort in 1..65535)
         require(scheme == "http" || scheme == "https")
-        require((kind != EndpointKind.REMOTE && kind != EndpointKind.P2P) || scheme == "https")
+        require(scheme == "https" || kind == EndpointKind.LAN || kind == EndpointKind.VPN)
     }
 
-    internal val origin get() = "$scheme://$address:$companionPort"
+    internal val origin get(): String {
+        val host = if (address.contains(':')) "[$address]" else address
+        return "$scheme://$host:$companionPort"
+    }
 
     internal fun toJson() = JsonObject().apply {
         addProperty("address", address)

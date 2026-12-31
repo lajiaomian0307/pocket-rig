@@ -35,6 +35,8 @@ data class HudTelemetry(
     val codecText: String = "HEVC",
     val hasSample: Boolean = false,
     val routeText: String = "",
+    val lossPct: Double? = null,
+    val consecutiveHighLossSamples: Int = 0,
 )
 
 /**
@@ -235,7 +237,8 @@ class PerformanceHud @JvmOverloads constructor(
         post {
             val total = packets ushr 32
             val lost = packets and 0xffffffffL
-            val loss = if (total == 0L) "—" else String.format(Locale.US, "%.2f%%", lost * 100.0 / total)
+            val lossPct = if (total == 0L) null else lost * 100.0 / total
+            val loss = lossPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—"
             val codec = when {
                 format and MoonBridge.VIDEO_FORMAT_MASK_H265 != 0 -> "HEVC"
                 format and MoonBridge.VIDEO_FORMAT_MASK_AV1 != 0 -> "AV1"
@@ -246,7 +249,7 @@ class PerformanceHud @JvmOverloads constructor(
             val decodeStr = String.format(Locale.US, "%.1f ms", decodeMs)
             val bitrateStr = String.format(Locale.US, "%.1f Mbps", mbps)
 
-            setTextColor(healthColor(rtt, if (total == 0L) 0.0 else lost * 100.0 / total))
+            setTextColor(healthColor(rtt, lossPct ?: 0.0))
             brief = roundedFps
             detail = String.format(
                 Locale.US,
@@ -262,6 +265,10 @@ class PerformanceHud @JvmOverloads constructor(
                 codecText = codec,
                 hasSample = true,
                 routeText = routeLabel,
+                lossPct = lossPct,
+                // Label refreshes also notify the drawer. Only decoded samples count here.
+                consecutiveHighLossSamples = if (lossPct != null && lossPct >= 3.0)
+                    latestTelemetry.consecutiveHighLossSamples + 1 else 0,
             )
             onTelemetryUpdated?.invoke(latestTelemetry)
             if (isAttachedToWindow && hudVisibility != HudVisibility.HIDDEN) {

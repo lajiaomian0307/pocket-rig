@@ -54,6 +54,8 @@ class HomeModel internal constructor(
     private val sessions: Sessions,
     apollo: ApolloPairing? = null,
     private val artemis: ArtemisBridge = ArtemisBridge(app),
+    private val p2pWarmupChecks: Int = 3,
+    private val p2pWarmupDelayMs: Long = 1000L,
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, CompanionClient(p2pTunnel = EmbeddedP2pTunnel.shared(app)),
         DeviceCredentialStore(app))
@@ -337,9 +339,20 @@ class HomeModel internal constructor(
         val tuning = overridePerformance ?: profile(current).performance
         val kind = host.activeEndpoint.kind
         val samples = state.value
-        val link = if (kind == EndpointKind.P2P) {
+        var link = if (kind == EndpointKind.P2P) {
             samples.telemetry?.p2pLink ?: runCatching { api.hostTelemetry(host) }.getOrNull()?.p2pLink
         } else null
+        if (kind == EndpointKind.P2P && link?.mode != P2pLinkMode.DIRECT && p2pWarmupChecks > 0) {
+            state.update { it.copy(progress = "正在等待 P2P 直连打洞…") }
+            for (check in 1..p2pWarmupChecks) {
+                delay(p2pWarmupDelayMs)
+                val telemetry = runInterruptible { runCatching { api.hostTelemetry(host) }.getOrNull() }
+                link = telemetry?.p2pLink ?: continue
+                state.update { it.copy(telemetry = telemetry) }
+                if (link.mode == P2pLinkMode.DIRECT) break
+            }
+            state.update { it.copy(progress = "正在准备启动 ${game.name}…") }
+        }
         val p2pMode = link?.mode ?: P2pLinkMode.UNKNOWN
         val rttMs = link?.latencyMs ?: samples.ping?.medianMs
         val jitterMs = samples.ping?.jitterMs

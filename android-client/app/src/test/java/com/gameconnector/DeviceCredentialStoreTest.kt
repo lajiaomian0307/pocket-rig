@@ -21,6 +21,20 @@ class DeviceCredentialStoreTest {
     private val file = File(app.noBackupFilesDir, "hub.bin")
     private val vpn = HostEndpoint("100.64.1.4", 443, 48100, "https", EndpointKind.VPN)
 
+    @Test fun pinnedIpv6SurvivesEncryptedRoundTripWithOlderRoutesAndRoom() {
+        val direct = HostEndpoint("240e::1", 19528, 47989, "https", EndpointKind.IPV6)
+        val routes = listOf(session().activeEndpoint, direct, vpn)
+        val store = DeviceCredentialStore(app) { key }
+        store.save(HostSession(hostId, "PC", routes, direct, secret, "apollo", tlsCertSha256 = token, p2p = descriptor))
+        val loaded = requireNotNull(DeviceCredentialStore(app) { key }.read())
+        assertEquals(direct, loaded.activeEndpoint)
+        assertEquals(routes, loaded.knownEndpoints)
+        assertEquals(token, loaded.tlsCertSha256)
+        assertEquals(descriptor, loaded.p2p)
+        assertEquals("apollo", loaded.apolloId)
+        assertFalse(file.readBytes().decodeToString().contains(direct.address))
+    }
+
     private fun writeEncrypted(json: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
         file.writeBytes(cipher.iv + cipher.doFinal(json.toByteArray()))

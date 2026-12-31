@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 interface P2pTunnel {
-    fun ensureStarted(descriptor: P2pDescriptor, deviceId: String, verifyReady: (HostEndpoint) -> Boolean): HostEndpoint?
+    fun ensureStarted(descriptor: P2pDescriptor, deviceId: String, forceRestart: Boolean = false,
+                      verifyReady: (HostEndpoint) -> Boolean): HostEndpoint?
     fun activeEndpoint(): HostEndpoint?
     fun stop()
     fun isBinaryAvailable(): Boolean
@@ -56,11 +57,12 @@ class EmbeddedP2pTunnel internal constructor(
     @Synchronized override fun ensureStarted(
         descriptor: P2pDescriptor,
         deviceId: String,
+        forceRestart: Boolean,
         verifyReady: (HostEndpoint) -> Boolean,
     ): HostEndpoint? {
         val previous = running
         if (previous != null) {
-            if (previous.process.isAlive && previous.deviceId == deviceId && previous.descriptor == descriptor) {
+            if (!forceRestart && previous.process.isAlive && previous.deviceId == deviceId && previous.descriptor == descriptor) {
                 if (awaitReady(previous, verifyReady)) return previous.endpoint
                 stop()
                 return null
@@ -158,7 +160,7 @@ class EmbeddedP2pTunnel internal constructor(
                 "--network-secret", descriptor.networkSecret,
                 "--ipv4", "10.126.126.$octet/24",
                 "--no-tun", "--use-smoltcp", "--latency-first",
-                "--default-protocol", "udp", "--need-p2p",
+                "--default-protocol", "udp", "--need-p2p", "--enable-kcp-proxy",
                 "--multi-thread", "--multi-thread-count", "4",
                 "--listeners", "udp://0.0.0.0:0",
                 "--relay-network-whitelist", descriptor.networkName,
