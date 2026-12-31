@@ -2,8 +2,8 @@
 
 > **把你的高性能 PC 游戏主机装进口袋** — 面向 Windows 11 + Android（深度调校真我 GT8 Pro 等 2K 144Hz 旗舰机）的一体化超低延迟跨网串流与掌机操控系统。
 
-[![Release](https://img.shields.io/badge/Release-v20.8.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.8.0)
-[![Tests](https://img.shields.io/badge/Tests-459%20Passing-1ce8a5?style=flat-square)](#验证与测试)
+[![Release](https://img.shields.io/badge/Release-v20.9.0%20(Win%20%2B%20Android)-1ce8a5?style=flat-square)](https://github.com/lajiaomian0307/pocket-rig/releases/tag/v20.9.0)
+[![Tests](https://img.shields.io/badge/Tests-491%20Passing-1ce8a5?style=flat-square)](#验证与测试)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Android%207.0+-0f172a?style=flat-square)](#快速开始)
 
 **PocketRig**（内部工程名 `Game Connector`）将 **Apollo / SudoVDA + Artemis (Moonlight) + 内置免配置 EasyTier P2P 穿透内核 + 一体化 Electron/Fastify/React 控制台 + 深度定制 Android 掌机客户端** 整合为开箱即用的完整软件方案：手机扫码完成一次绑定后，即可在 **局域网、内置 5G P2P 穿透（无 TUN 不占 VPN 槽位）、异地组网 VPN 或公网 DDNS** 下直连电脑，独占 2K 144Hz 独立扩展虚拟屏畅玩 PC 游戏。
@@ -17,7 +17,7 @@
 - **按手机真实硬件上限自动对齐游戏本体设置**（[adapters/](pc-hub/backend/src/games/adapters/)、[DeviceCapabilities.kt](android-client/app/src/main/java/com/gameconnector/display/DeviceCapabilities.kt)）：自动探测手机原生分辨率与最高刷新率（真我 GT8 Pro 默认 `2560×1440 @ 144Hz` 16:9 2K 满帧，可切 `3136×1440` 原生宽屏或省显卡档），启动前自动对齐游戏内分辨率、宽高比、帧率上限与无边框全屏（内置 **Longshot TOML** 与 **Unreal Engine `GameUserSettings.ini`** 适配器），退出后 **SHA-256 100% 字节级无损复原**。
 
 ### 2. 极限低延迟与丝滑画质链路
-- **PC 端 NVENC 三档预设**（[encoding.ts](pc-hub/backend/src/apollo/encoding.ts)）：一键切换 `极速竞技（关 Two-Pass）` / `均衡 2K144` / `超清画质` 并热重载串流引擎。
+- **PC 端 NVENC 四档预设（含跨网抗突发高容错）与双栈/UPnP 控制**（[encoding.ts](pc-hub/backend/src/apollo/encoding.ts)、[V16_NETWORK_CEILING_PLAN.md](docs/V16_NETWORK_CEILING_PLAN.md)）：一键切换 `极速竞技（关 Two-Pass）` / `均衡 2K144` / `超清画质` / **`跨网稳连（VBV 增量 0 防突发 + 滚动帧内刷新 + 30% FEC）`**，并可在「环境体检」一键开关 Apollo **IPv6 原生双栈 (`address_family = both`)** 与 **UPnP 自动端口映射**并热重载引擎。
 - **手机端低延迟全栈调校**（[WifiLatencyLock.kt](android-client/app/src/main/java/com/gameconnector/display/WifiLatencyLock.kt)、[StreamProfile.kt](android-client/app/src/main/java/com/gameconnector/display/StreamProfile.kt)）：串流自动锁定 Android `WIFI_MODE_FULL_LOW_LATENCY` 抑制 Wi-Fi 省电抖动；开放帧同步（最低延迟 / 丝滑防抖 / 极致顺滑）、解码协议（HEVC 10-bit / AV1 / H.264）、手动/自动码率（15–150 Mbps）、HDR 与音频路由（仅手机发声 / 双端发声）。
 - **实时主机遥测 & 局域网毫秒探针**：桌面端与手机首页胶囊实时展示 RTX 显卡占用/温度、当前网络模式、LAN/WAN 延迟（ms）与显示拓扑。
 
@@ -28,7 +28,10 @@
 - **144Hz 零分配虚拟手柄工作室**：自由拖拽布局编辑、云同步、宏按键、连发/锁定切换与抽屉内实时透明度滑条。
 
 ### 4. 内置免配置 5G P2P 穿透 & 任意网络直连 & 在线自升级（OTA）
-- **内置无 TUN 全网必通 5G P2P 穿透与外网高稳定通道（V11–V15）**（[p2p.ts](pc-hub/backend/src/network/p2p.ts)、[EmbeddedP2pTunnel.kt](android-client/app/src/main/java/com/gameconnector/companion/EmbeddedP2pTunnel.kt)、[StreamProfile.kt](android-client/app/src/main/java/com/gameconnector/display/StreamProfile.kt)、[NetworkMonitor.kt](android-client/app/src/main/java/com/gameconnector/companion/NetworkMonitor.kt)）：PC 与 Android 双端内嵌 EasyTier `v2.7.2` 用户态核心（`--no-tun --use-smoltcp --multi-thread --multi-thread-count 4 --default-protocol udp --need-p2p` 四线程 + UDP 优先直连，免装虚拟网卡、不占用手机 `VpnService` 槽位）；PC 端优先绑定真实物理网卡 IPv4/IPv6 避免被 `198.18.0.0/15` 代理虚拟网卡（TUN）劫持，支持 TUN 冲突预警与防 FakeIP 虚假 `0ms` 误排测速；支持最多 **8 个多主机多协议中继池** + `wss://域名:443/路径` 穿墙 + **Wi-Fi ↔ 5G 切网自动重连**；非局域网强制启用 **`1024B` 零分片包 + `STREAM_CFG_REMOTE`**、抗抖动 `60Hz · 16→12→10→8 Mbps` 稳连阶梯与 `SMOOTH` 帧同步，并在串流总控抽屉实时显示 `5G 直连 / IPv6 直连 / 5G 中继` 及支持 **「一键稳连降档」**。
+- **原生公网 IPv6 零隧道直连 + 全网必通 5G P2P 与真·多通道无缝续连（V11–V16）**（[p2p.ts](pc-hub/backend/src/network/p2p.ts)、[remote.ts](pc-hub/backend/src/network/remote.ts)、[EmbeddedP2pTunnel.kt](android-client/app/src/main/java/com/gameconnector/companion/EmbeddedP2pTunnel.kt)、[ConnectorGameActivity.kt](android-client/app/src/main/java/com/gameconnector/ui/ConnectorGameActivity.kt)）：
+  - **原生公网 IPv6 零隧道直连**：PC Hub HTTPS 默认双栈监听，启用 Apollo IPv6 双栈后自动通过 `ipv6Endpoints` 发布物理全局单播 IPv6；手机端按 **局域网 → 原生 IPv6（1.8s 极速探测 + 证书指纹固定）→ VPN → 内置 P2P → 公网远程** 优先直通，直连时自动停掉 EasyTier 零封装开销，低延迟档直上 `1080p @ 60Hz · 20 Mbps`。
+  - **内置无 TUN EasyTier `v2.7.2` 穿透内核加固**：双端四线程 + `--default-protocol udp --need-p2p --enable-kcp-proxy`（UDP 优先直连 + TCP 控制面 KCP 弱网加速）；PC 端锁定物理网卡监听并启用 `--bind-device true` 防御 `198.18.0.0/15` TUN 代理劫持，支持 8 节点池、`wss://...:443` 穿墙、可选 `--derp-map`（HTTPS）以及界面内置 **1 分钟自建国内低延迟专属中继命令生成器**。
+  - **真·多通道无缝续连 & 开局直连等待窗 & 串流内实时调控**：串流中 `NetworkMonitor` 实时感知切网并强制刷新 EasyTier 套接字，断流按 `1.5s → 3s → 5s` 最多自动重连 **3 次**并支持 `LAN ↔ IPv6 ↔ 5G P2P` 跨通道自动重路由与码率钳位；开玩前若暂走中继自动提供 **3 秒直连打洞等待窗**；串流内每 10 秒实时刷新 `5G 直连 / IPv6 直连 / 5G 中继` 标识，弱网或连续高丢包时非模态横幅支持 **直接点击一键稳连降档**（`1080p 60Hz 14M → 900p 10M → 720p 8M`）。
 - **连接后智能画质推荐与弱网预警（[StreamNetworkAdvisor.kt](android-client/app/src/main/java/com/gameconnector/display/StreamNetworkAdvisor.kt)）**：连上电脑后综合当前链路（直连/中继、延迟、抖动、丢包率）与手机硬件上限自动评定四档可玩性（`网络极佳 / 网络良好 / 网络受限 / 网络过差`），首页卡片直接给出推荐分辨率/帧率/码率/帧同步/编码并支持 **「一键应用推荐」**；若网络过差暂不支持正常游玩，首页标红预警并在开玩前弹出确认拦截（支持「按最低兼容设置临时尝试 / 仍按当前设置进入 / 取消」）。
 - **多地址自动故障切换**（[remote.ts](pc-hub/backend/src/network/remote.ts)、[EndpointResolver.kt](android-client/app/src/main/java/com/gameconnector/companion/EndpointResolver.kt)）：保留严格绑定安全模型（120 秒一次性配对码 + Android Keystore AES-256-GCM 令牌 + Apollo 证书 + 按 IP 滑动窗口 `429` 限流），支持 **局域网 → 异地组网 VPN → 内置 5G P2P 穿透 → 公网/DDNS** 无感切换，在家连 Wi-Fi 自动停掉 P2P 隧道省电，切 5G 自动拉起隧道并收敛码率防卡顿。
 - **双源安全自升级**（[updates/index.ts](pc-hub/backend/src/updates/index.ts)、[AppUpdater.kt](android-client/app/src/main/java/com/gameconnector/companion/AppUpdater.kt)）：支持自动后台检查（6 小时节流 + 跳过版本）与一键手动检查；默认支持 GitHub Releases 与已绑定 PC Hub 双源更新，安装前强制校验 **字节长度 + SHA-256 + 包名 + 版本递增 + 签名一致** 后拉起系统升级。
@@ -68,9 +71,9 @@ flowchart LR
 ## 快速开始
 
 ### 下载预编译发行版（Windows + Android）
-前往 [Releases · v20.8.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
-- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.8.0-x64.exe`（Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置后端与 **4 线程 UDP 优先 EasyTier P2P 核心** + **认证级 Apollo `/api/clients/list` 虚拟屏守护（根治串流中误回收）** + **物理网卡监听绑定与代理 TUN 冲突预警/防假延迟测速** + 原生 TLS，无需预装 Node.js）
-- **Android 手机端安装包**：`PocketRig-Android-v20.8.0.apk`（Steam Deck / Daijishō 掌机画廊风首页，ARM64 + v2 签名，`versionCode 66`，内置 **4 线程 UDP 优先** `libeasytier_core.so` + **抗抖动跨网稳连阶梯（`1080p 60Hz · 16M` → `720p 60Hz · 8M`）** + **串流内实时直连/中继通道标识与总控抽屉「一键稳连降档」** + Wi-Fi↔5G 自动重连 + 四档智能画质推荐与弱网拦截，支持 GitHub Releases / PC Hub 双源在线自升级）
+前往 [Releases · v20.9.0 (Latest)](https://github.com/lajiaomian0307/pocket-rig/releases/latest) 直接下载：
+- **Windows 11 电脑端安装程序**：`PocketRig-Setup-v20.9.0-x64.exe`（Hydra 纯黑炭灰 + Win11 Fluent 旗舰桌面 UI，NSIS 一键安装向导，内置双栈 HTTPS + **Apollo 跨网抗突发编码预设 (`wan_stable`) & IPv6/UPnP 一键开关** + **4 线程 UDP 优先 / `--bind-device true` / KCP 加速 / `--derp-map` EasyTier 核心 & 1 分钟自建中继助手** + 认证级虚拟屏守护，无需预装 Node.js）
+- **Android 手机端安装包**：`PocketRig-Android-v20.9.0.apk`（Steam Deck / Daijishō 掌机画廊风首页，ARM64 + v2 签名，`versionCode 67`，内置 **原生公网 IPv6 零隧道直连** + **真·多通道 3 次指数退避无缝续连与切网套接字刷新** + **KCP 加速 `libeasytier_core.so`** + **开局 3 秒 P2P 直连等待窗** + **串流内实时通道刷新与高丢包可点横幅一键降档**，支持 GitHub Releases / PC Hub 双源在线自升级）
 
 ### 运行 PC Hub（Windows 11）
 环境要求：Windows 11 64-bit、Node.js 22.12+、npm 10、已安装 [Apollo](https://github.com/ClassicOldSong/Apollo/releases/latest)（含 SudoVDA 与 ViGEmBus）。
@@ -84,7 +87,7 @@ npm run build
 npm run desktop
 # 可选：按 SHA-256 下载并校验 EasyTier v2.7.2 内置 P2P 二进制（不入库 Git）
 ..\scripts\fetch-easytier.ps1 -Platform All
-# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.8.0-x64.exe）
+# 或直接打包 Windows x64 安装程序（输出至 pc-hub/release/PocketRig-Setup-v20.9.0-x64.exe）
 npm run dist:win
 ```
 
@@ -111,8 +114,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-android-apk.p
 
 ## 验证与测试
 
-- **PC Hub**：`npm run typecheck`、`npm test`（213 项单元测试覆盖 V15 认证级 Apollo `/api/clients/list` 串流守护与 fail-closed 防误杀、物理网卡监听绑定、`198.18.0.0/15` TUN 代理检测与防假延迟测速排序、EasyTier 4 线程 UDP 优先双核实测、V13 8 节点中继池与 `wss://...:443/path` 校验、V12 Hydra/Fluent 旗舰 UI、TLS 证书固定、限流、OTA、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
-- **Android Client**：`testDebugUnitTest`（40 套件 246 项单元测试覆盖 V15 EasyTier `--default-protocol udp --need-p2p`、抗抖动跨网 `60Hz · 16→12→10→8 Mbps` 阶梯与 `720p` 兜底、串流内直连/中继通道标识与总控抽屉一键稳连降档、非局域网 `1024B` 零分片包与 `STREAM_CFG_REMOTE`、`NetworkMonitor` 切网防抖自动重连、`StreamNetworkAdvisor` 四档智能画质推荐与弱网拦截、公网 HTTPS 指纹固定、安全 OTA、陀螺仪、震动与一游一档）、`assembleDebug`、`verify-android-apk.ps1`
+- **PC Hub**：`npm run typecheck`、`npm test`（230 项单元测试覆盖 V16 双栈 HTTPS 监听与 IPv4 回退、物理全局 IPv6 发布门控、Apollo `wan_stable` 跨网防突发预设与 `/apollo/network-mode` 双栈/UPnP 开关、EasyTier `--bind-device true` / `--enable-kcp-proxy` / `--derp-map` 校验与真实双核 KCP+HTTPS 指纹实测、自建中继零密钥泄露助手、V15 认证级 Apollo 虚拟屏守护、TUN 代理预警、TLS 证书固定、限流、OTA、扫描器、Unreal/Longshot 适配器与 Win32 CCD 模拟）、`npm run build`、`npm run smoke:desktop`
+- **Android Client**：`testDebugUnitTest`（41 套件 261 项单元测试覆盖 V16 原生公网 IPv6 严格证书固定直连与 `LAN → IPV6 → VPN → P2P → REMOTE` 选路、真·多通道 3 次指数退避无缝续连与 `LAN → 5G` 码率钳位、EasyTier KCP 加速与切网强制重启、开局 3 秒 P2P 直连等待窗、串流内实时线路刷新与高丢包可点横幅一键降档、非局域网 `1024B` 零分片包、四档智能画质推荐、安全 OTA、陀螺仪、震动与一游一档）、`assembleDebug`、`verify-android-apk.ps1`
 
 ---
 
