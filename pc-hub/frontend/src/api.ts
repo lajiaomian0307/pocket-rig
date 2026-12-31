@@ -6,7 +6,8 @@ export interface Game {
   defaultLayoutId: string; useVirtualDisplay: boolean; apolloManaged: boolean
   lastPlayedAt?: number; playCount?: number
 }
-export type EncodingProfile = 'ultra_low_latency' | 'balanced_2k144' | 'cinema_hq'
+export type EncodingProfile = 'ultra_low_latency' | 'balanced_2k144' | 'cinema_hq' | 'wan_stable'
+export interface ApolloNetworkMode { ipv6Enabled: boolean; upnpEnabled: boolean }
 export interface HostTelemetry {
   p2pLink: P2pLinkQuality | null
   gpu: { name: string; utilPercent: number; tempC: number; vramUsedMb: number; vramTotalMb: number } | null
@@ -40,14 +41,16 @@ export interface Layout {
 }
 export interface Endpoint {
   address: string; companionPort: number; apolloPort: number
-  kind: 'lan' | 'vpn' | 'remote'; scheme: 'http' | 'https'
+  kind: 'lan' | 'vpn' | 'remote' | 'ipv6'; scheme: 'http' | 'https'
 }
 export interface RemoteConfig {
   enabled: boolean; remoteHost: string; remoteCompanionPort: number; remoteApolloPort: number
-  remoteScheme: Endpoint['scheme']; updateFeedUrl: string
+  remoteScheme: Endpoint['scheme']; updateFeedUrl: string; ipv6DirectEnabled?: boolean
 }
 export interface RemoteStatus {
   config: RemoteConfig; endpoints: Endpoint[]
+  ipv6Addresses?: string[]; ipv6Endpoints?: Endpoint[]
+  apolloIpv6Enabled?: boolean; apolloUpnpEnabled?: boolean
   tlsPort: number; tlsCertSha256?: string
   requiredPorts: Array<{ protocol: 'TCP' | 'UDP'; ports: Array<number | string>; purpose: 'companion' | 'apollo' }>
 }
@@ -67,6 +70,7 @@ export interface P2pLinkQuality {
 }
 export interface P2pStatus {
   enabled: boolean; running: boolean; binaryAvailable: boolean; relayConnected: boolean
+  kcpProxy?: boolean; derpMapUrl?: string
   connectedRelayCount: number; totalRelayCount: number; relays: P2pRelayState[]
   ipv6Available: boolean; p2pLink: P2pLinkQuality | null
   proxyTunDetected?: boolean; proxyTunAdapter?: string | null
@@ -142,7 +146,7 @@ declare global {
   }
 }
 const errors: Record<string,string> = {
-  invalid_p2p_config: '请输入 1 到 8 个不同的公网中继地址，每行一个。请检查协议、端口和路径。',
+  invalid_p2p_config: '请输入 1 到 8 个不同的公网中继地址，每行一个。DERP Map 须为不含账号和密码的 HTTPS 地址，也可留空。',
   p2p_config_unavailable: '无法保存内置 P2P 设置，请检查本机数据目录权限。',
   apollo_not_configured: '找不到 Apollo 配置目录，请先在环境体检中查看安装指引。',
   apollo_not_installed: '未检测到本地 Apollo 串流引擎，请先按体检指引安装 Apollo。',
@@ -172,6 +176,7 @@ const errors: Record<string,string> = {
   doctor_unavailable: '体检暂不可用，请检查 Windows PowerShell。',
   display_restore_failed: '无法确认电脑单屏已恢复，请检查物理屏幕连接和管理员权限。',
   encoding_profile_failed: '无法写入编码预设，请检查 Apollo 配置目录和写入权限。',
+  network_mode_failed: '无法写入网络设置，请检查 Apollo 配置目录和写入权限。',
   invalid_remote_config: '请检查远程连接设置，端口须为 1 至 65535 的整数。',
   invalid_remote_host: '请输入公网 IPv4 或有效的 DDNS 域名，例如 Tailscale DNS 名称。',
   remote_https_required: '远程地址必须使用 HTTPS。',

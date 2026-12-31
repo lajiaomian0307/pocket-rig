@@ -1,6 +1,7 @@
-import { isIPv4 } from 'node:net'
+import { isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
+import { readApolloNetworkMode } from '../apollo/encoding.js'
 import type { Config } from '../config/index.js'
 import { ajv, ApiError, atomicWrite, readJson } from '../core.js'
 
@@ -9,11 +10,12 @@ export interface Endpoint {
   companionPort: number
   apolloPort: number
   scheme: 'http' | 'https'
-  kind: 'lan' | 'vpn' | 'remote'
+  kind: 'lan' | 'vpn' | 'remote' | 'ipv6'
 }
 
 interface RemoteConfig {
   enabled: boolean
+  ipv6DirectEnabled: boolean
   remoteHost: string
   remoteCompanionPort: number
   remoteApolloPort: number
@@ -31,6 +33,7 @@ const isConfig = ajv.compile<Partial<RemoteConfig>>({
   type: 'object', additionalProperties: false,
   properties: {
     enabled: { type: 'boolean' }, remoteHost: { type: 'string', maxLength: 253 },
+    ipv6DirectEnabled: { type: 'boolean' },
     remoteCompanionPort: port, remoteApolloPort: port, remoteScheme: { enum: ['http', 'https'] },
     updateFeedUrl: { type: 'string', maxLength: 2048 },
   },
@@ -72,11 +75,25 @@ export function validRemoteHost(host: string) {
 
 export function validHttpsFeed(value: string) {
   if (value === '') return true
-  if (value.length > 2048 || !/^https:\/\/[^/]/i.test(value) || /[\\\s\p{Cc}]/u.test(value)) return false
+  if (value.length > 2048 || !/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value) || /[\\\s\p{Cc}]/u.test(value)) return false
   try {
     const url = new URL(value)
     return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password
   } catch { return false }
+}
+
+export function detectGlobalIpv6Addresses(interfaces: Interfaces): string[] {
+  const addresses = new Set<string>()
+  for (const [name, entries] of Object.entries(interfaces)) {
+    if (isVirtualAdapter(name)) continue
+    for (const { address, family, internal } of entries ?? []) {
+      if (internal || family !== 'IPv6' || !/^[23][0-9a-f]{3}:/i.test(address) ||
+        address.includes('%') || !isIPv6(address)) continue
+      addresses.add(address.toLowerCase())
+      if (addresses.size === 4) return [...addresses]
+    }
+  }
+  return [...addresses]
 }
 
 export function detectEndpoints(interfaces: Interfaces, companionPort: number): Endpoint[] {
@@ -104,7 +121,7 @@ export class RemoteNetwork {
   private readonly file: string
 
   constructor(private readonly cfg: Config, private readonly interfaces = networkInterfaces as () => Interfaces,
-    private readonly tlsCertSha256?: string) {
+    private readonly tlsCertSha256?: string, private readonly ipv6Listening = () => true) {
     this.file = join(cfg.dataDir, 'remote-network.json')
   }
 
@@ -116,7 +133,8 @@ export class RemoteNetwork {
   private validate(value: unknown): RemoteConfig {
     if (!isConfig(value)) throw new ApiError(400, 'invalid_remote_config')
     const config: RemoteConfig = {
-      enabled: true, remoteHost: '', remoteCompanionPort: this.cfg.tlsPort || Math.min(this.cfg.port + 1, 65535),
+      enabled: true, ipv6DirectEnabled: true, remoteHost: '',
+      remoteCompanionPort: this.cfg.tlsPort || Math.min(this.cfg.port + 1, 65535),
       remoteApolloPort: apolloPort, remoteScheme: 'https', updateFeedUrl: '', ...value,
     }
     if (!validRemoteHost(config.remoteHost)) throw new ApiError(400, 'invalid_remote_host')
@@ -142,12 +160,25 @@ export class RemoteNetwork {
     }]
   }
 
+  ipv6Endpoints(config = this.read(), apolloIpv6Enabled = false,
+    addresses = detectGlobalIpv6Addresses(this.interfaces())): Endpoint[] {
+    if (!config.ipv6DirectEnabled || !apolloIpv6Enabled || this.cfg.tlsPort <= 0 || !this.tlsCertSha256 ||
+        !['0.0.0.0', '::'].includes(this.cfg.host) || !this.ipv6Listening()) return []
+    return addresses.map(address => ({
+      address, companionPort: this.cfg.tlsPort, apolloPort, scheme: 'https', kind: 'ipv6',
+    }))
+  }
+
   get tlsInfo() {
     return { tlsPort: this.cfg.tlsPort, ...(this.tlsCertSha256 && { tlsCertSha256: this.tlsCertSha256 }) }
   }
 
   status(config = this.read()) {
+    const { ipv6Enabled, upnpEnabled } = readApolloNetworkMode(this.cfg.apolloDir)
+    const ipv6Addresses = detectGlobalIpv6Addresses(this.interfaces())
     return {
+      ipv6Addresses, ipv6Endpoints: this.ipv6Endpoints(config, ipv6Enabled, ipv6Addresses),
+      apolloIpv6Enabled: ipv6Enabled, apolloUpnpEnabled: upnpEnabled,
       config, endpoints: this.endpoints(config), ...this.tlsInfo, requiredPorts: [
         { protocol: 'TCP', ports: [this.cfg.port, ...(this.cfg.tlsPort ? [this.cfg.tlsPort] : [])], purpose: 'companion' },
         { protocol: 'TCP', ports: [47984, 47989, 47990, 48010], purpose: 'apollo' },

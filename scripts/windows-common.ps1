@@ -65,19 +65,23 @@ function Get-ApolloNvencSettings {
     param(
         [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU',
-        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq')][string]$EncodingProfile
+        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq','wan_stable')][string]$EncodingProfile
     )
     if ($EncodingProfile) {
         $preset = switch ($EncodingProfile) {
             'ultra_low_latency' { '1' }
             'balanced_2k144' { '2' }
             'cinema_hq' { '4' }
+            'wan_stable' { '2' }
         }
         return [ordered]@{
             encoder='nvenc'; hevc_mode='3'; nvenc_preset=$preset
             nvenc_twopass=$(if ($preset -eq '1') { 'disabled' } else { 'quarter_res' })
             nvenc_spatial_aq=$(if ($preset -eq '4') { 'enabled' } else { 'disabled' })
-            fec_percentage='20'; min_threads='2'
+            nvenc_vbv_increase='0'
+            nvenc_intra_refresh=$(if ($EncodingProfile -eq 'wan_stable') { 'enabled' } else { 'disabled' })
+            fec_percentage=$(if ($EncodingProfile -eq 'wan_stable') { '30' } else { '20' })
+            min_threads='2'
         }
     }
     return [ordered]@{
@@ -99,7 +103,9 @@ function Update-ApolloNvencConfig {
         [switch]$TrayOnly,
         [ValidateSet('virtual_only','keep_physical')][string]$DisplayMode='keep_physical',
         [string]$AdapterName='NVIDIA GeForce RTX 3060 Laptop GPU',
-        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq')][string]$EncodingProfile
+        [ValidateSet('ultra_low_latency','balanced_2k144','cinema_hq','wan_stable')][string]$EncodingProfile,
+        [ValidateSet('ipv4','both')][string]$AddressFamily,
+        [ValidateSet('enabled','disabled')][string]$Upnp
     )
     if ($ConfigDir -notmatch '^[a-zA-Z]:\\') { throw 'ConfigDir must be an absolute local path.' }
     if (!(Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw 'Apollo config directory does not exist.' }
@@ -114,6 +120,12 @@ function Update-ApolloNvencConfig {
         $patch['system_tray']='disabled'
     }
     if ($EncodingProfile) { $patch = Get-ApolloNvencSettings -EncodingProfile $EncodingProfile }
+    $networkOnly = $AddressFamily -or $Upnp
+    if ($networkOnly) {
+        $patch = [ordered]@{}
+        if ($AddressFamily) { $patch['address_family'] = $AddressFamily.ToLowerInvariant() }
+        if ($Upnp) { $patch['upnp'] = $Upnp.ToLowerInvariant() }
+    }
     # Serialize writers even when the bridge and a setup script run concurrently.
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -126,7 +138,8 @@ function Update-ApolloNvencConfig {
         try { $acquired = $lock.WaitOne(5000) }
         catch [Threading.AbandonedMutexException] { $acquired = $true }
         if (!$acquired) { throw 'Apollo configuration is busy.' }
-        Write-ApolloNvencConfig -Conf $conf -Patch $patch -ProfileOnly:([bool]$EncodingProfile) -SkipIfEqual:($DisplayOnly -or $TrayOnly -or [bool]$EncodingProfile)
+        $profileOnly = $networkOnly -or [bool]$EncodingProfile
+        Write-ApolloNvencConfig -Conf $conf -Patch $patch -ProfileOnly:$profileOnly -SkipIfEqual:($DisplayOnly -or $TrayOnly -or $profileOnly)
     } finally {
         if ($acquired) { $lock.ReleaseMutex() }
         $lock.Dispose()

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ClipboardCheck, ExternalLink, KeyRound, Monitor, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
-import { api, timeText, type BootstrapResponse, type DesktopUpdate, type EncodingProfile, type Page, type ShortcutResponse } from './api'
+import { api, timeText, type ApolloNetworkMode, type BootstrapResponse, type DesktopUpdate, type EncodingProfile, type Page, type ShortcutResponse } from './api'
 import { Heading, Modal } from './ui'
 
 const switchCommand = String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "E:\GAME CONNECTOR\scripts\switch-to-single-app.ps1"`
@@ -15,6 +15,7 @@ const repairs: Record<string, { title: string; info: string; flag: string }> = {
 const labels = { ok: '正常', warn: '提醒', error: '异常' }
 const encodingChoices: ReadonlyArray<[EncodingProfile, string]> = [
   ['ultra_low_latency', '极速竞技'], ['balanced_2k144', '均衡 2K144'], ['cinema_hq', '超清画质'],
+  ['wan_stable', '跨网稳连（防突发高容错）'],
 ]
 const autostartCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\\scripts\\setup-autostart.ps1"'
 
@@ -36,6 +37,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [encoding, setEncoding] = useState<EncodingProfile | null>()
   const [encodingUnavailable, setEncodingUnavailable] = useState(false)
+  const [network, setNetwork] = useState<ApolloNetworkMode | null>()
   const [autostart, setAutostart] = useState<boolean | null>()
   const repair = repairs[action]
   const runtime = hub.apollo?.runtimeMode
@@ -92,6 +94,9 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
     api<{ profile: EncodingProfile | null }>('/apollo/encoding-profile')
       .then(res => { if (active) setEncoding(res.profile) })
       .catch(() => { if (active) setEncodingUnavailable(true) })
+    api<ApolloNetworkMode>('/apollo/network-mode')
+      .then(res => { if (active) setNetwork(res) })
+      .catch(() => { if (active) setNetwork(null) })
     api<{ installed: boolean }>('/desktop/autostart')
       .then(res => { if (active) setAutostart(res.installed) })
       .catch(() => { if (active) setAutostart(null) })
@@ -209,6 +214,25 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
           <small>{encodingUnavailable ? '无法读取编码配置。' : encoding === undefined ? '正在读取编码配置。' :
             encoding === null ? '当前使用自定义配置。选择预设会尝试热重载引擎。' : '切换预设会尝试热重载引擎，请在串流空闲时操作。'}</small>
         </fieldset>
+        <fieldset className="display-mode" disabled={busy || !network}>
+          <legend>Apollo 跨网网络能力</legend>
+          {([['ipv6Enabled', 'IPv6 原生双栈'], ['upnpEnabled', 'UPnP 自动端口映射']] as const).map(([key, label]) =>
+            <label key={key} className="remote-enable">{label}
+              <input type="checkbox" role="switch" name={key} checked={network?.[key] ?? false}
+                onChange={event => {
+                  const enabled = event.target.checked
+                  void run(async () => {
+                    const response = await api<ApolloNetworkMode & { changed: boolean; reloaded: boolean }>(
+                      '/apollo/network-mode', 'POST', { [key]: enabled })
+                    setNetwork(response)
+                    return response.reloaded ? 'Apollo 网络设置已保存并热重载。' :
+                      response.changed ? '网络设置已保存，请重载引擎使配置生效。' : '网络设置未变更。'
+                  })
+                }}/>
+            </label>)}
+          <small>{network === null ? '无法读取 Apollo 网络设置。' : !network ? '正在读取网络设置。' :
+            '切换时会尝试重载引擎，请在串流空闲时操作。UPnP 会请求路由器开放串流端口，请仅在可信网络中启用。'}</small>
+        </fieldset>
         <fieldset className="display-mode" disabled={busy}>
           <legend>电脑屏幕与虚拟屏隔离模式</legend>
           {([
@@ -226,7 +250,7 @@ export function Diagnostics({ hub, reload, scan, scanning, run, busy, openOnboar
             {label}
           </label>)}
           <small>切换时将尝试热重载引擎，请在串流空闲时操作。</small>
-          {displayMode?.watchdogActive && <small>已开启虚拟屏自动回收。手机断线后会预留 12 秒重连时间。
+          {displayMode?.watchdogActive && <small>已开启虚拟屏自动回收。手机断线后会预留 15 秒重连时间。
             {displayMode.autoReclaimedAt !== undefined && '上次自动回收于 ' + timeText(displayMode.autoReclaimedAt)}
           </small>}
         </fieldset>

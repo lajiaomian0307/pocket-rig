@@ -54,6 +54,11 @@ export class ManagedEngineSupervisor {
     return this.serial(() => this.launch(token))
   }
 
+  reload() {
+    // Apply configuration only to an active engine, without bootstrapping a stopped one.
+    return this.restart(true)
+  }
+
   restart(runningOnly = false) {
     const running = () => this.mode === 'managed_child' || this.mode === 'external_service'
     if (this.closing || runningOnly && !running()) return Promise.resolve(false)

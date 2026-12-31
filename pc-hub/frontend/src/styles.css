@@ -246,9 +246,11 @@ dialog:has(.qr-zoom) { width: min(94vw, calc(92vh - 4rem), 56rem) }
 .relay-chips span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .relay-chips small { margin-left: auto; white-space: nowrap; font-size: inherit }
 .relay-editor textarea { font: .88rem/1.65 Consolas, monospace; overflow-wrap: anywhere }
+.relay-helper > :not(summary) { margin-top: .65rem }
+.relay-helper code { display: block; margin-top: .35rem; overflow-wrap: anywhere; user-select: all }
 .endpoint-list, .preset-list, .remote-ports { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)) }
 .endpoint-list li, .preset { padding: .7rem .85rem; border: 1px solid var(--line); background: var(--raised); border-radius: 10px }
-.endpoint-list strong { font-weight: 600 }
+.endpoint-list strong { font-weight: 600; overflow-wrap: anywhere }
 .endpoint-kind { margin-right: .65rem; color: var(--muted); font-size: .85rem }
 .endpoint-list small { display: block; margin-top: .15rem; text-wrap: balance }
 .remote-checklist ul { font-size: .92rem }
@@ -295,8 +297,12 @@ dialog:has(.qr-zoom) { width: min(94vw, calc(92vh - 4rem), 56rem) }
 .display-mode label:hover { border-color: var(--hover) }
 .display-mode label:has(:checked) { color: white; background: rgb(59 130 246 / 10%); border-color: rgb(59 130 246 / 60%) }
 .display-mode input { flex: none; width: 1rem; height: 1rem; cursor: inherit; accent-color: var(--blue) }
-.encoding-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--canvas); padding: 4px; border-radius: 99px }
-.encoding-choices label { position: relative; justify-content: center; padding: .52rem .2rem; border: 0; background: transparent; border-radius: 99px; color: #bec2cf }
+.encoding-options { container-type: inline-size }
+.encoding-choices { display: grid; grid-template-columns: repeat(3, 1fr) 2fr; background: var(--canvas); padding: 4px; border-radius: 12px }
+@container (max-width: 36rem) {
+  .encoding-choices { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+.encoding-choices label { position: relative; justify-content: center; text-align: center; padding: .52rem .2rem; border: 0; background: transparent; border-radius: 9px; color: #bec2cf }
 .encoding-choices label:hover { color: white; background: var(--line) }
 .encoding-choices label:has(:checked) { background: #245dbc; box-shadow: inset 0 0 0 1px var(--blue) }
 .encoding-choices label:has(:focus-visible) { outline: 2px solid #93baff; outline-offset: 2px }

@@ -46,6 +46,27 @@ it('renders P2P readiness, NAT, peers and the local management controls', () => 
   ] as const) expect(renderToStaticMarkup(<P2pSettings {...props} status={{ ...status, ...change }}/>)).toContain(label)
 })
 
+it('renders KCP and optional HTTPS DERP settings with copyable relay commands using only the room name', () => {
+  const secret = 'b'.repeat(64)
+  const fixture = { ...status, networkSecret: secret }
+  const render = (change: Partial<P2pStatus>) => renderToStaticMarkup(
+    <P2pSettings status={{ ...fixture, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
+  const html = render({})
+  expect(html).toContain('TCP 弱网 KCP 加速')
+  expect(html).toMatch(/<input[^>]*name="kcpProxy"[^>]*checked=""/)
+  expect(html).toContain('DERP Map (HTTPS)')
+  expect(html).toContain('name="derpMapUrl"')
+  const custom = render({ kcpProxy: false, derpMapUrl: 'https://relay.net/map' })
+  expect(custom).not.toMatch(/<input[^>]*name="kcpProxy"[^>]*checked=""/)
+  expect(custom).toContain('value="https://relay.net/map"')
+  for (const label of ['1 分钟自建国内低延迟专属中继', 'docker run', 'easytier/easytier:', './easytier-core',
+    '复制 Docker 命令', '复制 Linux 单文件 命令']) expect(html).toContain(label)
+  expect(html.split('--relay-network-whitelist ' + status.networkName)).toHaveLength(3)
+  expect(html).not.toContain(secret)
+  expect(html).not.toMatch(/networkSecret|--network-secret/)
+  expect(render({ networkName: 'bad; command' })).not.toContain('docker run')
+})
+
 it('warns about TUN interference only when detected, with or without an adapter name', () => {
   const render = (change: Partial<P2pStatus>) => renderToStaticMarkup(
     <P2pSettings status={{ ...status, ...change }} busy={false} save={() => {}} rotate={() => {}}/>)
@@ -135,6 +156,23 @@ it('renders ordered LAN, VPN and remote destinations with the preset ports and H
   expect(markup).toMatch(/<details><summary>[^<]*DDNS<\/summary><form[^>]*>.*name="remoteHost".*<\/form><\/details>/)
 })
 
+it('distinguishes detected IPv6 from paired publication and points to the Apollo dual-stack setting', () => {
+  const address = '240e::a'
+  const render = (enabled: boolean, publish: boolean) => renderToStaticMarkup(<RemoteSettings busy={false} save={() => {}}
+    status={{ config: { enabled: false, remoteHost: '', remoteCompanionPort: 19528, remoteApolloPort: 47989,
+      remoteScheme: 'https', updateFeedUrl: '', ipv6DirectEnabled: publish }, tlsPort: 19528, endpoints: [],
+      requiredPorts: [], apolloIpv6Enabled: enabled, ipv6Addresses: [address], ipv6Endpoints: enabled && publish ?
+        [{ address, companionPort: 19528, apolloPort: 47989, scheme: 'https', kind: 'ipv6' }] : [] }}/>)
+  const pending = render(false, true)
+  for (const label of ['原生公网 IPv6 直连地址', address, 'Apollo IPv6 双栈未启用', '「环境体检」', '未发布',
+    '在已配对同步中发布本机公网 IPv6 直连']) expect(pending).toContain(label)
+  expect(pending).toMatch(/<input[^>]*name="ipv6DirectEnabled"[^>]*checked=""/)
+  expect(render(true, true)).toContain('Apollo IPv6 双栈已启用')
+  expect(render(true, true)).toContain('已发布 · HTTPS 19528')
+  expect(render(true, false)).not.toContain('已发布')
+  expect(render(true, false)).not.toMatch(/<input[^>]*name="ipv6DirectEnabled"[^>]*checked=""/)
+})
+
 it('renders installed APK details, edits, a refresh action and an unavailable state', () => {
   const manifest = { available: true, versionName: '20.3.0', versionCode: 58, sha256: 'a'.repeat(64),
     sizeBytes: 2 * 1048576, source: 'hosted' as const, releaseNotes: '修复远程连接', externalFeedUrl: 'https://example.net/ota.json' }
@@ -218,7 +256,7 @@ it('renders scaled sticks, DPAD, macros, touch area and buttons and separates cu
 })
 
 it('renders unified managed engine status, one-click bootstrap, desktop shortcut action and sync feedback', () => {
-  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '20.8.0', hostName: 'PC' } }
+  const baseHub: Hub = { games: [], devices: [], layouts: [], presets: [], health: { version: '20.9.0', hostName: 'PC' } }
   const makePage = (apollo: Hub['apollo']): Page => ({
     hub: { ...baseHub, apollo },
     reload: async () => {},
@@ -247,6 +285,9 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
     expect(html.includes('同开同关')).toBe(runtimeMode === 'managed_child')
   }
   expect(managedHtml).toContain('重载引擎')
+  expect(managedHtml.match(/name="encoding-profile"/g)).toHaveLength(4)
+  for (const label of ['value="wan_stable"', '跨网稳连（防突发高容错）', 'Apollo 跨网网络能力',
+    'IPv6 原生双栈', 'UPnP 自动端口映射', 'name="ipv6Enabled"', 'name="upnpEnabled"']) expect(managedHtml).toContain(label)
   for (const label of ['NVENC 低延迟编码预设', '极速竞技', '均衡 2K144', '超清画质', '免 UAC 开机自启',
     'setup-autostart.ps1', '复制安装命令', '复制查询命令', '复制卸载命令']) expect(managedHtml).toContain(label)
   expect(managedHtml).toContain('独享虚拟屏 · 串流时自动熄灭电脑屏')
@@ -269,7 +310,7 @@ it('renders unified managed engine status, one-click bootstrap, desktop shortcut
 
   const aboutHtml = renderToStaticMarkup(<About {...makePage({ credentialsConfigured: true, configDir: 'E:\\Apollo\\config' })}/>)
   expect(aboutHtml).toContain('生成桌面快捷方式')
-  expect(aboutHtml).toContain('v20.8.0')
+  expect(aboutHtml).toContain('v20.9.0')
   expect(aboutHtml).toContain('检查桌面端更新')
 
   expect(syncApolloMessage({ changed: true, managed: 1, reloaded: true })).toContain('自动重载引擎，手机端立即可玩')

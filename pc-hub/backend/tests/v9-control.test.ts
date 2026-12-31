@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { encodingProfiles, readEncodingProfile } from '../src/apollo/encoding.js'
+import { encodingProfiles, readApolloNetworkMode, readEncodingProfile } from '../src/apollo/encoding.js'
 import { ManagedEngineSupervisor } from '../src/apollo/supervisor.js'
 import { powershell, scripts } from '../src/core.js'
 import { Games } from '../src/games/index.js'
@@ -11,7 +11,33 @@ import { base, fixture, pair, remoteAddress, temp } from './fixture.js'
 
 afterEach(() => vi.useRealTimers())
 
-it('applies all three NVENC presets atomically to disposable configs and keeps unrelated lines', async () => {
+it('recognizes legacy LAN configs, but requires all WAN anti-burst settings together', () => {
+  const dir = temp()
+  const file = join(dir, 'sunshine.conf')
+  const common = 'encoder = nvenc\nhevc_mode = 3\nmin_threads = 2\n'
+  const presets = [
+    ['ultra_low_latency', '1', 'disabled', 'disabled'],
+    ['balanced_2k144', '2', 'quarter_res', 'disabled'],
+    ['cinema_hq', '4', 'quarter_res', 'enabled'],
+  ] as const
+  for (const [profile, preset, passes, aq] of presets) {
+    const base = common + 'nvenc_preset = ' + preset + '\nnvenc_twopass = ' + passes + '\nnvenc_spatial_aq = ' + aq + '\n'
+    for (const extra of ['', 'nvenc_vbv_increase = 0\n', 'nvenc_intra_refresh = disabled\n']) {
+      writeFileSync(file, base + 'fec_percentage = 20\n' + extra)
+      expect(readEncodingProfile(dir)).toBe(profile)
+    }
+    for (const extra of ['fec_percentage = 20\nnvenc_vbv_increase = 5', 'fec_percentage = 20\nnvenc_intra_refresh = enabled',
+      'fec_percentage = 30\nnvenc_intra_refresh = enabled', 'fec_percentage = 30\nnvenc_vbv_increase = 0',
+      'fec_percentage = 20\nnvenc_vbv_increase = 0\nnvenc_vbv_increase = 0']) {
+      writeFileSync(file, base + extra)
+      expect(readEncodingProfile(dir)).toBeNull()
+    }
+    writeFileSync(file, base + 'fec_percentage = 30\nnvenc_vbv_increase = 0\nnvenc_intra_refresh = enabled\n')
+    expect(readEncodingProfile(dir)).toBe(profile === 'balanced_2k144' ? 'wan_stable' : null)
+  }
+})
+
+it('applies all four NVENC presets atomically to disposable configs and keeps unrelated lines', async () => {
   const dir = temp()
   const conf = join(dir, 'sunshine.conf')
   const state = join(dir, 'sunshine_state.json')
@@ -19,7 +45,7 @@ it('applies all three NVENC presets atomically to disposable configs and keeps u
   writeFileSync(conf, '\uFEFF' + other + 'Encoder = software\nencoder = nvenc\nmin_threads = 1\n')
   writeFileSync(state, 'fixture pairings')
   expect(readEncodingProfile(dir)).toBeNull()
-  for (const profile of encodingProfiles) {
+  for (const profile of [...encodingProfiles, 'balanced_2k144']) {
     const before = readFileSync(conf)
     const select = async () => JSON.parse(await powershell('windows-bridge.ps1',
       { GC_APOLLO_CONFIG_DIR: dir, GC_ENCODING_PROFILE: profile }, ['set-encoding-profile']))
@@ -28,12 +54,86 @@ it('applies all three NVENC presets atomically to disposable configs and keeps u
     expect(readFileSync(applied.backup)).toEqual(before)
     expect(readFileSync(conf, 'utf8').startsWith('\uFEFF' + other)).toBe(true)
     expect(readEncodingProfile(dir)).toBe(profile)
+    const appliedText = readFileSync(conf, 'utf8')
+    expect(appliedText).toContain('nvenc_vbv_increase = 0\n')
+    expect(appliedText).toContain('nvenc_intra_refresh = ' + (profile === 'wan_stable' ? 'enabled' : 'disabled') + '\n')
+    expect(appliedText).toContain('fec_percentage = ' + (profile === 'wan_stable' ? '30' : '20') + '\n')
     expect(await select()).toEqual({ changed: false, backup: null })
   }
   expect(readFileSync(state, 'utf8')).toBe('fixture pairings')
   await expect(powershell('windows-bridge.ps1', { GC_APOLLO_CONFIG_DIR: dir, GC_ENCODING_PROFILE: 'invalid' },
     ['set-encoding-profile'])).rejects.toThrow()
-}, 25000)
+}, 35000)
+
+it('reads network mode conservatively for missing, commented, duplicate or unknown values', () => {
+  const dir = temp()
+  const off = { ipv6Enabled: false, upnpEnabled: false }
+  expect(readApolloNetworkMode(dir)).toEqual(off)
+  const conf = join(dir, 'sunshine.conf')
+  writeFileSync(conf, '# address_family = both\nupnp = true\n')
+  expect(readApolloNetworkMode(dir)).toEqual(off)
+  writeFileSync(conf, '\uFEFF Address_Family = both # dual stack\r\nUPNP = enabled\r\n')
+  expect(readApolloNetworkMode(dir)).toEqual({ ipv6Enabled: true, upnpEnabled: true })
+  writeFileSync(conf, 'address_family = both\naddress_family = ipv4\nupnp = enabled\nupnp = enabled\n')
+  expect(readApolloNetworkMode(dir)).toEqual(off)
+})
+
+it('rejects network mode changes outside the desktop and validates strict partial bodies before writing', async () => {
+  const runner = vi.fn<typeof powershell>().mockRejectedValue(Error('private detail'))
+  const { app } = fixture({ encodingRunner: runner })
+  const url = base + '/apollo/network-mode'
+  const headers = await pair(app)
+  const request = { method: 'POST' as const, url, payload: { ipv6Enabled: true } }
+  expect((await app.inject({ url, remoteAddress, headers })).statusCode).toBe(403)
+  expect((await app.inject({ ...request, remoteAddress, headers })).statusCode).toBe(403)
+  for (const payload of [{}, { ipv6Enabled: 'true' }, { upnpEnabled: 1 }, { upnpEnabled: null }, { extra: 1 },
+    { ipv6Enabled: true, address_family: 'both' }]) {
+    expect((await app.inject({ ...request, payload })).statusCode).toBe(400)
+  }
+  expect((await app.inject({ ...request, url: url + '?x=1' })).statusCode).toBe(400)
+  expect(runner).not.toHaveBeenCalled()
+  const failure = await app.inject(request)
+  expect(failure.statusCode).toBe(502)
+  expect(failure.json()).toEqual({ error: 'network_mode_failed' })
+})
+
+it('patches only requested Apollo keys via the bridge, backs up originals and reloads only after changes', async () => {
+  const supervisor = new ManagedEngineSupervisor({
+    managedEngine: false, binaryPath: () => 'mock-engine.exe', confPath: '', isServiceRunning: async () => false,
+    probe: async () => true, externalRestart: async () => true, bootstrap: async () => {},
+  })
+  await supervisor.start()
+  const reload = vi.spyOn(supervisor, 'reload')
+  const { app, cfg } = fixture({ supervisor })
+  const url = base + '/apollo/network-mode'
+  const conf = join(cfg.apolloDir, 'sunshine.conf')
+  const other = '\uFEFF# link\nencoder = software\n\n system_tray = enabled\n'
+  const before = other + 'upnp = enabled # preserved\naddress_family = ipv4\n'
+  writeFileSync(conf, before)
+  expect((await app.inject(url)).json()).toEqual({ ipv6Enabled: false, upnpEnabled: true })
+  const post = async (payload: object) => (await app.inject({ method: 'POST', url, payload })).json()
+  expect(await post({ ipv6Enabled: true })).toEqual({ ipv6Enabled: true, upnpEnabled: true, changed: true, reloaded: true })
+  expect(readFileSync(conf, 'utf8')).toBe(other + 'upnp = enabled # preserved\naddress_family = both\n')
+  expect(await post({ ipv6Enabled: true })).toMatchObject({ changed: false, reloaded: false })
+  expect(reload).toHaveBeenCalledTimes(1)
+  const backups = readdirSync(cfg.apolloDir).filter(name => name.endsWith('.bak'))
+  expect(backups).toHaveLength(1)
+  expect(readFileSync(join(cfg.apolloDir, backups[0]!), 'utf8')).toBe(before)
+  reload.mockRejectedValueOnce(Error('unavailable'))
+  expect(await post({ upnpEnabled: false })).toEqual({ ipv6Enabled: true, upnpEnabled: false, changed: true, reloaded: false })
+  expect(await post({ ipv6Enabled: false, upnpEnabled: true })).toEqual({
+    ipv6Enabled: false, upnpEnabled: true, changed: true, reloaded: true,
+  })
+  expect(readFileSync(conf, 'utf8')).toBe(other + 'address_family = ipv4\nupnp = enabled\n')
+  expect(reload).toHaveBeenCalledTimes(3)
+  for (const env of [{ GC_ADDRESS_FAMILY: '', GC_UPNP: '' }, { GC_ADDRESS_FAMILY: 'ipv6', GC_UPNP: 'enabled' },
+    { GC_ADDRESS_FAMILY: 'ipv4', GC_UPNP: 'yes' }]) {
+    await expect(powershell('windows-bridge.ps1', { GC_APOLLO_CONFIG_DIR: cfg.apolloDir, ...env },
+      ['set-network-mode'])).rejects.toThrow()
+  }
+  expect(readFileSync(conf, 'utf8')).toBe(other + 'address_family = ipv4\nupnp = enabled\n')
+  expect(readdirSync(cfg.apolloDir).some(name => name.endsWith('.tmp'))).toBe(false)
+}, 30000)
 
 it('authorizes encoding changes locally, validates input, and reloads only after a change', async () => {
   const runner = vi.fn<typeof powershell>().mockResolvedValueOnce('{"changed":true}').mockResolvedValueOnce('{"changed":false}')
@@ -59,7 +159,7 @@ it('authorizes encoding changes locally, validates input, and reloads only after
   expect(restart).toHaveBeenCalledWith(true)
 })
 
-it('serializes simultaneous PowerShell profile and display patches to the same disposable file', async () => {
+it('serializes simultaneous PowerShell network, profile and display patches to the same disposable file', async () => {
   const dir = temp()
   const conf = join(dir, 'sunshine.conf')
   writeFileSync(conf, 'port = 47989\ndd_configuration_option = ensure_primary\n')
@@ -67,8 +167,10 @@ it('serializes simultaneous PowerShell profile and display patches to the same d
   await Promise.all([
     powershell('windows-bridge.ps1', { ...baseEnv, GC_ENCODING_PROFILE: 'ultra_low_latency' }, ['set-encoding-profile']),
     powershell('windows-bridge.ps1', { ...baseEnv, GC_DISPLAY_MODE: 'virtual_only' }, ['set-display-mode']),
+    powershell('windows-bridge.ps1', { ...baseEnv, GC_ADDRESS_FAMILY: 'both', GC_UPNP: 'disabled' }, ['set-network-mode']),
   ])
   expect(readEncodingProfile(dir)).toBe('ultra_low_latency')
+  expect(readApolloNetworkMode(dir)).toEqual({ ipv6Enabled: true, upnpEnabled: false })
   expect(readFileSync(conf, 'utf8')).toMatch(/dd_configuration_option = ensure_only_display/)
   expect(readFileSync(conf, 'utf8')).toContain('port = 47989')
 }, 15000)

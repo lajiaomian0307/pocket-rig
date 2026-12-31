@@ -3,8 +3,9 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ajv, schema } from '../src/core.js'
 import { SlidingWindow } from '../src/middleware/auth.js'
-import { detectEndpoints, validHttpsFeed, validRemoteHost } from '../src/network/remote.js'
-import { base, device, fixture, pair, remoteAddress, session } from './fixture.js'
+import { config } from '../src/config/index.js'
+import { detectEndpoints, detectGlobalIpv6Addresses, RemoteNetwork, validHttpsFeed, validRemoteHost } from '../src/network/remote.js'
+import { base, device, fixture, pair, remoteAddress, session, temp } from './fixture.js'
 
 const row = (address: string, internal = false, family = 'IPv4') => ({ address, internal, family })
 const interfaces = {
@@ -22,6 +23,66 @@ const remoteUrl = base + '/network/remote'
 const endpointsUrl = base + '/network/endpoints'
 
 describe('remote endpoints', () => {
+  const v6 = (address: string) => row(address, false, 'IPv6')
+  const dual = () => ({ Ethernet: [row('192.168.2.9'), v6('240E::A')] })
+  const tlsConfig = () => ({ ...config({ NODE_ENV: 'test' }), dataDir: temp(), apolloDir: temp(), tlsPort: 19528 })
+
+  it('limits global IPv6 to four unique lowercase addresses on physical interfaces', () => {
+    expect(detectGlobalIpv6Addresses({
+      inactive: undefined, Tailscale: [v6('2600::1')], ChatGPTSplit: [v6('2600::2')], Docker: [v6('2600::3')],
+      Ethernet: [v6('::1'), v6('fe80::1'), v6('fd01::2'), v6('ff02::1'), v6('4000::1'), v6('2BAD::x'),
+        row('2001::1', true, 'IPv6'), row('2001::2'), v6('240E::A'), v6('240e::a')],
+      WiFi: [v6('240E::A'), v6('3fff::B'), v6('2001::3'), v6('2001::4'), v6('2001::5')],
+    })).toEqual(['240e::a', '3fff::b', '2001::3', '2001::4'])
+  })
+
+  it('gates direct addresses on publishing, Apollo dual stack, wildcard bind, TLS port and pin', () => {
+    const cfg = tlsConfig()
+    const network = new RemoteNetwork(cfg, dual, 'pin')
+    const direct = [{ address: '240e::a', companionPort: 19528, apolloPort: 47989, scheme: 'https', kind: 'ipv6' }]
+    writeFileSync(join(cfg.dataDir, 'remote-network.json'), '{"enabled":false}')
+    expect(network.read().ipv6DirectEnabled).toBe(true)
+    expect(network.ipv6Endpoints()).toEqual([])
+    expect(network.ipv6Endpoints(undefined, true)).toEqual(direct)
+    expect(new RemoteNetwork({ ...cfg, host: '::' }, dual, 'pin').ipv6Endpoints(undefined, true)).toEqual(direct)
+    for (const other of [new RemoteNetwork(cfg, dual), new RemoteNetwork({ ...cfg, tlsPort: 0 }, dual, 'pin'),
+      new RemoteNetwork({ ...cfg, host: '127.0.0.1' }, dual, 'pin')]) {
+      expect(other.ipv6Endpoints(undefined, true)).toEqual([])
+    }
+    network.save({ ipv6DirectEnabled: false })
+    expect(network.ipv6Endpoints(undefined, true)).toEqual([])
+    expect(() => network.save({ ipv6DirectEnabled: 1 })).toThrow('invalid_remote_config')
+  })
+
+  it('publishes IPv6 separately on paired sync without extending the v20.8 QR, claim or legacy endpoints', async () => {
+    const cfg = tlsConfig()
+    const { app } = fixture({ cfg, networkInterfaces: dual })
+    const initial = (await app.inject(remoteUrl)).json()
+    expect(initial).toMatchObject({ ipv6Addresses: ['240e::a'], ipv6Endpoints: [], apolloIpv6Enabled: false,
+      apolloUpnpEnabled: false })
+    writeFileSync(join(cfg.apolloDir, 'sunshine.conf'), 'address_family = both\nupnp = enabled\n')
+    const { qr } = await session(app)
+    expect(ajv.compile(schema('pair-qr'))(qr)).toBe(true)
+    expect(qr).not.toHaveProperty('ipv6Endpoints')
+    expect(qr.endpoints).toEqual(initial.endpoints)
+    expect(qr.endpoints.map((e: { kind: string }) => e.kind)).toEqual(['lan'])
+    const claim = (await app.inject({ method: 'POST', url: base + '/pair/claim', remoteAddress,
+      payload: { ...device, pairToken: qr.pairToken } })).json()
+    expect(claim.hostInfo.endpoints).toEqual(qr.endpoints)
+    expect(claim.hostInfo).not.toHaveProperty('ipv6Endpoints')
+    const headers = { authorization: 'Bearer ' + claim.deviceToken }
+    const sync = async () => (await app.inject({ url: endpointsUrl, remoteAddress, headers })).json()
+    const status = (await app.inject(remoteUrl)).json()
+    expect(status).toMatchObject({ apolloIpv6Enabled: true, apolloUpnpEnabled: true,
+      ipv6Endpoints: [{ address: '240e::a', scheme: 'https', kind: 'ipv6', companionPort: cfg.tlsPort, apolloPort: 47989 }] })
+    expect(await sync()).toMatchObject({ endpoints: qr.endpoints, hostId: qr.hostId, tlsCertSha256: qr.tlsCertSha256,
+      ipv6Endpoints: status.ipv6Endpoints })
+    expect((await app.inject({ url: endpointsUrl, remoteAddress })).statusCode).toBe(401)
+    const saved = await app.inject({ method: 'PUT', url: remoteUrl, payload: { ...initial.config, ipv6DirectEnabled: false } })
+    expect(saved.json()).toMatchObject({ ipv6Endpoints: [], ipv6Addresses: ['240e::a'] })
+    expect(await sync()).toMatchObject({ ipv6Endpoints: [], endpoints: qr.endpoints })
+  })
+
   it('classifies RFC1918, CGNAT, and the named adapters in LAN-first order', () => {
     expect(detectEndpoints(interfaces, 12345).map(e => [e.kind, e.address, e.companionPort])).toEqual([
       ['lan', '192.168.2.9', 12345], ['lan', '172.16.0.1', 12345],
@@ -54,7 +115,7 @@ describe('remote endpoints', () => {
     const headers = await pair(app)
     const initial = (await app.inject(remoteUrl)).json()
     expect(initial.config).toEqual({
-      enabled: true, remoteHost: '', remoteCompanionPort: 19528,
+      enabled: true, ipv6DirectEnabled: true, remoteHost: '', remoteCompanionPort: 19528,
       remoteApolloPort: 47989, remoteScheme: 'https', updateFeedUrl: '',
     })
     expect(initial.requiredPorts).toEqual([

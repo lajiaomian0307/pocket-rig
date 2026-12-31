@@ -18,7 +18,7 @@ import {
   sanitizeApolloStateDevices,
 } from './apollo/isolation.js'
 import { ManagedEngineSupervisor } from './apollo/supervisor.js'
-import { encodingProfiles, readEncodingProfile, type EncodingProfile } from './apollo/encoding.js'
+import { encodingProfiles, readApolloNetworkMode, readEncodingProfile, type EncodingProfile } from './apollo/encoding.js'
 import { config, type Config } from './config/index.js'
 import { ajv, ApiError, powershell } from './core.js'
 import { installUI } from './ui.js'
@@ -100,6 +100,9 @@ const isBatch = ajv.compile<{ paths: string[]; syncApollo?: boolean }>(object({
   paths: { type: 'array', minItems: 1, maxItems: 300, uniqueItems: true, items: path }, syncApollo: bool,
 }, ['paths']))
 const isEncoding = ajv.compile<{ profile: EncodingProfile }>(object({ profile: { enum: encodingProfiles } }))
+const isNetworkMode = ajv.compile<Partial<ReturnType<typeof readApolloNetworkMode>>>({
+  ...object({ ipv6Enabled: bool, upnpEnabled: bool }, []), minProperties: 1,
+})
 const isCredentials = ajv.compile<{ username: string; password: string }>(
   object({ username: text, password: { type: 'string', minLength: 1, maxLength: 4096 } }))
 const isEdit = ajv.compile<Edit>({
@@ -141,19 +144,37 @@ export function buildApp(deps: Dependencies = {}) {
     p2pStarting = true
     void p2p.start().catch(() => undefined)
   }
+  let ipv4Fallback = false
   async function listenTls() {
     if (!https) return
     await app.ready()
-    await new Promise<void>((resolve, reject) => {
-      https.once('error', reject)
-      https.listen(cfg.tlsPort, cfg.host, () => {
-        https.off('error', reject)
+    const bind = (dualStack: boolean) => new Promise<void>((resolve, reject) => {
+      const failed = (error: unknown) => {
+        https.off('listening', ready)
+        https.off('error', failed)
+        reject(error)
+      }
+      const ready = () => {
+        https.off('error', failed)
         resolve()
-      })
+      }
+      https.once('error', failed).once('listening', ready)
+      try {
+        if (dualStack) https.listen({ port: cfg.tlsPort, host: '::', ipv6Only: false })
+        else https.listen(cfg.tlsPort, cfg.host)
+      } catch (error) { failed(error) }
     })
+    const dualStack = cfg.host === '0.0.0.0'
+    try { await bind(dualStack) }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (!dualStack || !code || !['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL'].includes(code)) throw error
+      ipv4Fallback = true
+      await bind(false)
+    }
     startP2p()
   }
-  const remote = new RemoteNetwork(cfg, interfaces, tls?.sha256)
+  const remote = new RemoteNetwork(cfg, interfaces, tls?.sha256, () => !ipv4Fallback)
   const p2p: P2pService = deps.p2p ?? new P2pNetwork({
     dataDir: cfg.dataDir, hostId: (): string => pairing.hostId, httpPort: cfg.port, tlsPort: cfg.tlsPort,
     ...(tls && { tlsCertSha256: tls.sha256 }), ...(interfaces && { interfaces }), ips,
@@ -257,7 +278,12 @@ export function buildApp(deps: Dependencies = {}) {
     },
   })
   const canReload = () => cfg.managedEngine || existsSync(credentialFile)
-  let encodingUpdate: Promise<unknown> = Promise.resolve()
+  let configUpdate: Promise<unknown> = Promise.resolve()
+  function updateApollo<T>(action: () => Promise<T>) {
+    const update = configUpdate.then(action)
+    configUpdate = update.catch(() => undefined)
+    return update
+  }
   let verifiedState: boolean | undefined
 
   app.setErrorHandler((err, _req, reply) => {
@@ -320,6 +346,7 @@ export function buildApp(deps: Dependencies = {}) {
     })
     api.get('/network/endpoints', shared, async req => ({
       hostId: pairing.hostId, hostName: cfg.hostName, endpoints: remote.endpoints(), ...remote.tlsInfo,
+      ipv6Endpoints: remote.ipv6Endpoints(undefined, readApolloNetworkMode(cfg.apolloDir).ipv6Enabled),
       ...(pairing.authorized(req.headers.authorization) && { p2p: p2p.descriptor() }),
     }))
     api.get('/app/update/manifest', shared, async () => updates.manifest())
@@ -453,12 +480,32 @@ export function buildApp(deps: Dependencies = {}) {
       }
     })
     api.get('/apollo/display-mode', local, async () => ({ ...displayMode(), ...display.watchdogStatus }))
+    api.get('/apollo/network-mode', local, async () => readApolloNetworkMode(cfg.apolloDir))
+    api.post('/apollo/network-mode', local, async req => {
+      assertNoParams(undefined, req.query)
+      if (!isNetworkMode(req.body)) throw new ApiError(400, 'invalid_network_mode')
+      const { ipv6Enabled, upnpEnabled } = req.body
+      return updateApollo(async () => {
+        let changed: boolean
+        try {
+          const raw = await (deps.encodingRunner ?? powershell)('windows-bridge.ps1', {
+            GC_APOLLO_CONFIG_DIR: cfg.apolloDir,
+            GC_ADDRESS_FAMILY: ipv6Enabled === undefined ? '' : ipv6Enabled ? 'both' : 'ipv4',
+            GC_UPNP: upnpEnabled === undefined ? '' : upnpEnabled ? 'enabled' : 'disabled',
+          }, ['set-network-mode'])
+          changed = JSON.parse(raw).changed === true
+        } catch { throw new ApiError(502, 'network_mode_failed') }
+        const reloaded = changed && await supervisor.reload().catch(() => false)
+        if (changed) doctor.invalidate?.()
+        return { ...readApolloNetworkMode(cfg.apolloDir), changed, reloaded }
+      })
+    })
     api.get('/apollo/encoding-profile', local, async () => ({ profile: readEncodingProfile(cfg.apolloDir) }))
     api.post('/apollo/encoding-profile', local, async req => {
       assertNoParams(undefined, req.query)
       if (!isEncoding(req.body)) throw new ApiError(400, 'invalid_encoding_profile')
       const { profile } = req.body
-      const update = encodingUpdate.then(async () => {
+      return updateApollo(async () => {
         let changed: boolean
         try {
           const raw = await (deps.encodingRunner ?? powershell)('windows-bridge.ps1',
@@ -466,11 +513,9 @@ export function buildApp(deps: Dependencies = {}) {
           changed = JSON.parse(raw).changed === true
         } catch { throw new ApiError(502, 'encoding_profile_failed') }
         if (changed) telemetry.invalidate()
-        const reloaded = changed && await supervisor.restart(true).catch(() => false)
+        const reloaded = changed && await supervisor.reload().catch(() => false)
         return { profile, changed, reloaded }
       })
-      encodingUpdate = update.catch(() => undefined)
-      return update
     })
     api.get('/display/topology', shared, async () => display.read())
     api.post('/display/restore', local, async req => {

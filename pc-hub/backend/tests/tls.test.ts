@@ -1,10 +1,10 @@
 import { createHash, X509Certificate } from 'node:crypto'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
-import { request } from 'node:https'
+import { request, Server } from 'node:https'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import type { TLSSocket } from 'node:tls'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { config } from '../src/config/index.js'
 import { loadOrCreateTlsIdentity } from '../src/network/tls.js'
 import { base, device, fixture, temp } from './fixture.js'
@@ -50,6 +50,46 @@ it('fails on a mismatched persisted key without rotating the published certifica
   expect(() => loadOrCreateTlsIdentity(dir)).toThrow('Invalid persisted TLS identity')
   expect(readFileSync(join(dir, 'tls/cert.pem'), 'utf8')).toBe(identity.certPem)
 })
+
+it.each(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL'])('retries HTTPS on IPv4 only after %s and suppresses IPv6 publication', async code => {
+  const cfg = { ...config({ NODE_ENV: 'test' }), dataDir: temp(), apolloDir: temp(), tlsPort: 19528 }
+  writeFileSync(join(cfg.apolloDir, 'sunshine.conf'), 'address_family = both\n')
+  const { app } = fixture({ cfg, networkInterfaces: () => ({
+    Ethernet: [{ address: '240e::1', family: 'IPv6', internal: false }],
+  }) })
+  const listen = vi.spyOn(Server.prototype, 'listen')
+    .mockImplementationOnce(function (this: Server) {
+      const error = Object.assign(Error(code), { code })
+      if (code === 'EINVAL') throw error
+      queueMicrotask(() => this.emit('error', error))
+      return this
+    })
+    .mockImplementationOnce(function (this: Server) {
+      queueMicrotask(() => this.emit('listening'))
+      return this
+    })
+  try {
+    await app.listenTls()
+    expect(listen.mock.calls).toEqual([[{ port: cfg.tlsPort, host: '::', ipv6Only: false }], [cfg.tlsPort, cfg.host]])
+    expect((await app.inject(base + '/network/remote')).json()).toMatchObject({ ipv6Addresses: ['240e::1'], ipv6Endpoints: [] })
+    expect((await app.inject(base + '/network/endpoints')).json().ipv6Endpoints).toEqual([])
+  } finally { listen.mockRestore() }
+})
+
+it.each([['0.0.0.0', 'EADDRINUSE'], ['127.0.0.1', 'EADDRNOTAVAIL'], ['::', 'EAFNOSUPPORT']])(
+  'does not widen explicit host %s or mask a bind failure %s', async (host, code) => {
+    const cfg = { ...config({ NODE_ENV: 'test' }), dataDir: temp(), apolloDir: temp(), host, tlsPort: 19528 }
+    const { app } = fixture({ cfg })
+    const listen = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+      queueMicrotask(() => this.emit('error', Object.assign(Error(code), { code })))
+      return this
+    })
+    try {
+      await expect(app.listenTls()).rejects.toMatchObject({ code })
+      expect(listen).toHaveBeenCalledTimes(1)
+      if (host !== '0.0.0.0') expect(listen).toHaveBeenCalledWith(cfg.tlsPort, host)
+    } finally { listen.mockRestore() }
+  })
 
 it('shares a live pair session and device across HTTP and HTTPS, presenting the QR fingerprint', async () => {
   const probe = createServer()
@@ -97,6 +137,8 @@ it('shares a live pair session and device across HTTP and HTTPS, presenting the 
   expect((await httpsJson('/devices', undefined, 'public.example.net')).status).toBe(403)
   expect((await httpsJson('/devices')).status).toBe(403)
   expect((await httpsJson('/network/p2p')).status).toBe(403)
+  expect((await httpsJson('/apollo/network-mode')).status).toBe(403)
+  expect((await httpsJson('/apollo/network-mode', { ipv6Enabled: true })).status).toBe(403)
   expect((await (await fetch(http + base + '/devices')).json())[0]).toMatchObject(device)
   await expect(fetch(`https://127.0.0.1:${tlsPort}${base}/health`)).rejects.toThrow()
   await app.close()

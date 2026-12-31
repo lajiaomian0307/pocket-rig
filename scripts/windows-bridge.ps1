@@ -1,5 +1,5 @@
 ﻿# Internal bridge. Arguments supplied by games and pairing travel via env, never -Command.
-param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','scan-shortcuts','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','set-encoding-profile','close-game','display-topology','ensure-extended-display','restore-physical-primary','restore-single-physical','relocate-game-to-virtual')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('service-running','is-elevated','hide-tray','shortcut','scan-shortcuts','icon','credential','save-credential','game-status','focus-game','apply-nvenc','set-display-mode','set-encoding-profile','set-network-mode','close-game','display-topology','ensure-extended-display','restore-physical-primary','restore-single-physical','relocate-game-to-virtual')][string]$Operation)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 function Import-DisplayBridge {
@@ -118,7 +118,7 @@ switch ($Operation) {
         try { [Text.Encoding]::UTF8.GetString($bytes) }
         finally { [Array]::Clear($bytes,0,$bytes.Length) }
     }
-    { $_ -in 'hide-tray','apply-nvenc','set-display-mode','set-encoding-profile' } {
+    { $_ -in 'hide-tray','apply-nvenc','set-display-mode','set-encoding-profile','set-network-mode' } {
         $cfgDir = $env:GC_APOLLO_CONFIG_DIR
         if (!$cfgDir -or $cfgDir -notmatch '^[a-zA-Z]:[\\/]' -or $cfgDir -match '[\x00-\x1f"<>|*]') {
             throw 'Invalid Apollo config directory.'
@@ -135,9 +135,24 @@ switch ($Operation) {
             break
         }
         if ($Operation -eq 'set-encoding-profile') {
-            if ($env:GC_ENCODING_PROFILE -cnotin 'ultra_low_latency','balanced_2k144','cinema_hq') { throw 'Invalid encoding profile.' }
+            if ($env:GC_ENCODING_PROFILE -cnotin 'ultra_low_latency','balanced_2k144','cinema_hq','wan_stable') { throw 'Invalid encoding profile.' }
             . "$PSScriptRoot\windows-common.ps1"
             Update-ApolloNvencConfig -ConfigDir ([IO.Path]::GetFullPath($cfgDir)) -EncodingProfile $env:GC_ENCODING_PROFILE | ConvertTo-Json -Compress
+            break
+        }
+        if ($Operation -eq 'set-network-mode') {
+            $network = @{}
+            if ($env:GC_ADDRESS_FAMILY) {
+                if ($env:GC_ADDRESS_FAMILY -cnotin 'ipv4','both') { throw 'Invalid address family.' }
+                $network.AddressFamily = $env:GC_ADDRESS_FAMILY
+            }
+            if ($env:GC_UPNP) {
+                if ($env:GC_UPNP -cnotin 'enabled','disabled') { throw 'Invalid UPnP setting.' }
+                $network.Upnp = $env:GC_UPNP
+            }
+            if (!$network.Count) { throw 'Missing network settings.' }
+            . "$PSScriptRoot\windows-common.ps1"
+            Update-ApolloNvencConfig -ConfigDir ([IO.Path]::GetFullPath($cfgDir)) @network | ConvertTo-Json -Compress
             break
         }
         $nv = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass = 'Display'" -ErrorAction SilentlyContinue |

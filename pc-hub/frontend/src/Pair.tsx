@@ -6,7 +6,7 @@ import {
 } from './api'
 import { Heading, Modal } from './ui'
 
-const endpointLabels = { lan: '局域网', vpn: 'VPN / 组网', remote: '远程' }
+const endpointLabels = { lan: '局域网', vpn: 'VPN / 组网', remote: '远程', ipv6: '原生 IPv6' }
 const apkSources = { hosted: '手动托管', release: 'Release 构建', debug: 'Debug 构建' }
 const qrPixelsPerModule = 8
 
@@ -18,9 +18,39 @@ const p2pErrors: Record<string, string> = {
   p2p_config_unavailable: '无法读取内置 P2P 设置。',
 }
 
+type P2pChange = Partial<Pick<P2pStatus, 'enabled' | 'relayPeers' | 'kcpProxy' | 'derpMapUrl'>>
 interface P2pSettingsProps {
   status?: P2pStatus; busy: boolean; unavailable?: boolean
-  save: (change: { enabled?: boolean; relayPeers?: string[] }) => void; rotate: () => void
+  save: (change: P2pChange) => void; rotate: () => void
+}
+
+function RelayHelper({ networkName }: { networkName: string }) {
+  const [message, setMessage] = useState('')
+  if (!/^pr-[a-f0-9]{16,32}$/.test(networkName)) return null
+  // Relay a foreign network by name. The server never joins the paired room.
+  const args = ' --no-tun --network-name relay-' + networkName +
+    ' --listeners udp://0.0.0.0:11010 tcp://0.0.0.0:11010 --relay-network-whitelist ' + networkName +
+    ' --enable-relay-foreign-network-kcp --rpc-portal 127.0.0.1:0'
+  const commands = [
+    ['Docker', 'docker run -d --name pocketrig-relay --restart unless-stopped -p 11010:11010/udp -p 11010:11010/tcp easytier/easytier:latest' + args],
+    ['Linux 单文件', './easytier-core' + args],
+  ] as const
+  return <details className="relay-helper">
+    <summary>1 分钟自建国内低延迟专属中继</summary>
+    <p>在国内云服务器放行 TCP 和 UDP 11010，任选一条命令。单文件方式需先解压 Linux 版 EasyTier。</p>
+    {commands.map(([label, command]) => <div key={label}>
+      <div className="setting-row">
+        <strong>{label}</strong>
+        <button type="button" className="compact" aria-label={'复制 ' + label + ' 命令'} onClick={async () => {
+          try { await navigator.clipboard.writeText(command); setMessage(label + ' 命令已复制。') }
+          catch { setMessage('请手动选中并复制命令。') }
+        }}><Copy/>复制命令</button>
+      </div>
+      <code>{command}</code>
+    </div>)}
+    {message && <small role="status">{message}</small>}
+    <p>将 udp://服务器公网地址:11010 和 tcp://服务器公网地址:11010 分行填入节点池，保存后生效。重置房间密钥后请更新中继命令。</p>
+  </details>
 }
 
 export function RelayChip({ row }: { row: P2pRelayState | RelayProbeResult }) {
@@ -64,7 +94,8 @@ function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status
     event.preventDefault()
     if (!disabled) {
       setProbe(undefined)
-      save({ relayPeers: peers })
+      const fields = new FormData(event.currentTarget)
+      save({ relayPeers: peers, kcpProxy: fields.has('kcpProxy'), derpMapUrl: String(fields.get('derpMapUrl') ?? '') })
     }
   }}>
     <ul className="relay-chips" aria-label={probe ? '测速结果' : '当前中继状态'}>
@@ -77,6 +108,14 @@ function RelayEditor({ status, busy, save, rotate }: P2pSettingsProps & { status
       <small>受限网络可用 WSS 443 穿墙，例如 wss://your-domain.com:443/easytier。UDP 测速使用同端口 TCP 估算。</small>
       {(peers.length > 4 || peers.some(peer => /^wss?:\/\/[^/]+\//.test(peer))) &&
         <small className="warn">Android v20.5.1 仅支持最多 4 个无路径节点。</small>}
+    </label>
+    <label className="remote-enable">TCP 弱网 KCP 加速
+      <input type="checkbox" role="switch" name="kcpProxy" defaultChecked={status.kcpProxy !== false} disabled={disabled}/>
+    </label>
+    <label>DERP Map (HTTPS)
+      <input name="derpMapUrl" type="url" defaultValue={status.derpMapUrl ?? ''} disabled={disabled}
+        maxLength={2048} spellCheck={false} autoComplete="off" placeholder="https://example.com/derp-map.json"/>
+      <small>可选。仅使用可信的 HTTPS 地址，不能包含账号或密码。留空可关闭。</small>
     </label>
     {probe && <div className="setting-row" role="status">
       <small>优先推荐可直连的中继节点，同类节点按延迟排序。保存后生效。</small>
@@ -129,7 +168,9 @@ export function P2pSettings({ status, busy, unavailable, save, rotate }: P2pSett
         <p className="warn">当前信令中继未连通，5G 内置穿透暂不可用（局域网 / Tailscale 仍可直接扫码）。如需 5G 穿透，请在下方「高级」填入在线的 EasyTier 中继节点。</p>}
       <details className="remote-checklist">
         <summary>高级：中继节点池与密钥</summary>
-        <RelayEditor key={status.relayPeers.join('\n')} status={status} busy={busy} save={save} rotate={rotate}/>
+        <RelayEditor key={JSON.stringify([status.relayPeers, status.kcpProxy, status.derpMapUrl])}
+          status={status} busy={busy} save={save} rotate={rotate}/>
+        <RelayHelper key={status.networkName} networkName={status.networkName}/>
       </details>
     </>}
   </section>
@@ -148,6 +189,24 @@ export function RemoteSettings({ status, busy, save }: {
         </span>
       </li>)}
     </ul> : <p>未发现可用地址。连接局域网或启动 Tailscale、ZeroTier 等组网工具后刷新二维码。</p>}
+    <div className="setting-row">
+      <h3>原生公网 IPv6 直连地址</h3>
+      <span className={'badge' + (status.apolloIpv6Enabled ? ' ok' : '')}>
+        Apollo IPv6 双栈{status.apolloIpv6Enabled ? '已启用' : '未启用'}
+      </span>
+    </div>
+    {status.ipv6Addresses?.length ? <ul className="endpoint-list">
+      {status.ipv6Addresses.map(address => <li key={address}>
+        <strong>{address}</strong>
+        <small>{status.ipv6Endpoints?.some(endpoint => endpoint.address === address)
+          ? '已发布 · HTTPS ' + tlsPort : '未发布'}</small>
+      </li>)}
+    </ul> : <small>当前未检测到原生公网 IPv6 地址。</small>}
+    {!status.apolloIpv6Enabled && <small>请前往「环境体检」启用 Apollo IPv6 原生双栈。</small>}
+    <label className="remote-enable">在已配对同步中发布本机公网 IPv6 直连
+      <input name="ipv6DirectEnabled" type="checkbox" role="switch" checked={config.ipv6DirectEnabled !== false}
+        disabled={busy} onChange={event => save({ ...config, ipv6DirectEnabled: event.target.checked })}/>
+    </label>
     {config.remoteHost && config.remoteScheme === 'http' && <p className="warn">原有远程 HTTP 地址已暂停发布。确认 HTTPS 端口后保存。</p>}
     <details>
       <summary>手动配置公网地址与 DDNS</summary>
@@ -155,10 +214,11 @@ export function RemoteSettings({ status, busy, save }: {
         e.preventDefault()
         const fields = new FormData(e.currentTarget)
         save({
+          ...config,
           enabled: fields.has('enabled'), remoteHost: String(fields.get('remoteHost')),
           remoteCompanionPort: Number(fields.get('remoteCompanionPort')),
           remoteApolloPort: Number(fields.get('remoteApolloPort')),
-          remoteScheme: 'https', updateFeedUrl: config.updateFeedUrl,
+          remoteScheme: 'https',
         })
       }}>
         <label className="remote-enable">在二维码中提供远程地址<input name="enabled" type="checkbox" role="switch" defaultChecked={config.enabled}/></label>
@@ -294,7 +354,7 @@ export function Pair({ hub, reload, busy, run }: Page) {
     publishedRoom.current = room
     if (current.room !== room) refresh(n => n + 1)
   }, [current, p2p, busy])
-  function mutateP2p(change?: { enabled?: boolean; relayPeers?: string[] }) {
+  function mutateP2p(change?: P2pChange) {
     void run(async () => {
       const status = change ? await api<P2pStatus>('/network/p2p', 'PUT', change) :
         await api<P2pStatus>('/network/p2p/rotate', 'POST')
@@ -376,6 +436,7 @@ export function Pair({ hub, reload, busy, run }: Page) {
           <h2><Network/>跨网与远程连接</h2>
           {remote ? <RemoteSettings status={remote} busy={busy} save={config => void run(async () => {
             setRemote(await api<RemoteStatus>('/network/remote', 'PUT', config))
+            if (config.ipv6DirectEnabled !== remote.config.ipv6DirectEnabled) return 'IPv6 直连发布设置已保存，已配对设备下次同步时生效。'
             setLegacyMode(false)
             refresh(n => n + 1)
             return '远程连接设置已保存，正在更新二维码。'

@@ -10,8 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 import { connect as connectTls, type TLSSocket } from 'node:tls'
 import { promisify } from 'node:util'
 import { ajv, ApiError, atomicWrite, readJson, root } from '../core.js'
-import { detectProxyTun, externalIP, isProxyBenchmarkIp, isVirtualAdapter, privateIP, validRemoteHost,
-  type Interfaces } from './remote.js'
+import { detectGlobalIpv6Addresses, detectProxyTun, externalIP, isProxyBenchmarkIp, isVirtualAdapter,
+  privateIP, validHttpsFeed, validRemoteHost, type Interfaces } from './remote.js'
 
 const hostIp = '10.126.127.1'
 const apolloPort = 47989
@@ -39,8 +39,10 @@ interface P2pConfig {
   networkName: string
   networkSecret: string
   relayPeers: string[]
+  kcpProxy?: boolean
+  derpMapUrl?: string
 }
-interface P2pChange { enabled?: boolean; relayPeers?: string[] }
+type P2pChange = Partial<Pick<P2pConfig, 'enabled' | 'relayPeers' | 'kcpProxy' | 'derpMapUrl'>>
 type CliCommand = 'peer' | 'connector'
 export interface P2pDescriptor {
   provider: 'easytier'
@@ -66,6 +68,8 @@ export interface P2pLinkQuality {
 }
 export interface P2pStatus {
   enabled: boolean
+  kcpProxy: boolean
+  derpMapUrl: string
   running: boolean
   binaryAvailable: boolean
   relayConnected: boolean
@@ -88,6 +92,8 @@ export type P2pService = Pick<P2pNetwork, 'start' | 'close' | 'status' | 'save' 
 
 const changeProperties = {
   enabled: { type: 'boolean' },
+  kcpProxy: { type: 'boolean' },
+  derpMapUrl: { type: 'string', maxLength: 2048 },
   relayPeers: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true,
     items: { type: 'string', minLength: 6, maxLength: 393 } },
 }
@@ -140,8 +146,7 @@ function normalizePool(raw: unknown): string[] {
 
 const globalIpv6 = (ip: string) => /^[23][0-9a-f]{3}:/i.test(ip) && isIPv6(ip)
 export function hasGlobalIpv6(interfaces: Interfaces) {
-  return Object.entries(interfaces).some(([name, entries]) => !isVirtualAdapter(name) &&
-    entries?.some(row => !row.internal && row.family === 'IPv6' && globalIpv6(row.address)))
+  return detectGlobalIpv6Addresses(interfaces).length > 0
 }
 
 export function selectP2pListeners(ips: string[], interfaces: Interfaces, ipv6Available: boolean): string[] {
@@ -358,11 +363,12 @@ export class P2pNetwork {
 
   constructor(private readonly options: Options) {
     this.file = join(options.dataDir, 'p2p.json')
-    this.config = { enabled: options.active !== false, ...identity(), relayPeers: [...defaultRelayPeers] }
+    this.config = { enabled: options.active !== false, ...identity(), relayPeers: [...defaultRelayPeers],
+      kcpProxy: true, derpMapUrl: '' }
     if (options.active === false) return
     try {
       const stored = readJson(this.file)
-      if (isConfig(stored)) {
+      if (isConfig(stored) && validHttpsFeed(stored.derpMapUrl ?? '')) {
         this.config = { ...stored, relayPeers: normalizePool(stored.relayPeers) }
         if (legacyPools.some(pool => pool.length === stored.relayPeers.length &&
           pool.every((peer, i) => peer === stored.relayPeers[i]))) {
@@ -403,8 +409,8 @@ export class P2pNetwork {
   }
 
   save(change: unknown) {
-    if (!isChange(change)) throw new ApiError(400, 'invalid_p2p_config')
-    if (change.enabled === undefined && change.relayPeers === undefined) return this.status()
+    if (!isChange(change) || !validHttpsFeed(change.derpMapUrl ?? '')) throw new ApiError(400, 'invalid_p2p_config')
+    if (!Object.keys(change).length) return this.status()
     const patch = change.relayPeers ? { ...change, relayPeers: normalizePool(change.relayPeers) } : change
     return this.change(() => ({ ...this.config, ...patch }))
   }
@@ -498,6 +504,9 @@ export class P2pNetwork {
         '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
         '--multi-thread', '--multi-thread-count', '4',
         '--default-protocol', 'udp', '--need-p2p',
+        ...(listeners[0] === 'udp://0.0.0.0:0' ? [] : ['--bind-device', 'true']),
+        ...(this.config.kcpProxy !== false ? ['--enable-kcp-proxy'] : []),
+        ...(this.config.derpMapUrl ? ['--derp-map', this.config.derpMapUrl] : []),
         '--proxy-networks', target + '/32->' + hostIp + '/32',
         '--tcp-whitelist', ...tcpPorts, '--udp-whitelist', ...streamUdp,
         '--relay-network-whitelist', networkName, '--listeners', ...listeners,
@@ -593,6 +602,7 @@ export class P2pNetwork {
     const proxyTun = detectProxyTun(interfaces)
     return {
       enabled: this.config.enabled, running, binaryAvailable: !!this.binary(),
+      kcpProxy: this.config.kcpProxy !== false, derpMapUrl: this.config.derpMapUrl ?? '',
       relayConnected: false, natType: null, peerCount: 0,
       connectedRelayCount: 0, totalRelayCount: this.config.relayPeers.length, ipv6Available, p2pLink: null,
       proxyTunDetected: proxyTun.detected, proxyTunAdapter: proxyTun.adapter,

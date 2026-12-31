@@ -187,6 +187,7 @@ it('verifies host identity on loopback and LAN, confines forwarding and serializ
       '--ipv4', '10.126.126.1/24', '--no-tun', '--use-smoltcp', '--latency-first',
       '--multi-thread', '--multi-thread-count', '4',
       '--default-protocol', 'udp', '--need-p2p',
+      '--bind-device', 'true', '--enable-kcp-proxy',
       '--proxy-networks', '192.168.1.101/32->10.126.127.1/32', '--tcp-whitelist', '19528', '47984', '47989', '48010',
       '--udp-whitelist', '47998-48000', '48010', '--relay-network-whitelist', descriptor.networkName,
       '--listeners', 'udp://192.168.1.101:0', 'tcp://192.168.1.101:0', 'udp://[::]:0', 'tcp://[::]:0',
@@ -217,6 +218,52 @@ const relay = { ipv4: '0.0.0.0', tunnel_proto: 'udp' }
 const own = { ipv4: '10.126.126.1', cost: 'Local', nat_type: 'FullCone' }
 const v4 = (address: string, internal = false) => ({ address, family: 'IPv4', internal })
 const v6 = (address: string, internal = false) => ({ address, family: 'IPv6', internal })
+
+it('defaults legacy rooms to KCP, leaves fallback unbound and persists independent KCP and DERP changes', async () => {
+  const { file, options, spawnCore } = setup({ interfaces: () => ({ ChatGPTSplit: [v4('192.168.1.101')] }) })
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  delete legacy.kcpProxy
+  delete legacy.derpMapUrl
+  writeFileSync(file, JSON.stringify(legacy))
+  const room = new P2pNetwork(options)
+  const args = () => spawnCore.mock.calls.at(-1)![1]
+  const derpMapUrl = 'https://relay.example.net:8443/derp/map?region=cn'
+  try {
+    await room.start()
+    expect(await room.status()).toMatchObject({ kcpProxy: true, derpMapUrl: '', networkName: legacy.networkName })
+    expect(args()).toContain('udp://0.0.0.0:0')
+    expect(args()).not.toContain('--bind-device')
+    expect(args()).toContain('--enable-kcp-proxy')
+    expect(args()).not.toContain('--derp-map')
+    await room.save({ kcpProxy: false })
+    expect(args()).not.toContain('--enable-kcp-proxy')
+    await room.save({ derpMapUrl })
+    expect(args().slice(args().indexOf('--derp-map'), args().indexOf('--derp-map') + 2)).toEqual(['--derp-map', derpMapUrl])
+    expect(await new P2pNetwork(options).status()).toMatchObject({ kcpProxy: false, derpMapUrl })
+    expect(room.descriptor()).not.toHaveProperty('derpMapUrl')
+    expect(room.descriptor()).not.toHaveProperty('kcpProxy')
+    await room.save({ kcpProxy: true, derpMapUrl: '' })
+    expect(args()).toContain('--enable-kcp-proxy')
+    expect(args()).not.toContain('--derp-map')
+  } finally { await room.close() }
+})
+
+it('rejects invalid DERP URLs on writes and on disk before launching the core', async () => {
+  const { file, options, p2p, spawnCore } = setup()
+  const before = readFileSync(file, 'utf8')
+  for (const derpMapUrl of ['http://relay.net', 'https:relay.net', 'https:///relay.net', 'https://user@relay.net',
+    'https://user:password@relay.net', 'https://@relay.net', 'https://relay.net/\nmap', 'https://relay.net/\u0000',
+    'file:///config.json', 'https://relay.net\\map', 'https://relay.net/' + 'a'.repeat(2048), 1, null]) {
+    expect(() => p2p.save({ derpMapUrl })).toThrow('invalid_p2p_config')
+  }
+  expect(() => p2p.save({ kcpProxy: 'true' })).toThrow('invalid_p2p_config')
+  expect(readFileSync(file, 'utf8')).toBe(before)
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(before), derpMapUrl: 'http://relay.net' }))
+  const invalid = new P2pNetwork(options)
+  await invalid.start()
+  expect(await invalid.status()).toMatchObject({ enabled: false, error: 'p2p_config_unavailable' })
+  expect(spawnCore).not.toHaveBeenCalled()
+})
 
 it('binds the first matching private physical IPv4 and only adds dual-stack listeners when available', () => {
   const interfaces = {
@@ -604,7 +651,7 @@ function pinnedHealth(port: number, certPem: string) {
 }
 
 it.runIf(process.platform === 'win32' && process.env.GC_TEST_EASYTIER === '1')(
-  'forwards pinned HTTPS and blocks plaintext HTTP between two EasyTier cores, then reaps both', async () => {
+  'forwards pinned HTTPS and blocks plaintext HTTP between two EasyTier cores with KCP, then reaps both', async () => {
     const binary = join(root, 'pc-hub/vendor/easytier/easytier-core.exe')
     expect(existsSync(binary)).toBe(true)
     const [httpPort, tlsPort, listener, httpsForward, httpForward, clientRpc] = await localPorts(6) as
@@ -613,6 +660,7 @@ it.runIf(process.platform === 'win32' && process.env.GC_TEST_EASYTIER === '1')(
       dataDir: temp(), apolloDir: temp() }
     const tls = loadOrCreateTlsIdentity(cfg.dataDir)
     let host: ChildProcess | undefined
+    let hostArgs: string[] = []
     let client: ChildProcess | undefined
     let clientDone: Promise<void> | undefined
     const p2p = new P2pNetwork({
@@ -621,6 +669,7 @@ it.runIf(process.platform === 'win32' && process.env.GC_TEST_EASYTIER === '1')(
       spawnCore: (file, args) => {
         // Keep the production mapping and whitelists, and isolate rendezvous to this loopback test.
         const isolated = args.slice(0, args.indexOf('--peers'))
+        hostArgs = isolated
         isolated.splice(isolated.indexOf('--listeners') + 1, 2, 'tcp://127.0.0.1:' + listener)
         return host = spawn(file, isolated, { windowsHide: true, stdio: 'ignore' })
       },
@@ -636,13 +685,15 @@ it.runIf(process.platform === 'win32' && process.env.GC_TEST_EASYTIER === '1')(
         interval: 250, timeout: 12000,
       }).toMatchObject({ enabled: true, running: true, binaryAvailable: true, natType: expect.any(String) })
       const descriptor = p2p.descriptor()
+      expect(hostArgs).toContain('--enable-kcp-proxy')
+      expect(hostArgs).not.toContain('--bind-device')
       if (!descriptor) throw Error('Expected active P2P descriptor')
       expect(descriptor.companionPort).toBe(tlsPort)
       // Let Windows choose the loopback interface for the local EasyTier peer.
       client = spawn(binary, [
         '--machine-id', randomUUID(), '--network-name', descriptor.networkName, '--network-secret', descriptor.networkSecret,
         '--ipv4', '10.126.126.2/24', '--no-tun', '--use-smoltcp', '--no-listener',
-        '--bind-device', 'false',
+        '--bind-device', 'false', '--enable-kcp-proxy',
         '--rpc-portal', '127.0.0.1:' + clientRpc,
         '--peers', 'tcp://127.0.0.1:' + listener,
         '--port-forward', `tcp://127.0.0.1:${httpsForward}/${descriptor.hostIp}:${tlsPort}`,
